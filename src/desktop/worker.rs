@@ -134,6 +134,8 @@ pub fn worker_main() -> Result<(), String> {
                     Ok(_) => {
                         if let Some((digest, expires)) = parse_activation(&line) {
                             crate::dot::events::set_activation(digest, expires);
+                        } else if let Some(timing) = gateway::Timing::parse_line(&line) {
+                            gateway::timing::set_current(timing);
                         }
                     }
                 }
@@ -302,6 +304,17 @@ impl Worker {
 
     pub fn dot(&self) -> DotReport {
         *lock(&self.dot)
+    }
+
+    /// Applies saved preferences to the running worker without a restart.
+    pub fn send_timing(&mut self, timing: &gateway::Timing) -> bool {
+        use std::io::Write;
+        let Some(stdin) = self.stdin.as_mut() else {
+            return false;
+        };
+        timing.valid()
+            && stdin.write_all(timing.to_line().as_bytes()).is_ok()
+            && stdin.flush().is_ok()
     }
 
     /// Hands a one-time activation digest to the worker. Never the code itself.

@@ -1,8 +1,8 @@
 //! Numbered phone menus, reserved words and pending inputs.
 //!
 //! A menu lists only what this owner enabled. Numbers are interpreted only
-//! against the latest menu that WeChat confirmed as delivered, within five
-//! minutes. Every navigation step disarms the previous write destination.
+//! against the latest menu that WeChat confirmed as delivered, within the
+//! menu timeout it was sent with. Every navigation step disarms the previous write destination.
 //! Ordinary text never navigates; navigation never runs a prompt.
 
 use std::sync::atomic::Ordering;
@@ -15,12 +15,12 @@ use crate::platform::lock;
 use crate::wechat::Delivery;
 
 use super::phone::{
-    ChoiceError, Form, FormInput, Item, ProjectList, Stamp, Target, ThreadRef, Word, SELECTION_TTL,
+    ChoiceError, Form, FormInput, Idle, Item, ProjectList, Stamp, Target, ThreadRef, Word,
 };
 use super::Gateway;
 
 /// Clears the background-load flag however the loader ends.
-struct LoadingGuard<'a>(&'a Gateway);
+pub(super) struct LoadingGuard<'a>(pub(super) &'a Gateway);
 
 impl Drop for LoadingGuard<'_> {
     fn drop(&mut self) {
@@ -45,6 +45,21 @@ impl Gateway {
         }
     }
 
+    /// Where plain text goes with nothing selected.
+    fn plain_hint(&self) -> &'static str {
+        if self.default_alias.is_some() {
+            self.lang.pick(
+                "纯文本发送到只读的安全聊天。",
+                "Plain text goes to the read-only safe chat.",
+            )
+        } else {
+            self.lang.pick(
+                "纯文本不会转发；请用 /use 或 /ask。",
+                "Plain text is not forwarded; use /use or /ask.",
+            )
+        }
+    }
+
     pub(super) fn status_only_note(&self) -> &'static str {
         self.lang.pick(
             "仅状态：任务仍会执行，但不会把回答文字发回微信。如需回答，请在 Mac 的 wx2gpt 中为它开启「过滤后的文字回复」。",
@@ -61,7 +76,8 @@ impl Gateway {
 
     /// Sends an input prompt. The input is armed only after confirmed delivery.
     fn prompt(&self, form: Form, text: &str, context: &str) {
-        let epoch = lock(&self.phone).offer_form(form, Stamp::now());
+        let timing = self.timing();
+        let epoch = lock(&self.phone).offer_form(form, Stamp::now(), &timing);
         self.deliver_menu(context, text, epoch);
     }
 
@@ -111,20 +127,27 @@ impl Gateway {
             Some(d) => self.route_label(d),
             None => self.t("未选择", "nothing selected").to_owned(),
         };
+        let timing = self.timing();
         let text = format!(
             "{} · {}{current}\n{}\n{}",
             self.t("wx2gpt 菜单", "wx2gpt menu"),
             self.t("纯文本：", "Plain text: "),
             lines.join("\n"),
-            self.t(
-                "回复数字选择 · 状态 · 退出（5 分钟内有效）",
-                "Reply with a number · status · exit (valid for 5 minutes)"
-            )
+            match self.lang {
+                super::PhoneLanguage::Chinese => format!(
+                    "回复数字选择 · 状态 · 退出（{} 分钟内有效）",
+                    timing.menu_minutes
+                ),
+                super::PhoneLanguage::English => format!(
+                    "Reply with a number · status · exit (valid for {} min)",
+                    timing.menu_minutes
+                ),
+            }
         );
         let epoch = {
             let mut phone = lock(&self.phone);
             phone.reset();
-            phone.offer_menu(items, None, Stamp::now())
+            phone.offer_menu(items, None, Stamp::now(), timing.menu())
         };
         self.deliver_menu(context, &text, epoch);
     }
@@ -174,7 +197,8 @@ impl Gateway {
             );
             return;
         };
-        let offered = lock(&self.phone).offer_menu_if(epoch, items, Some(list), Stamp::now());
+        let ttl = self.timing().menu();
+        let offered = lock(&self.phone).offer_menu_if(epoch, items, Some(list), Stamp::now(), ttl);
         if let Some(menu_epoch) = offered {
             self.deliver_menu(context, &text, menu_epoch);
         }
@@ -210,6 +234,7 @@ impl Gateway {
                         project: p.alias.clone(),
                         threads,
                         page: 0,
+                        page_size: gateway.timing().page(),
                     },
                     &context,
                     epoch,
@@ -243,10 +268,16 @@ impl Gateway {
                 "This conversation keeps its ORIGINAL Codex permissions, which may include tools and file writes."
             ),
             self.reply_mode_line(self.thread_text_allowed(p, &t.thread_id)),
-            self.t(
-                "15 分钟内纯文本发到这里。改名 · 新建 · 返回 · 退出",
-                "Plain text goes here for 15 minutes. rename · new · back · exit"
-            )
+            match self.lang {
+                super::PhoneLanguage::Chinese => format!(
+                    "纯文本发到这里，空闲 {} 分钟后结束（处理中不计）。改名 · 新建 · 返回 · 退出",
+                    self.timing().idle_minutes
+                ),
+                super::PhoneLanguage::English => format!(
+                    "Plain text goes here until it has been idle for {} min (time while it works does not count). rename · new · back · exit",
+                    self.timing().idle_minutes
+                ),
+            }
         ))
     }
 
@@ -258,9 +289,11 @@ impl Gateway {
             phone.epoch
         };
         if self.reply(context, notice) == Delivery::Confirmed {
+            let key = self.work_key(&target);
+            let idle = self.timing().idle();
             let mut phone = lock(&self.phone);
             if phone.epoch == epoch {
-                phone.select(target, Stamp::now());
+                phone.select(target, key, Stamp::now(), idle);
             }
         }
     }
@@ -293,10 +326,7 @@ impl Gateway {
         let notice = format!(
             "{} [{alias}]\n{warning}\n{}",
             self.t("纯文本将发送到", "Plain text now goes to"),
-            self.t(
-                "15 分钟内有效。/leave 或 退出 返回安全聊天。",
-                "Valid for 15 minutes. /leave or exit to stop."
-            )
+            self.idle_line()
         );
         self.select_after_notice(Target::Route(alias.to_owned()), &notice, context);
     }
@@ -307,10 +337,16 @@ impl Gateway {
             Item::Project(alias) => self.open_project(&alias, context),
             Item::Dot => self.prompt(
                 Form::Dot,
-                self.t(
-                    "请发送给 Dot 的内容（5 分钟内）。返回 取消。",
-                    "Send the text for Dot (within 5 minutes). back to cancel.",
-                ),
+                &match self.lang {
+                    super::PhoneLanguage::Chinese => format!(
+                        "请发送给 Dot 的内容（{} 分钟内）。返回 取消。",
+                        self.timing().menu_minutes
+                    ),
+                    super::PhoneLanguage::English => format!(
+                        "Send the text for Dot (within {} min). back to cancel.",
+                        self.timing().menu_minutes
+                    ),
+                },
                 &context,
             ),
             Item::Thread(t) => match self.describe_thread(&t) {
@@ -326,6 +362,8 @@ impl Gateway {
         }
     }
 
+    /// Selection, idle time and pending work. Reading status never
+    /// extends the selection.
     pub(super) fn status_text(&self) -> String {
         let now = Stamp::now();
         let mut phone = lock(&self.phone);
@@ -341,13 +379,36 @@ impl Gateway {
                 ),
             }
         );
-        if let Some((_, since)) = &phone.selection {
-            out.push_str(&format!(
-                "\n{} {} {}",
-                self.t("剩余约", "Expires in about"),
-                since.remaining_minutes(SELECTION_TTL, now),
-                self.t("分钟", "min")
-            ));
+        match phone.idle(now) {
+            Some(Idle::Working) => {
+                out.push('\n');
+                out.push_str(self.t(
+                    "该会话有请求在处理，处理期间不计空闲时间。",
+                    "A request is in progress here; idle time does not count meanwhile.",
+                ));
+            }
+            // The limit this selection was saved with, which may differ from
+            // a newer preference.
+            Some(Idle::Minutes(m, limit)) => out.push_str(&match self.lang {
+                super::PhoneLanguage::Chinese => {
+                    format!("\n空闲，约 {m} 分钟后结束选择（空闲上限 {limit} 分钟）。")
+                }
+                super::PhoneLanguage::English => {
+                    format!("\nIdle; the selection ends in about {m} min (idle limit {limit} min).")
+                }
+            }),
+            Some(Idle::Ended) => out.push_str(if self.default_alias.is_some() {
+                self.t(
+                    "\n之前的选择已结束。下一条纯文本不会发送（提醒一次），之后发往安全聊天。",
+                    "\nThe previous selection ended. The next plain message is not sent (you get a notice once); after that, plain text goes to the safe chat.",
+                )
+            } else {
+                self.t(
+                    "\n之前的选择已结束。下一条纯文本不会发送（提醒一次）；之后请用 /use 或 /ask。",
+                    "\nThe previous selection ended. The next plain message is not sent (you get a notice once); after that, use /use or /ask.",
+                )
+            }),
+            None => {}
         }
         let allow = match &selection {
             Some(Target::Thread(t)) => self
@@ -359,12 +420,6 @@ impl Gateway {
         if let Some(allow) = allow {
             out.push('\n');
             out.push_str(self.reply_mode_line(allow));
-        }
-        if let Some(Target::Thread(t)) = &selection {
-            if lock(&self.busy_threads).contains(&t.thread_id) {
-                out.push('\n');
-                out.push_str(self.t("该会话有请求在处理。", "A request is pending here."));
-            }
         }
         if phone.has_form() {
             out.push('\n');
@@ -378,6 +433,11 @@ impl Gateway {
             out.push_str(self.t("正在加载列表。", "Loading a list."));
         }
         drop(phone);
+        out.push('\n');
+        out.push_str(self.t(
+            "（状态查询不会发送消息，也不会延长选择。）",
+            "(Status sends nothing and does not extend the selection.)",
+        ));
         out
     }
 
@@ -390,14 +450,19 @@ impl Gateway {
             );
             return;
         };
+        let minutes = self.timing().menu_minutes;
         let text = format!(
             "{} {}{}\n{}",
             self.t("在项目", "New conversation in project"),
             p.alias,
-            self.t(
-                " 新建会话：请在 5 分钟内发送第一条消息。新会话只读、不会请求审批。返回 取消。",
-                ": send the first message within 5 minutes. It is read-only and never asks for approval. back to cancel.",
-            ),
+            match self.lang {
+                super::PhoneLanguage::Chinese => format!(
+                    " 新建会话：请在 {minutes} 分钟内发送第一条消息。新会话只读、不会请求审批。返回 取消。"
+                ),
+                super::PhoneLanguage::English => format!(
+                    ": send the first message within {minutes} min. It is read-only and never asks for approval. back to cancel."
+                ),
+            },
             self.reply_mode_line(p.allow_text_reply)
         );
         self.prompt(Form::FirstPrompt(p.alias.clone()), &text, context);
@@ -434,6 +499,8 @@ impl Gateway {
             Word::Next => {
                 let (list, epoch) = {
                     let mut phone = lock(&self.phone);
+                    // The snapshot keeps its page size; menus are re-armed
+                    // with the current timeout.
                     (phone.current_list(now), phone.epoch)
                 };
                 match list {
@@ -470,10 +537,7 @@ impl Gateway {
                 } else {
                     self.say(
                         &context,
-                        self.t(
-                            "已返回。纯文本发送到只读的安全聊天。",
-                            "Back. Plain text goes to the read-only safe chat.",
-                        ),
+                        &format!("{} {}", self.t("已返回。", "Back."), self.plain_hint()),
                     );
                 }
             }
@@ -481,9 +545,10 @@ impl Gateway {
                 lock(&self.phone).reset();
                 self.say(
                     &context,
-                    self.t(
-                        "已退出菜单并清除选择。纯文本发送到只读的安全聊天。",
-                        "Menu and selection cleared. Plain text goes to the read-only safe chat.",
+                    &format!(
+                        "{} {}",
+                        self.t("已退出菜单并清除选择。", "Menu and selection cleared."),
+                        self.plain_hint()
                     ),
                 );
             }
@@ -514,13 +579,18 @@ impl Gateway {
                 let selection = lock(&self.phone).selection(now);
                 match selection {
                     Some(Target::Thread(t)) => {
+                        let minutes = self.timing().menu_minutes;
                         let text = format!(
                             "{} {}",
                             self.thread_label(&t),
-                            self.t(
-                                "请发送新标题（最多 40 字，5 分钟内）。返回 取消。",
-                                "send the new title (up to 40 characters, within 5 minutes). back to cancel.",
-                            )
+                            match self.lang {
+                                super::PhoneLanguage::Chinese => format!(
+                                    "请发送新标题（最多 40 字，{minutes} 分钟内）。返回 取消。"
+                                ),
+                                super::PhoneLanguage::English => format!(
+                                    "send the new title (up to 40 characters, within {minutes} min). back to cancel."
+                                ),
+                            }
                         );
                         self.prompt(Form::Rename(t), &text, &context);
                     }
@@ -618,10 +688,16 @@ impl Gateway {
                         "{} {}「{title}」？\n{}",
                         self.t("确认将", "Rename"),
                         self.thread_label(&t),
-                        self.t(
-                            "回复 确认 执行；返回 取消。",
-                            "Reply confirm to apply, back to cancel."
-                        )
+                        match self.lang {
+                            super::PhoneLanguage::Chinese => format!(
+                                "{} 分钟内回复 确认 执行；返回 取消。",
+                                self.timing().confirm().as_secs() / 60
+                            ),
+                            super::PhoneLanguage::English => format!(
+                                "Reply confirm within {} min to apply, back to cancel.",
+                                self.timing().confirm().as_secs() / 60
+                            ),
+                        }
                     );
                     self.prompt(Form::ConfirmRename(t, title), &prompt, context);
                 }

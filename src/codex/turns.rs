@@ -77,6 +77,47 @@ pub fn correlate(list: &Value, client_id: &str) -> Correlation {
     }
 }
 
+/// Whether the turn carrying our client ID is shown in progress (running,
+/// or waiting for approval or input). Other turns never count.
+pub fn ours_in_progress(list: &Value, client_id: &str) -> bool {
+    list.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|t| {
+            t.get("status").and_then(Value::as_str) == Some("inProgress")
+                && items(t).any(|i| {
+                    item_type(i) == Some("userMessage")
+                        && i.get("clientId").and_then(Value::as_str) == Some(client_id)
+                })
+        })
+}
+
+/// Start/end times of each turn on a `thread/turns/list` page (Unix
+/// seconds). `None` for a malformed page.
+pub fn turn_times(list: &Value) -> Option<Vec<crate::gateway::timing::TurnTimes>> {
+    let data = list.get("data").and_then(Value::as_array)?;
+    Some(
+        data.iter()
+            .map(|t| crate::gateway::timing::TurnTimes {
+                started: t.get("startedAt").and_then(Value::as_u64),
+                completed: t.get("completedAt").and_then(Value::as_u64),
+                in_progress: t.get("status").and_then(Value::as_str) == Some("inProgress"),
+            })
+            .collect(),
+    )
+}
+
+/// Whether the queue page (`thread/queue/list`) holds our submission. Only
+/// `clientUserMessageId` is inspected; payloads are never read.
+pub fn queued(list: &Value, client_id: &str) -> Option<bool> {
+    let data = list.get("data").and_then(Value::as_array)?;
+    Some(
+        data.iter()
+            .any(|q| q.get("clientUserMessageId").and_then(Value::as_str) == Some(client_id)),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnEnd {
     Completed(Option<String>),

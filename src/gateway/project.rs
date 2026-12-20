@@ -19,9 +19,9 @@ use crate::platform::{self, lock};
 
 use super::phone::{Stamp, Target, ThreadRef, MAX_SNAPSHOT};
 use super::runtime::stopping;
-use super::{Gateway, ProjectRoute};
+use super::timing::{Follow, Seen, Step};
+use super::{Gateway, ProjectRoute, WorkGuard};
 
-const NEW_TURN_WAIT: Duration = Duration::from_secs(15 * 60);
 const EVENT_WAIT: Duration = Duration::from_secs(2);
 
 impl Gateway {
@@ -163,8 +163,28 @@ impl Gateway {
         listed.then_some(()).ok_or(refused)
     }
 
+    /// The turns of a project conversation after a fresh check of the
+    /// account, the project, its folder and the thread's membership.
+    pub(super) fn verified_thread_turns(&self, t: &ThreadRef) -> Option<Value> {
+        let p = self.project(&t.project)?.clone();
+        let conn = self.spawn_connection(false).ok()?;
+        self.verify_thread(&conn, &p, &t.thread_id).ok()?;
+        conn.call(
+            "thread/turns/list",
+            codex::turns_params(&t.thread_id),
+            CALL_TIMEOUT,
+        )
+        .ok()
+    }
+
     /// Continues a conversation in a granted project by queueing once.
-    pub(super) fn run_project_thread(&self, t: &ThreadRef, text: &str, context: &str) -> String {
+    pub(super) fn run_project_thread(
+        &self,
+        t: &ThreadRef,
+        text: &str,
+        context: &str,
+        work: &WorkGuard,
+    ) -> String {
         let Some(p) = self.project(&t.project).cloned() else {
             return self
                 .t("项目授权已撤销。", "the project grant was revoked.")
@@ -186,9 +206,9 @@ impl Gateway {
             &conn,
             &t.thread_id,
             text,
-            &self.thread_label(t),
-            allow,
+            (&self.thread_label(t), allow),
             context,
+            work,
         )
     }
 
@@ -196,7 +216,7 @@ impl Gateway {
     /// its first turn, then follows that turn. The new conversation becomes
     /// the selection only if the user has not moved on (same `epoch`).
     pub(super) fn run_new_thread(
-        &self,
+        self: &Arc<Self>,
         alias: &str,
         text: &str,
         context: &str,
@@ -263,8 +283,14 @@ impl Gateway {
         if stopping() {
             return "stopped before submission.".into();
         }
+        // From here the new conversation has a question in progress.
+        let work = WorkGuard::begin(self, thread_id.clone());
         let params = json!({ "threadId": thread_id, "input": codex::input(text) });
-        let turn_id = match conn.call("turn/start", params, CALL_TIMEOUT) {
+        let started = conn.call("turn/start", params, CALL_TIMEOUT);
+        if !matches!(started, Err(CallError::Rpc)) {
+            work.accept();
+        }
+        let turn_id = match started {
             Ok(r) => match codex::started_turn_id(&r) {
                 Some(t) => t,
                 None => {
@@ -296,15 +322,37 @@ impl Gateway {
             ),
         );
         if delivery == crate::wechat::Delivery::Confirmed {
+            let idle = self.timing().idle();
             let mut phone = lock(&self.phone);
             if phone.epoch == epoch {
-                phone.select(Target::Thread(thread.clone()), Stamp::now());
+                phone.select(
+                    Target::Thread(thread.clone()),
+                    thread_id.clone(),
+                    Stamp::now(),
+                    idle,
+                );
             }
         }
         let allow = p.allow_text_reply;
+        let label = self.thread_label(&thread);
         let mut tracker = TurnTracker::new(&thread_id, &turn_id);
-        let deadline = Instant::now() + NEW_TURN_WAIT;
-        while Instant::now() < deadline {
+        // Our own child runs this turn: alive and not ended means running.
+        let mut follow = Follow::new(Instant::now(), self.timing().notice());
+        loop {
+            if stopping() {
+                return "stopped following.".into();
+            }
+            match follow.observe(Instant::now(), Seen::Active) {
+                Step::Wait => {}
+                Step::Notice => {
+                    let minutes = follow.elapsed_minutes(Instant::now());
+                    self.say(context, &self.still_working(&label, minutes));
+                }
+                Step::Lost(why) => {
+                    conn.kill();
+                    return self.lost_tracking(why);
+                }
+            }
             if let Some(ev) = conn.next_event(EVENT_WAIT) {
                 tracker.observe(&ev);
                 match tracker.outcome() {
@@ -323,10 +371,14 @@ impl Gateway {
                 }
             }
             if conn.is_closed() {
-                return "Codex session closed; result unknown.".into();
+                return self
+                    .t(
+                        "Codex 会话已关闭，无法继续跟踪，结果未知。不会重试，请在 Codex 中查看。",
+                        "the Codex session closed; tracking stopped and the result is unknown. Not retried; check Codex.",
+                    )
+                    .into();
             }
         }
-        "still running or unknown after 15 minutes; check Codex.".into()
     }
 
     /// Sets a confirmed title on a project conversation. Once, never retried.
@@ -355,9 +407,11 @@ impl Gateway {
             Ok(_) => {
                 println!("PROJECT_THREAD_RENAMED");
                 let mut phone = lock(&self.phone);
-                if let Some((Target::Thread(sel), _)) = &mut phone.selection {
-                    if sel.thread_id == t.thread_id {
-                        sel.title = title.to_owned();
+                if let Some(sel) = &mut phone.selection {
+                    if let Target::Thread(sel) = &mut sel.target {
+                        if sel.thread_id == t.thread_id {
+                            sel.title = title.to_owned();
+                        }
                     }
                 }
                 self.t("已改名。", "renamed.").into()

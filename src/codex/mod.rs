@@ -14,4 +14,6 @@ pub use protocol::{
     input, managed_start_params, queue_ack, started_turn_id, turns_params, verify_existing,
     verify_started,
 };
-pub use turns::{correlate, Correlation, TurnEnd, TurnTracker};
+pub use turns::{
+    correlate, ours_in_progress, queued, turn_times, Correlation, TurnEnd, TurnTracker,
+};

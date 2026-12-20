@@ -9,8 +9,8 @@ Desktop app (default language Simplified Chinese, English in Settings):
 
 ```
 菜单 | menu | /menu       numbered menu of chats and shared projects
-1..999                    choose from the last delivered menu (5 minutes)
-下一页 | 下页 | next       next page of a project list (8 per page)
+1..999                    choose from the last delivered menu (menu timeout, default 5 min)
+下一页 | 下页 | next       next page of a project list (page size, default 8)
 新建 | new                new conversation in the open project; next message is its first prompt
 改名 | 重命名 | rename    rename the selected project conversation
 确认 | confirm            confirm a rename
@@ -22,7 +22,7 @@ Desktop app (default language Simplified Chinese, English in Settings):
 
 A word or number counts only as the whole message, with surrounding spaces
 ignored. Full-width digits work. A number is used only against a menu that
-WeChat confirmed as delivered, is at most 5 minutes old and was not
+WeChat confirmed as delivered, is younger than the menu timeout it was sent with and was not
 replaced, and it is bound to that menu's items, never to their position in
 a newer list. Otherwise the number is refused and never sent as a prompt.
 A clock change, restart, a new menu, `/use`, `/leave` or any access change
@@ -42,18 +42,37 @@ All commands:
 /menu                     numbered menu (desktop)
 /say TEXT                 literal text (desktop)
 /dot TEXT                 only if Dot is enabled
-/use ALIAS                send later plain text to ALIAS for 15 minutes
+/use ALIAS                send later plain text to ALIAS until idle (default 15 min)
 /leave                    clear the /use selection
 ```
 
 Plain text (not starting with `/`) goes to the `/use` selection if one is
 active. Otherwise, in the desktop app, it goes to the `safe` route. The CLI
 gateway has no default route, so plain text gets a hint there. The selection
-is kept in memory only and expires after 15 minutes. Selecting a granted
+is kept in memory only and ends after the idle timeout (default 15
+minutes, **Settings → Conversation Timing…**). Time while a request for
+that conversation runs, waits in the queue or waits for approval is not
+idle; its final result (answer, error, stop or lost tracking) starts a
+full idle period. Other conversations, `/status`, menus and refused sends
+do not count. Once a selection ended it stays ended: the next plain
+message is not sent and you get a notice. Only if Codex shows that the
+conversation was already running at the idle deadline (a turn started
+before it and still running, or finished less than one idle period ago),
+and the grant still checks out, the selection is offered back and you send
+again. Activity that starts later never revives a selection; a conversation
+opened in another Codex window often reports no state to wx2gpt at all. Selecting a granted
 project replies with a reminder that it runs with its original permissions.
 A switch requires a positive send acknowledgement. Invalid commands,
 failed switches, clock rollback and a restart clear the selection. For
 a single message addressed to a project, use `/ask ALIAS TEXT`.
+
+Requests are followed by activity, not by a fixed deadline. A queued
+request counts as alive while its own turn runs or its submission is listed
+in the conversation's queue; another busy turn is not evidence. Following
+stops with "result unknown" after 30 minutes without such evidence, after
+repeated failed status reads, when the Codex connection closes, on `/stop`
+or when wx2gpt stops. Nothing is resubmitted. An optional single
+still-working notice can be enabled in the app.
 
 `TEXT` must not start with `/`. One request per route may be pending; more
 get a "busy" reply. `/status` reports only the bridge's view. For existing

@@ -57,6 +57,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         projects: Vec::new(),
         // The legacy CLI keeps its English replies.
         phone: PhoneLanguage::English,
+        timing: super::Timing::default(),
         dot_events: None,
         dot_enabled: config.dot_enabled,
         default_alias: None,
@@ -73,6 +74,8 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
             return Err("default route is not configured".into());
         }
     }
+    // A later saved change (desktop) replaces this without a restart.
+    super::timing::init_current(setup.timing);
     let account = Arc::new(setup.account);
     let _lock = private_fs::BindingLock::acquire(&checkpoint::account_tag(&account.bot))
         .map_err(str::to_owned)?;

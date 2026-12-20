@@ -8,7 +8,7 @@ In a menu: a number, next, new, rename, back, exit, status, confirm\n\
 /routes (or /projects) - list route aliases\n\
 /status [ALIAS]\n\
 /ask ALIAS TEXT - send TEXT to a configured route\n\
-/use ALIAS - send plain text to ALIAS for 15 minutes\n\
+/use ALIAS - send plain text to ALIAS until idle for {IDLE} min\n\
 /leave - stop sending plain text to the selected route\n\
 /steer ALIAS CODE TEXT - guide a running managed turn\n\
 /stop ALIAS CODE - interrupt a running managed turn";
@@ -20,9 +20,14 @@ pub const HELP_ZH: &str = "wx2gpt 指令：\n\
 /projects - 查看可用会话和项目\n\
 /status [别名] - 查看状态\n\
 /ask 别名 内容 - 只发送这一次\n\
-/use 别名 - 15 分钟内纯文本发到该会话\n\
+/use 别名 - 纯文本发到该会话，空闲 {IDLE} 分钟后结束\n\
 /leave - 返回只读的安全聊天\n\
 /steer 别名 代码 内容 · /stop 别名 代码 - 控制只读聊天中正在运行的回合";
+
+/// Help text with the actual idle limit filled in.
+pub fn help(template: &str, idle_minutes: u32) -> String {
+    template.replace("{IDLE}", &idle_minutes.to_string())
+}
 
 pub const DOT_HELP: &str = "/dot TEXT - hand TEXT to Dot; Dot can answer once";
 pub const DOT_HELP_ZH: &str = "/dot 内容 - 发给 Dot，Dot 可回复一次";

@@ -10,6 +10,7 @@ mod login_item;
 use language::{ns, tr};
 mod menu;
 mod pairing_window;
+mod preferences;
 mod project_picker;
 mod projects;
 mod qr_image;
@@ -149,6 +150,11 @@ define_class!(
         #[unsafe(method(togglePhoneLanguage:))]
         fn toggle_phone_language(&self, _sender: Option<&AnyObject>) {
             self.toggle_phone_english();
+        }
+
+        #[unsafe(method(editTiming:))]
+        fn edit_timing_action(&self, _sender: Option<&AnyObject>) {
+            self.edit_timing();
         }
 
         #[unsafe(method(toggleDotEvents:))]

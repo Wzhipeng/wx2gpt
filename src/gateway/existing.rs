@@ -1,7 +1,7 @@
 //! Existing desktop conversations accept queued inputs only.
 
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::json;
 
@@ -9,14 +9,18 @@ use crate::codex::{self, CallError, Connection, Correlation, CALL_TIMEOUT};
 use crate::platform;
 
 use super::runtime::stopping;
-use super::{Gateway, RouteSlot};
-
-const EXISTING_WAIT: Duration = Duration::from_secs(10 * 60);
-const EXISTING_POLL: Duration = Duration::from_secs(3);
+use super::timing::{Follow, Lost, Seen, Step};
+use super::{Gateway, RouteSlot, WorkGuard};
 
 impl Gateway {
     /// Existing GUI conversation: verify, queue once, then correlate by clientId.
-    pub(super) fn run_existing(&self, slot: &RouteSlot, text: &str, context: &str) -> String {
+    pub(super) fn run_existing(
+        &self,
+        slot: &RouteSlot,
+        text: &str,
+        context: &str,
+        work: &WorkGuard,
+    ) -> String {
         let alias = &slot.config.alias;
         let Some(thread) = slot.config.thread_id.as_deref() else {
             return self
@@ -76,9 +80,9 @@ impl Gateway {
             &connection,
             thread,
             text,
-            &format!("[{alias}]"),
-            slot.config.allow_text_reply,
+            (&format!("[{alias}]"), slot.config.allow_text_reply),
             context,
+            work,
         )
     }
 
@@ -89,9 +93,10 @@ impl Gateway {
         connection: &Connection,
         thread: &str,
         text: &str,
-        label: &str,
-        allow_text_reply: bool,
+        // Reply label and whether answer text may be sent back.
+        (label, allow_text_reply): (&str, bool),
         context: &str,
+        work: &WorkGuard,
     ) -> String {
         if stopping() {
             return self
@@ -107,7 +112,11 @@ impl Gateway {
                 .into();
         };
         let params = json!({ "threadId": thread, "clientUserMessageId": client_id, "input": codex::input(text) });
-        match connection.call("thread/queue/add", params, CALL_TIMEOUT) {
+        let queued = connection.call("thread/queue/add", params, CALL_TIMEOUT);
+        if !matches!(queued, Err(CallError::Rpc)) {
+            work.accept();
+        }
+        match queued {
             Ok(r) if codex::queue_ack(&r) => {}
             Err(CallError::Rpc) => {
                 return self
@@ -139,16 +148,33 @@ impl Gateway {
             queued.push_str(self.status_only_note());
         }
         self.say(context, &queued);
-        let deadline = Instant::now() + EXISTING_WAIT;
-        while Instant::now() < deadline {
-            thread::sleep(EXISTING_POLL);
-            match connection.call(
+        // Follow by activity, not by a fixed deadline. Only positive evidence
+        // for our own request keeps it alive: its turn running, or its
+        // submission still listed in the queue. Other turns never count.
+        let mut follow = Follow::new(Instant::now(), self.timing().notice());
+        loop {
+            thread::sleep(follow.interval(Instant::now()));
+            if stopping() {
+                return self.t("已停止跟踪。", "stopped following.").into();
+            }
+            let seen = match connection.call(
                 "thread/turns/list",
                 codex::turns_params(thread),
                 CALL_TIMEOUT,
             ) {
                 Ok(list) => match codex::correlate(&list, &client_id) {
-                    Correlation::Pending => {}
+                    Correlation::Pending => {
+                        // Positive evidence only: our own turn running, or our
+                        // submission still in the queue. Another turn being
+                        // busy proves nothing about ours.
+                        if codex::ours_in_progress(&list, &client_id)
+                            || self.still_queued(connection, thread, &client_id)
+                        {
+                            Seen::Active
+                        } else {
+                            Seen::Quiet
+                        }
+                    }
                     Correlation::Completed(answer) => {
                         return self.completion_with(allow_text_reply, &answer)
                     }
@@ -165,18 +191,81 @@ impl Gateway {
                 Err(CallError::Closed) => {
                     return self
                         .t(
-                            "Codex 连接已关闭，结果未知。不会重试。",
-                            "Codex connection closed; result unknown. Not retried.",
+                            "与 Codex 的连接已断开，无法继续跟踪，结果未知。不会重试，请在 Codex 中查看。",
+                            "lost the connection to Codex; tracking stopped and the result is unknown. Not retried; check Codex.",
                         )
                         .into()
                 }
-                Err(_) => {}
+                Err(_) => Seen::Error,
+            };
+            match follow.observe(Instant::now(), seen) {
+                Step::Wait => {}
+                Step::Notice => {
+                    let minutes = follow.elapsed_minutes(Instant::now());
+                    self.say(context, &self.still_working(label, minutes));
+                }
+                Step::Lost(why) => return self.lost_tracking(why),
             }
         }
-        self.t(
-            "10 分钟后仍未完成或结果未知。不会重试，请在 Codex 中查看。",
-            "still pending or unknown after 10 minutes. Not retried; check Codex.",
-        )
+    }
+
+    /// Final message when following a request had to stop.
+    pub(super) fn lost_tracking(&self, why: Lost) -> String {
+        match why {
+            Lost::NoActivity => self.t(
+                "30 分钟内看不到该请求在运行或排队，已停止跟踪，结果未知。不会重试，请在 Codex 中查看。",
+                "no visible progress or queue activity for 30 minutes; tracking stopped and the result is unknown. Not retried; check Codex.",
+            ),
+            Lost::ReadErrors => self.t(
+                "多次无法读取会话状态，已停止跟踪，结果未知。不会重试，请在 Codex 中查看。",
+                "the conversation state could not be read repeatedly; tracking stopped and the result is unknown. Not retried; check Codex.",
+            ),
+        }
         .into()
+    }
+
+    /// Whether our submission is listed in the conversation's queue. Reads
+    /// at most 5 pages and only compares `clientUserMessageId`.
+    fn still_queued(&self, connection: &Connection, thread: &str, client_id: &str) -> bool {
+        let mut cursor = serde_json::Value::Null;
+        for _ in 0..5 {
+            let params = json!({ "threadId": thread, "limit": 10, "cursor": cursor });
+            let Ok(page) = connection.call("thread/queue/list", params, CALL_TIMEOUT) else {
+                return false;
+            };
+            if codex::queued(&page, client_id) == Some(true) {
+                return true;
+            }
+            match page.get("nextCursor") {
+                Some(serde_json::Value::String(c)) => cursor = json!(c),
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The turns of an existing (individually granted) conversation after a
+    /// fresh check of the grant: thread/read and the local index.
+    pub(super) fn verified_route_turns(&self, slot: &RouteSlot) -> Option<serde_json::Value> {
+        let thread = slot.config.thread_id.as_deref()?;
+        let connection = Connection::spawn(false).ok()?;
+        self.track(&connection);
+        match connection.call("thread/read", json!({ "threadId": thread }), CALL_TIMEOUT) {
+            Ok(r) if codex::verify_existing(&r, thread, &slot.config.cwd) => {}
+            _ => return None,
+        }
+        if !matches!(
+            codex::thread_in_index(&connection, thread, &slot.config.cwd),
+            Ok(true)
+        ) {
+            return None;
+        }
+        connection
+            .call(
+                "thread/turns/list",
+                codex::turns_params(thread),
+                CALL_TIMEOUT,
+            )
+            .ok()
     }
 }

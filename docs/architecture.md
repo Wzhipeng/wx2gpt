@@ -68,6 +68,7 @@ does not attest that a phone displayed or played the item.
 | --- | --- | --- |
 | Add a chat command | [Grammar](../src/gateway/commands.rs) and [dispatch](../src/gateway/dispatch.rs) | [Command guide](usage/commands.md) and route selection tests |
 | Adjust grant policy | [Owner grants](../src/desktop/profile/grants.rs) | [Worker setup](../src/desktop/profile/mod.rs) and [CLI validation](../src/gateway/config.rs) |
+| Change timing or request following | [Timing](../src/gateway/timing.rs) and [phone state](../src/gateway/phone.rs) | Idle, expiry and `Follow` tests, [Mac preferences](../src/desktop/macos/preferences.rs) |
 | Change phone menus | [Phone state](../src/gateway/phone.rs) and [menu](../src/gateway/menu.rs) | [Command guide](usage/commands.md) and phone state tests |
 | Change Dot events | [Service](../src/dot/events/mod.rs), [webhook](../src/dot/events/webhook.rs), [MCP](../src/dot/events/mcp.rs) | [Dot guide](usage/dot.md) and events tests (fake transport) |
 | Change a menu item or dialog | [AppKit controller and views](../src/desktop/macos/) | [Worker lifecycle](../src/desktop/worker.rs) and [desktop guide](usage/desktop.md) |

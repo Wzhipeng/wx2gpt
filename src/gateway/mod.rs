@@ -17,13 +17,15 @@ mod project;
 mod runtime;
 #[cfg(test)]
 mod tests;
+pub mod timing;
 
 pub use phone::PhoneLanguage;
 pub use runtime::{request_stop, run, run_setup};
+pub use timing::Timing;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::codex::Connection;
@@ -50,6 +52,8 @@ pub struct GatewaySetup {
     pub routes: Vec<Route>,
     pub projects: Vec<ProjectRoute>,
     pub phone: PhoneLanguage,
+    /// Conversation timing and menu preferences.
+    pub timing: Timing,
     /// Opt-in Dot through MCP Events (desktop only).
     pub dot_events: Option<crate::dot::events::EventsSetup>,
     pub dot_enabled: bool,
@@ -138,6 +142,40 @@ impl Drop for ThreadGuard<'_> {
     }
 }
 
+/// Marks one accepted question for a conversation key. Dropping it records
+/// the final state (answer, error, cancel or lost tracking), which starts a
+/// full idle period for that conversation only.
+struct WorkGuard {
+    gateway: Arc<Gateway>,
+    key: String,
+    accepted: AtomicBool,
+}
+
+impl WorkGuard {
+    fn begin(gateway: &Arc<Gateway>, key: String) -> WorkGuard {
+        lock(&gateway.phone).begin_work(&key, phone::Stamp::now());
+        WorkGuard {
+            gateway: gateway.clone(),
+            key,
+            accepted: AtomicBool::new(false),
+        }
+    }
+
+    /// The question reached Codex (or may have: an unacknowledged submit
+    /// counts too). Only then does its end start a new idle period.
+    fn accept(&self) {
+        self.accepted.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        let idle = self.gateway.timing().idle();
+        let accepted = self.accepted.load(Ordering::SeqCst);
+        lock(&self.gateway.phone).end_work(&self.key, phone::Stamp::now(), idle, accepted);
+    }
+}
+
 impl dot::Sink for Gateway {
     fn deliver(&self, context: &str, text: &str) -> Delivery {
         self.reply(context, &format!("[dot] {}", redaction::reply(text)))
@@ -181,6 +219,50 @@ impl Gateway {
 
     fn t<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
         self.lang.pick(zh, en)
+    }
+
+    /// Current preferences; a saved change applies from the next use.
+    fn timing(&self) -> Timing {
+        timing::current()
+    }
+
+    /// Stable identity of the conversation behind a target: the thread ID
+    /// for existing and project conversations, `route:ALIAS` otherwise.
+    fn work_key(&self, target: &phone::Target) -> String {
+        match target {
+            phone::Target::Thread(t) => t.thread_id.clone(),
+            phone::Target::Route(alias) => {
+                match self.slot(alias).and_then(|s| s.config.thread_id.clone()) {
+                    Some(thread) => thread,
+                    None => format!("route:{alias}"),
+                }
+            }
+        }
+    }
+
+    /// How long a selection lasts, in the current language.
+    fn idle_line(&self) -> String {
+        let m = self.timing().idle_minutes;
+        match self.lang {
+            PhoneLanguage::Chinese => format!(
+                "空闲 {m} 分钟后结束（处理中不计）。/leave 或 退出 返回安全聊天。"
+            ),
+            PhoneLanguage::English => format!(
+                "Ends after {m} min without activity (time while it works does not count). /leave or exit to stop."
+            ),
+        }
+    }
+
+    /// The single optional still-working notice for one request.
+    fn still_working(&self, label: &str, minutes: u64) -> String {
+        match self.lang {
+            PhoneLanguage::Chinese => {
+                format!("{label} 仍在处理（已 {minutes} 分钟）。如仍能跟踪，完成后会把结果发到这里。")
+            }
+            PhoneLanguage::English => format!(
+                "{label} still working ({minutes} min so far). The result is sent here when it finishes, as long as it can still be tracked."
+            ),
+        }
     }
 
     fn project(&self, alias: &str) -> Option<&ProjectRoute> {

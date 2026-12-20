@@ -173,3 +173,72 @@ fn permissions_and_identity_changes_invalidate_the_worker() {
     other.binding.as_mut().unwrap().bot = "../invalid".into();
     assert!(store.save(&other).is_err());
 }
+
+#[test]
+fn timing_preferences_are_validated_and_never_change_access() {
+    let t = TempDir::new();
+    let store = ProfileStore::at(&t.0).unwrap();
+    let secrets = MemSecrets::default();
+    store
+        .save_binding(&secrets, &confirmed("c-im-bot", "owner"), 10)
+        .unwrap();
+    let before = store.load().unwrap();
+    assert_eq!(before.timing, Timing::default());
+    let custom = Timing {
+        idle_minutes: 60,
+        menu_minutes: 3,
+        page_size: 5,
+        notice_minutes: 20,
+    };
+    store.set_timing(custom).unwrap();
+    let after = store.load().unwrap();
+    assert_eq!(after.timing, custom);
+    assert!(
+        before.same_access(&after),
+        "preferences never restart the worker"
+    );
+    assert!(store
+        .set_timing(Timing {
+            idle_minutes: 0,
+            ..custom
+        })
+        .is_err());
+    assert_eq!(store.load().unwrap().timing, custom);
+    // Reset to defaults.
+    store.set_timing(Timing::default()).unwrap();
+    assert_eq!(store.load().unwrap().timing, Timing::default());
+    // The worker receives sanitized values; forget keeps the preferences.
+    store.set_timing(custom).unwrap();
+    assert_eq!(store.worker_setup(&secrets).unwrap().timing, custom);
+    store.forget(&secrets).unwrap();
+    assert_eq!(store.load().unwrap().timing, custom);
+}
+
+#[test]
+fn old_profiles_and_out_of_range_timing_load() {
+    let t = TempDir::new();
+    let store = ProfileStore::at(&t.0).unwrap();
+    let secrets = MemSecrets::default();
+    store
+        .save_binding(&secrets, &confirmed("d-im-bot", "owner"), 10)
+        .unwrap();
+    let raw = private_fs::read_private(&t.0.join(META_NAME), 1 << 20).unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    // A v0.6.0 file: no timing at all.
+    v.as_object_mut().unwrap().remove("timing");
+    private_fs::write_private_atomic(&t.0, META_NAME, &serde_json::to_vec(&v).unwrap()).unwrap();
+    assert_eq!(store.load().unwrap().timing, Timing::default());
+    // Hand-edited out-of-range values: the worker uses the default per field.
+    v["timing"] = serde_json::json!({ "idle_minutes": 9999, "menu_minutes": 3, "page_size": 1, "notice_minutes": 2 });
+    private_fs::write_private_atomic(&t.0, META_NAME, &serde_json::to_vec(&v).unwrap()).unwrap();
+    let setup = store.worker_setup(&secrets).unwrap();
+    assert_eq!(
+        setup.timing,
+        Timing {
+            idle_minutes: 15,
+            menu_minutes: 3,
+            page_size: 8,
+            notice_minutes: 0,
+        }
+    );
+}

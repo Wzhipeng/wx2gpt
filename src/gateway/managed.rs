@@ -12,9 +12,9 @@ use crate::gateway::config::RouteMode;
 use crate::platform::{self, lock};
 
 use super::runtime::stopping;
-use super::{ActiveTurn, Gateway, ManagedSession, RouteSlot};
+use super::timing::{Follow, Seen, Step};
+use super::{ActiveTurn, Gateway, ManagedSession, RouteSlot, WorkGuard};
 
-const MANAGED_WAIT: Duration = Duration::from_secs(15 * 60);
 const EVENT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,7 +119,13 @@ impl Gateway {
         Ok((session, note))
     }
 
-    pub(super) fn run_managed(&self, slot: &RouteSlot, text: &str, context: &str) -> String {
+    pub(super) fn run_managed(
+        &self,
+        slot: &RouteSlot,
+        text: &str,
+        context: &str,
+        work: &WorkGuard,
+    ) -> String {
         let alias = &slot.config.alias;
         let Ok(code) = platform::turn_code() else {
             return self
@@ -139,7 +145,11 @@ impl Gateway {
                 .into();
         }
         let params = json!({ "threadId": session.thread_id, "input": codex::input(text) });
-        let turn_id = match session.connection.call("turn/start", params, CALL_TIMEOUT) {
+        let started = session.connection.call("turn/start", params, CALL_TIMEOUT);
+        if !matches!(started, Err(CallError::Rpc)) {
+            work.accept();
+        }
+        let turn_id = match started {
             Ok(r) => match codex::started_turn_id(&r) {
                 Some(t) => t,
                 None => {
@@ -173,8 +183,25 @@ impl Gateway {
         };
         self.say(context, &started);
         let mut tracker = TurnTracker::new(&session.thread_id, &turn_id);
-        let deadline = Instant::now() + MANAGED_WAIT;
-        while Instant::now() < deadline {
+        // The session is our own child process: while it is alive and the
+        // turn has not ended, the turn is known to be running. No fixed
+        // deadline closes it; only a 24-hour bound does.
+        let mut follow = Follow::new(Instant::now(), self.timing().notice());
+        loop {
+            if stopping() {
+                return self.t("已停止跟踪。", "stopped following.").into();
+            }
+            match follow.observe(Instant::now(), Seen::Active) {
+                Step::Wait => {}
+                Step::Notice => {
+                    let minutes = follow.elapsed_minutes(Instant::now());
+                    self.say(context, &self.still_working(&format!("[{alias}]"), minutes));
+                }
+                Step::Lost(why) => {
+                    self.discard_session(slot);
+                    return self.lost_tracking(why);
+                }
+            }
             if let Some(ev) = session.connection.next_event(EVENT_WAIT) {
                 tracker.observe(&ev);
                 match tracker.outcome() {
@@ -208,18 +235,12 @@ impl Gateway {
                 lock(&slot.runtime).session = None;
                 return self
                     .t(
-                        "Codex 会话已关闭，结果未知。",
-                        "Codex session closed; result unknown.",
+                        "Codex 会话已关闭，无法继续跟踪，结果未知。不会重试。",
+                        "the Codex session closed; tracking stopped and the result is unknown. Not retried.",
                     )
                     .into();
             }
         }
-        self.discard_session(slot);
-        self.t(
-            "15 分钟后仍在运行或结果未知；已关闭该会话。",
-            "still running or unknown after 15 minutes; the managed session was closed.",
-        )
-        .into()
     }
 
     /// Closes a managed session whose state is untracked, so a later /ask can

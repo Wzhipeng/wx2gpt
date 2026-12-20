@@ -12,7 +12,7 @@ user defaults and never changes your pairing or grants.
 Use the [source installer](../../README.md#install) or a trusted signed release. The **Conversations** tab checks the bundled Codex CLI and account without sending a model prompt. Sign in to Codex in ChatGPT and click **Check again** if needed. This check alone cannot verify model access.
 
 - **Conversations** shows paired routes and lets you share or revoke an individual chat or a whole project. Click a command to copy it and send it in WeChat.
-- **Settings** holds four independent switches. Login, automatic connection and keep awake start off. Enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat replies in English** switches phone menus and replies from Simplified Chinese.
+- **Settings** holds four independent switches. Login, automatic connection and keep awake start off. Enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation Timing…** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
 - **Dot** is the opt-in setup for Dot through MCP Events. See [Dot](dot.md).
 - **Quick guide** lets you repeat the Codex check. Send `菜单` (or `/menu` in English) to check WeChat, then `/ask safe Reply OK` to test a model response. Wait for the final answer.
 
@@ -86,6 +86,7 @@ Forgetting a pairing does not remove those original files.
 | Status line | Not paired, Stopped, Starting, Online, Offline (retrying), binding revoked, or stopped after an error. |
 | Start / Stop | Runs or stops the gateway worker. |
 | Projects | Grant or revoke conversations and shared projects. |
+| Conversation Timing… | Idle, menu, page size and notice preferences. Applies without a restart. |
 | WeChat Replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
 | Start Automatically at Launch | Opt-in. Starts the gateway when the app launches, if paired. |
 | Open at Login | Opt-in. Registers the app with `SMAppService` (main app). Requires the packaged app. |

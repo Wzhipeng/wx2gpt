@@ -6,7 +6,7 @@ Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or
 
 ## Install
 
-**v0.6.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.6.1 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -40,11 +40,11 @@ Replies are status only unless you enable **Send filtered text replies to WeChat
 
 ## Use the menu in WeChat
 
-Send `menu` (`菜单`) and reply with a number. Inside a shared project, the list shows safe titles only, 8 per page, and these words work:
+Send `menu` (`菜单`) and reply with a number. Inside a shared project, the list shows safe titles only (8 per page by default), and these words work:
 
 | Send | What happens |
 | --- | --- |
-| a number | Open that project or conversation. Plain text then goes to it for 15 minutes. |
+| a number | Open that project or conversation. Plain text then goes to it until it has been idle for 15 minutes (default). |
 | `next` (`下一页`) | Next page. |
 | `new` (`新建`) | Start a new conversation in the project. Your next message is its first prompt. |
 | `rename` (`改名`) | Rename the selected conversation. You confirm with `confirm` (`确认`). |
@@ -52,9 +52,24 @@ Send `menu` (`菜单`) and reply with a number. Inside a shared project, the lis
 | `back` (`返回`) · `exit` (`退出`) | Leave the list, or return to safe chat. |
 | `/say TEXT` | Send `TEXT` as is, for example a lone number or a menu word. |
 
-Menus and prompts expire after 5 minutes. Late or unknown numbers are refused and never sent to Codex. New conversations start read-only with no approvals. Nothing can be deleted or approved from the phone.
+Menus and prompts expire after 5 minutes by default. Late or unknown numbers are refused and never sent to Codex. New conversations start read-only with no approvals. Nothing can be deleted or approved from the phone.
 
 Shortcuts still work: `/projects`, `/ask web TEXT`, `/use web`, `/status web` and `/leave`. Click a command in the app to copy it. A busy conversation queues work once. Wait for `done`. After a timeout or restart, check Codex before resending.
+
+## Timing
+
+A selection ends only after it has been **idle**: time while its request runs, waits in the queue or waits for approval does not count. When the request finishes, a full idle period starts again. Running tasks are followed until they finish, with no fixed cut-off. `status` (`状态`) shows the remaining idle time without extending it. If a selection ended, the next plain message is not sent anywhere; you get a notice instead.
+
+Change the defaults in **Settings → Conversation Timing…**:
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| Conversation idle timeout | 15 min | 1–240 |
+| Menu and input timeout | 5 min | 1–15 (rename confirmation at most 5) |
+| Conversations per menu page | 8 | 3–12 |
+| Still-working notice | off | 5–120 min, once per request |
+
+Saving never stops running work or changes access. New values apply to new menus, new selections and the next finished request.
 
 ## Dot (optional, experimental)
 

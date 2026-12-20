@@ -278,6 +278,13 @@ impl Controller {
             0.34,
         );
         let paired = profile.binding.is_some();
+        self.button(
+            view,
+            "Conversation Timing…",
+            sel!(editTiming:),
+            rect(435., 333., 200., 33.),
+            true,
+        );
         card(view, rect(28., 82., BODY, 240.));
         for (index, (icon, title, hint, action, on, enabled)) in [
             (

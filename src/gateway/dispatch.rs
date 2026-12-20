@@ -8,8 +8,8 @@ use crate::gateway::config::RouteMode;
 use crate::platform::{self, lock};
 use crate::wechat::{self, Inbound};
 
-use super::phone::{self, Stamp, Target};
-use super::{BusyGuard, Gateway, RouteSlot};
+use super::phone::{self, Plain, Stamp, Target};
+use super::{BusyGuard, Gateway, RouteSlot, WorkGuard};
 
 impl Gateway {
     pub(super) fn dispatch(self: &Arc<Self>, message: Inbound) {
@@ -83,7 +83,10 @@ impl Gateway {
             ),
             Command::Usage(u) => self.say(&context, u),
             Command::Help => {
-                let mut text = self.t(commands::HELP_ZH, commands::HELP).to_owned();
+                let mut text = commands::help(
+                    self.t(commands::HELP_ZH, commands::HELP),
+                    self.timing().idle_minutes,
+                );
                 if self.dot.is_some() || self.events.is_some() {
                     text.push('\n');
                     text.push_str(self.t(commands::DOT_HELP_ZH, commands::DOT_HELP));
@@ -164,14 +167,35 @@ impl Gateway {
                 );
                 return;
             }
-            phone.plain_target(self.default_alias.as_deref(), now)
+            phone.plain(self.default_alias.as_deref(), now)
         };
         match target {
-            Some(Target::Route(alias)) => match self.slot(&alias) {
-                Some(s) => {
-                    lock(&self.phone).touch(&Target::Route(alias), now);
-                    self.ask(s, text, context);
+            Plain::Target(target) => self.send_to(target, text, context),
+            Plain::Expired(ended) => {
+                if self
+                    .default_alias
+                    .as_ref()
+                    .is_some_and(|d| matches!(&ended.target, Target::Route(a) if a == d))
+                {
+                    // Same destination either way.
+                    return self.send_to(ended.target, text, context);
                 }
+                self.expired_selection(ended, context);
+            }
+            Plain::None => self.say(
+                &context,
+                self.t(
+                    "没有选择会话。发送 菜单，或 /ask 别名 内容。",
+                    "No route selected. Use /use ALIAS or /ask ALIAS TEXT; send /help.",
+                ),
+            ),
+        }
+    }
+
+    fn send_to(self: &Arc<Self>, target: Target, text: String, context: String) {
+        match target {
+            Target::Route(alias) => match self.slot(&alias) {
+                Some(s) => self.ask(s, text, context),
                 None => {
                     lock(&self.phone).reset();
                     self.say(
@@ -183,7 +207,7 @@ impl Gateway {
                     );
                 }
             },
-            Some(Target::Thread(t)) => {
+            Target::Thread(t) => {
                 if self.project(&t.project).is_none() {
                     lock(&self.phone).reset();
                     self.say(
@@ -195,21 +219,92 @@ impl Gateway {
                     );
                     return;
                 }
-                lock(&self.phone).touch(&Target::Thread(t.clone()), now);
                 let gateway = self.clone();
+                let work = WorkGuard::begin(self, t.thread_id.clone());
                 thread::spawn(move || {
-                    let outcome = gateway.run_project_thread(&t, &text, &context);
+                    let outcome = gateway.run_project_thread(&t, &text, &context, &work);
                     gateway.say(&context, &format!("{} {outcome}", gateway.thread_label(&t)));
                 });
             }
-            None => self.say(
-                &context,
-                self.t(
-                    "没有选择会话。发送 菜单，或 /ask 别名 内容。",
-                    "No route selected. Use /use ALIAS or /ask ALIAS TEXT; send /help.",
-                ),
-            ),
         }
+    }
+
+    /// The selection ended after its idle time. The text is never sent. If
+    /// the conversation was provably still busy at the idle deadline (a turn
+    /// that started no later than the deadline and was running then), the
+    /// selection is offered back after fresh permission checks, once the
+    /// notice is confirmed delivered and nothing changed meanwhile. The user
+    /// sends again explicitly.
+    fn expired_selection(self: &Arc<Self>, ended: phone::Ended, context: String) {
+        let minutes = ended.ttl.as_secs() / 60;
+        let label = self.target_label(&ended.target);
+        let has_safe = self.default_alias.is_some();
+        let refused = match (self.lang, has_safe) {
+            (super::PhoneLanguage::Chinese, true) => format!(
+                "[{label}] 选择已结束（空闲上限 {minutes} 分钟）；这条消息没有发送。重新发送将发往安全聊天，或发送 菜单 重新选择。"
+            ),
+            (super::PhoneLanguage::Chinese, false) => format!(
+                "[{label}] 选择已结束（空闲上限 {minutes} 分钟）；这条消息没有发送。请用 /use 别名 重新选择，或 /ask 别名 内容。"
+            ),
+            (super::PhoneLanguage::English, true) => format!(
+                "[{label}] The selection ended (idle limit {minutes} min); this message was not sent. Sending again goes to the safe chat, or send menu to choose."
+            ),
+            (super::PhoneLanguage::English, false) => format!(
+                "[{label}] The selection ended (idle limit {minutes} min); this message was not sent. Use /use ALIAS to select again, or /ask ALIAS TEXT."
+            ),
+        };
+        let slot = match &ended.target {
+            Target::Route(alias) => match self.slot(alias) {
+                Some(s) if s.config.thread_id.is_some() => Some(s),
+                _ => return self.say(&context, &refused),
+            },
+            Target::Thread(_) => None,
+        };
+        let Some(deadline) = ended.deadline else {
+            return self.say(&context, &refused);
+        };
+        if self.loading.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return self.say(&context, &refused);
+        }
+        let epoch = lock(&self.phone).begin_load();
+        let gateway = self.clone();
+        thread::spawn(move || {
+            let _loading = super::menu::LoadingGuard(&gateway);
+            let turns = match (&ended.target, &slot) {
+                (Target::Thread(t), _) => gateway.verified_thread_turns(t),
+                (Target::Route(_), Some(slot)) => gateway.verified_route_turns(slot),
+                _ => None,
+            };
+            let now = Stamp::now();
+            let resume = turns
+                .as_ref()
+                .and_then(crate::codex::turn_times)
+                .zip(now.unix_secs())
+                .and_then(|(times, unix_now)| {
+                    super::timing::covered_deadline(&times, deadline, ended.ttl.as_secs(), unix_now)
+                        .map(|since| now.ago(unix_now.saturating_sub(since)))
+                });
+            if !lock(&gateway.phone).end_load(epoch) {
+                return gateway.say(&context, &refused);
+            }
+            let Some(since) = resume else {
+                return gateway.say(&context, &refused);
+            };
+            let notice = match gateway.lang {
+                super::PhoneLanguage::Chinese => format!(
+                    "[{label}] 这条消息没有发送。Codex 显示该会话在空闲期限到达时仍在运行，选择已保留；请重新发送。"
+                ),
+                super::PhoneLanguage::English => format!(
+                    "[{label}] This message was not sent. Codex shows this conversation was still running at the idle limit, so the selection continues; please send it again."
+                ),
+            };
+            if gateway.reply(&context, &notice) == crate::wechat::Delivery::Confirmed {
+                let mut phone = lock(&gateway.phone);
+                if phone.epoch == epoch && phone.selection.is_none() {
+                    phone.select(ended.target, ended.key, since, ended.ttl);
+                }
+            }
+        });
     }
 
     fn routes_text(&self) -> String {
@@ -230,10 +325,16 @@ impl Gateway {
                     self.target_label(&target)
                 ));
             }
-            out.push_str(self.t(
-                "\n发送 菜单 浏览，或 /use 别名 选择（15 分钟）。",
-                "\nSend menu to browse, or /use ALIAS to select for 15 minutes.",
-            ));
+            out.push_str(&match self.lang {
+                super::PhoneLanguage::Chinese => format!(
+                    "\n发送 菜单 浏览，或 /use 别名 选择（空闲 {} 分钟后结束）。",
+                    self.timing().idle_minutes
+                ),
+                super::PhoneLanguage::English => format!(
+                    "\nSend menu to browse, or /use ALIAS to select (ends after {} min without activity).",
+                    self.timing().idle_minutes
+                ),
+            });
         }
         let mode = |text: bool| {
             if text {
@@ -289,11 +390,15 @@ impl Gateway {
             runtime.busy = true;
         }
         let gateway = self.clone();
+        let work = WorkGuard::begin(
+            self,
+            self.work_key(&Target::Route(slot.config.alias.clone())),
+        );
         thread::spawn(move || {
             let _guard = BusyGuard(slot.clone());
             let outcome = match slot.config.mode {
-                RouteMode::Existing => gateway.run_existing(&slot, &text, &context),
-                RouteMode::Managed => gateway.run_managed(&slot, &text, &context),
+                RouteMode::Existing => gateway.run_existing(&slot, &text, &context, &work),
+                RouteMode::Managed => gateway.run_managed(&slot, &text, &context, &work),
             };
             gateway.say(&context, &format!("[{}] {outcome}", slot.config.alias));
         });

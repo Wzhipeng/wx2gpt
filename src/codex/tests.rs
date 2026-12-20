@@ -163,3 +163,29 @@ fn managed_turn_tracking() {
     t.observe(&done_ev("th", "tu", "failed"));
     assert_eq!(t.outcome(), Some(TurnEnd::Failed));
 }
+
+#[test]
+fn queue_and_turn_evidence_is_ours_only() {
+    use serde_json::json;
+    let list = json!({ "data": [
+        { "id": "t2", "status": "inProgress", "startedAt": 1_700_000_100u64, "completedAt": null,
+          "items": [{ "type": "userMessage", "clientId": "other" }] },
+        { "id": "t1", "status": "completed", "startedAt": 1_700_000_000u64, "completedAt": 1_700_000_050u64,
+          "items": [{ "type": "userMessage", "clientId": "mine" }] }
+    ]});
+    assert!(
+        !super::ours_in_progress(&list, "mine"),
+        "another turn running is not ours"
+    );
+    assert!(super::ours_in_progress(&list, "other"));
+    let times = super::turn_times(&list).unwrap();
+    assert_eq!(times[0].started, Some(1_700_000_100));
+    assert_eq!(times[0].completed, None);
+    assert!(times[0].in_progress);
+    assert_eq!(times[1].completed, Some(1_700_000_050));
+    assert!(super::turn_times(&json!({})).is_none());
+    let queue = json!({ "data": [{ "id": "q1", "clientUserMessageId": "mine", "input": [] }], "nextCursor": null });
+    assert_eq!(super::queued(&queue, "mine"), Some(true));
+    assert_eq!(super::queued(&queue, "other"), Some(false));
+    assert_eq!(super::queued(&json!({ "error": 1 }), "mine"), None);
+}

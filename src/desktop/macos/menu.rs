@@ -217,6 +217,7 @@ impl Controller {
             STATE_OFF
         });
         menu.addItem(&phone);
+        menu.addItem(&self.item("Conversation Timing…", Some(sel!(editTiming:)), !pairing));
         let login_item = self.item("Open at Login", Some(sel!(toggleLogin:)), true);
         login_item.setState(if login { STATE_ON } else { STATE_OFF });
         menu.addItem(&login_item);

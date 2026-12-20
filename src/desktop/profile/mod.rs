@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::keychain::Secrets;
 use crate::gateway::config::{self, Config, Route, RouteMode};
-use crate::gateway::{GatewaySetup, PhoneLanguage, ProjectRoute};
+use crate::gateway::{GatewaySetup, PhoneLanguage, ProjectRoute, Timing};
 use crate::platform::private_fs;
 use crate::wechat::checkpoint;
 use crate::wechat::pairing::Confirmed;
@@ -83,6 +83,10 @@ pub struct Profile {
     /// Opt-in Dot through OpenAI MCP Events. Off by default.
     #[serde(default)]
     pub dot_events: bool,
+    /// Conversation timing and menu preferences. Not part of access: saving
+    /// them never restarts or stops the worker.
+    #[serde(default)]
+    pub timing: Timing,
 }
 
 impl Default for Profile {
@@ -96,6 +100,7 @@ impl Default for Profile {
             project_grants: Vec::new(),
             phone_english: false,
             dot_events: false,
+            timing: Timing::default(),
         }
     }
 }
@@ -235,6 +240,7 @@ impl ProfileStore {
         self.save(&Profile {
             keep_awake: meta.keep_awake,
             phone_english: meta.phone_english,
+            timing: meta.timing,
             ..Profile::default()
         })
     }
@@ -248,6 +254,16 @@ impl ProfileStore {
     pub fn set_dot_events(&self, enabled: bool) -> Result<(), &'static str> {
         let mut meta = self.load()?;
         meta.dot_events = enabled && meta.binding.is_some();
+        self.save(&meta)
+    }
+
+    /// Saves validated preferences atomically. Access is unchanged.
+    pub fn set_timing(&self, timing: Timing) -> Result<(), &'static str> {
+        if !timing.valid() {
+            return Err("preferences out of range");
+        }
+        let mut meta = self.load()?;
+        meta.timing = timing;
         self.save(&meta)
     }
 
@@ -318,6 +334,7 @@ impl ProfileStore {
         Ok(GatewaySetup {
             routes: cfg.routes,
             projects,
+            timing: meta.timing.sanitized(),
             phone: if meta.phone_english {
                 PhoneLanguage::English
             } else {

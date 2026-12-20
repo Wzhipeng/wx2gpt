@@ -72,6 +72,13 @@ sandbox, approval policy `never` and `ephemeral: false`, and the response is
 checked before the first turn. Existing conversations get one
 `thread/queue/add`. There is no remote approval, deletion, resume or retry.
 
+Timing preferences never widen access. An idle-expired selection is final:
+later requests, results, status checks or clock changes do not revive it,
+and the next plain message is refused rather than sent elsewhere. It is
+offered back only after a fresh grant check shows a turn that started no
+later than the idle deadline and was running then. Queue checks compare
+only our `clientUserMessageId`; submission payloads are not read.
+
 ## One-time sharing
 
 Only a local operator can select files. A random challenge binds a single
