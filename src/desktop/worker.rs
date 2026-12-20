@@ -29,6 +29,9 @@ pub enum Health {
     Online,
     Offline,
     Revoked,
+    Keychain,
+    Locked,
+    Folder,
     Failed,
 }
 
@@ -40,6 +43,9 @@ impl Health {
             Health::Online => "Online",
             Health::Offline => "Offline (retrying)",
             Health::Revoked => "WeChat binding revoked",
+            Health::Keychain => "Keychain unavailable",
+            Health::Locked => "Connection locked",
+            Health::Folder => "Folder unavailable",
             Health::Failed => "Stopped after an error",
         }
     }
@@ -52,16 +58,30 @@ pub fn parse_health(line: &str) -> Option<Health> {
         "offline" => Health::Offline,
         "revoked" => Health::Revoked,
         "stopped" => Health::Stopped,
+        "keychain" => Health::Keychain,
+        "locked" => Health::Locked,
+        "folder" => Health::Folder,
         "failed" => Health::Failed,
         _ => return None,
     })
 }
 
+/// Only fixed labels cross the process boundary. Never forward paths or credentials.
+pub fn failure_label(error: &str) -> &'static str {
+    match error {
+        "bot token not found in Keychain" | "bot token in Keychain is invalid" => "keychain",
+        "another wx2gpt process is already consuming this WeChat binding"
+        | "gateway directory locked or unavailable" => "locked",
+        e if e.ends_with("cwd must be an existing absolute canonical directory") => "folder",
+        _ => "failed",
+    }
+}
+
 /// Health after the worker's stdout closes: terminal error states stick.
 pub fn health_on_exit(last: Health) -> Health {
     match last {
-        Health::Revoked | Health::Failed | Health::Stopped => last,
-        _ => Health::Failed,
+        Health::Starting | Health::Online | Health::Offline => Health::Failed,
+        _ => last,
     }
 }
 
@@ -201,7 +221,7 @@ impl Worker {
         let _ = self.child.wait();
         self.set_awake(false);
         let mut h = lock(&self.health);
-        if !matches!(*h, Health::Revoked | Health::Failed) {
+        if matches!(*h, Health::Online | Health::Offline | Health::Starting) {
             *h = Health::Stopped;
         }
     }
@@ -219,6 +239,18 @@ mod tests {
 
     #[test]
     fn health_lines() {
+        for (reason, expected) in [
+            ("bot token not found in Keychain", Health::Keychain),
+            ("gateway directory locked or unavailable", Health::Locked),
+            (
+                "route x: cwd must be an existing absolute canonical directory",
+                Health::Folder,
+            ),
+            ("other private error", Health::Failed),
+        ] {
+            let line = format!("HEALTH {}", failure_label(reason));
+            assert_eq!(parse_health(&line).map(health_on_exit), Some(expected));
+        }
         assert_eq!(parse_health("HEALTH online\n"), Some(Health::Online));
         assert_eq!(parse_health("HEALTH revoked"), Some(Health::Revoked));
         assert_eq!(parse_health("REPLY_CONFIRMED"), None);

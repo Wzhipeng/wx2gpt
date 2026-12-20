@@ -55,9 +55,9 @@ fn opaque_ok(s: &str, max: usize) -> bool {
 /// QR content must be an HTTPS URL on liteapp.weixin.qq.com, nothing else.
 pub fn qr_content_ok(url: &str) -> bool {
     opaque_ok(url, MAX_QR_CONTENT)
-        && url
-            .strip_prefix(QR_HOST_PREFIX)
-            .is_some_and(|rest| !rest.contains('@') && !rest.starts_with('/'))
+        && url.strip_prefix(QR_HOST_PREFIX).is_some_and(|rest| {
+            !rest.is_empty() && !rest.contains(['@', '\\']) && !rest.starts_with('/')
+        })
 }
 
 pub fn parse_start(v: &Value) -> Option<QrStart> {
@@ -182,6 +182,8 @@ mod tests {
             "https://liteapp.weixin.qq.com.evil.com/q",
             "https://liteapp.weixin.qq.com@evil.com/q",
             "https://evil.com/https://liteapp.weixin.qq.com/",
+            "https://liteapp.weixin.qq.com/",
+            "https://liteapp.weixin.qq.com/\\evil.com",
             "https://liteapp.weixin.qq.com//evil.com",
             "https://liteapp.weixin.qq.com/a b",
             "",

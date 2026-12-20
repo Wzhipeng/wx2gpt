@@ -10,12 +10,17 @@ if [[ "$(uname -ms)" != "Darwin arm64" ]]; then
     exit 1
 fi
 install_app=false
-if [[ "${1:-}" == "--install" ]]; then
+package=true
+if [[ "${1:-}" == "--install-only" ]]; then
+    install_app=true
+    package=false
+    shift
+elif [[ "${1:-}" == "--install" ]]; then
     install_app=true
     shift
 fi
 if [[ $# -gt 1 || "${1:-}" == --* ]]; then
-    echo 'Usage: build.sh [--install] [output-directory]' >&2
+    echo 'Usage: build.sh [--install | --install-only] [output-directory]' >&2
     exit 2
 fi
 out="${1:-$CARGO_TARGET_DIR/package}"
@@ -31,10 +36,14 @@ printf -v CARGO_ENCODED_RUSTFLAGS '%s\037%s\037%s' \
     "--remap-path-prefix=$CARGO_TARGET_DIR=/build" \
     "--remap-path-prefix=$PWD=/source"
 export CARGO_ENCODED_RUSTFLAGS
-cargo build --release --locked --bin wx2gpt
+echo 'Building wx2gpt. The first build can take several minutes.'
+if ! cargo build --quiet --release --locked --target aarch64-apple-darwin --bin wx2gpt; then
+    echo 'Build failed. Check the Rust version, available disk space and network, then retry. No installation was changed.' >&2
+    exit 1
+fi
 app="$stage/volume/wx2gpt.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 "$CARGO_TARGET_DIR/release/wx2gpt" "$app/Contents/MacOS/wx2gpt"
+install -m 755 "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wx2gpt" "$app/Contents/MacOS/wx2gpt"
 install -m 644 "$pkg/Info.plist" "$app/Contents/Info.plist"
 install -m 644 "$pkg/wx2gpt.icns" "$app/Contents/Resources/wx2gpt.icns"
 plutil -lint "$app/Contents/Info.plist"
@@ -48,9 +57,13 @@ if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
 else
     codesign --force --options runtime --timestamp=none --sign - "$app"
     suffix=local
-    echo 'Local test build only. No Developer ID signing or notarization.' >&2
+    echo 'Built locally for this Mac. No Developer ID signing or notarization.' >&2
 fi
 codesign --verify --deep --strict --verbose=2 "$app"
+if ! "$package"; then
+    "$pkg/install-local.sh" "$app"
+    exit 0
+fi
 install -m 644 "$pkg/Quick Start.html" "$stage/volume/Quick Start.html"
 ln -s /Applications "$stage/volume/Applications"
 name="wx2gpt-$version-macos-arm64-$suffix.dmg"

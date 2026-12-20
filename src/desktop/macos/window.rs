@@ -1,47 +1,24 @@
-//! Keep the connection in the menu bar when the controls are closed.
-use objc2::rc::Retained;
-use objc2::runtime::Sel;
+//! Main window for pairing, allowed conversations and background preferences.
+mod controls;
+mod pages;
+pub(super) use controls::rect;
+use controls::*;
+pub(super) use pages::CopiedButton;
+
 use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSImageView,
-    NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSColor, NSImageView, NSSegmentedControl, NSView, NSWindow,
+    NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::NSString;
 
-use super::{language, ns, Controller, STATE_OFF, STATE_ON};
+use super::{language, ns, readiness::Status, tr, Controller};
 use crate::desktop::Profile;
 use crate::platform::private_fs;
-use crate::redaction;
 
-const WIDTH: f64 = 556.;
-const HEIGHT: f64 = 514.;
-
-pub(super) fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
-}
-
-fn label(view: &NSView, text: &str, frame: NSRect, size: f64, bold: bool) -> Retained<NSTextField> {
-    let field = NSTextField::labelWithString(&ns(text), view.mtm());
-    field.setFrame(frame);
-    let font = if bold {
-        NSFont::boldSystemFontOfSize(size)
-    } else {
-        NSFont::systemFontOfSize(size)
-    };
-    field.setFont(Some(&font));
-    if !bold {
-        field.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    }
-    view.addSubview(&field);
-    field
-}
-
-fn rule(view: &NSView, y: f64) {
-    let line = NSBox::new(view.mtm());
-    line.setBoxType(NSBoxType::Separator);
-    line.setFrame(rect(24., y, WIDTH - 48., 1.));
-    view.addSubview(&line);
-}
+const WIDTH: f64 = 658.;
+const HEIGHT: f64 = 524.;
+const BODY: f64 = WIDTH - 56.;
 
 impl Controller {
     pub(super) fn show_window(&self) {
@@ -63,6 +40,7 @@ impl Controller {
             };
             unsafe { window.setReleasedWhenClosed(false) };
             window.setTitle(&NSString::from_str("wx2gpt"));
+            window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
             window.center();
             *self.ivars().window.borrow_mut() = Some(window);
         }
@@ -77,44 +55,6 @@ impl Controller {
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
 
-    fn button(
-        &self,
-        view: &NSView,
-        title: &str,
-        action: Sel,
-        frame: NSRect,
-        enabled: bool,
-    ) -> Retained<NSButton> {
-        let button = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &ns(title),
-                Some(self.target()),
-                Some(action),
-                self.mtm(),
-            )
-        };
-        button.setFrame(frame);
-        button.setEnabled(enabled);
-        view.addSubview(&button);
-        button
-    }
-
-    fn option(&self, view: &NSView, title: &str, action: Sel, y: f64, on: bool, enabled: bool) {
-        let option = unsafe {
-            NSButton::checkboxWithTitle_target_action(
-                &ns(title),
-                Some(self.target()),
-                Some(action),
-                self.mtm(),
-            )
-        };
-        option.setFrame(rect(23., y, 502., 22.));
-        option.setState(if on { STATE_ON } else { STATE_OFF });
-        option.setEnabled(enabled);
-        view.addSubview(&option);
-    }
-
-    // Refresh only when the connection or profile changes, as for the WX menu.
     pub(super) fn refresh_window(
         &self,
         meta: &Profile,
@@ -126,209 +66,234 @@ impl Controller {
         let Some(window) = self.ivars().window.borrow().clone() else {
             return;
         };
-        let mtm = self.mtm();
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., WIDTH, HEIGHT));
-        let icon = NSImageView::new(mtm);
-        icon.setFrame(rect(20., 434., 64., 64.));
+        let view = NSView::initWithFrame(self.mtm().alloc(), rect(0., 0., WIDTH, HEIGHT));
+        let paired = meta.binding.is_some();
+        let check = self.core().check.status;
+        self.header(&view, status, paired, running);
+        self.navigation(&view);
+        if unavailable {
+            self.problem(
+                &view,
+                tr("Settings unavailable. Check desktop.json and its permissions."),
+            );
+        } else {
+            match self.ivars().page.get() {
+                1 => self.settings_page(&view, meta, login),
+                2 => self.help_page(&view, check),
+                _ if !paired => self.welcome(&view, check),
+                _ => self.conversations_page(&view, meta, status),
+            }
+        }
+        symbol(
+            &view,
+            "menubar.rectangle",
+            rect(28., 17., 19., 20.),
+            13.,
+            &NSColor::secondaryLabelColor(),
+        );
+        caption(
+            &view,
+            tr("Close the window to keep running. Reopen from WX in the menu bar."),
+            rect(54., 16., 492., 20.),
+        );
+        caption(
+            &view,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            rect(580., 16., 56., 20.),
+        );
+        window.setContentView(Some(&view));
+    }
+
+    fn header(&self, view: &NSView, status: &str, paired: bool, running: bool) {
+        let icon = NSImageView::new(self.mtm());
+        icon.setFrame(rect(21., HEIGHT - 84., 70., 70.));
         icon.setImage(
-            NSApplication::sharedApplication(mtm)
+            NSApplication::sharedApplication(self.mtm())
                 .applicationIconImage()
                 .as_deref(),
         );
         view.addSubview(&icon);
-        let paired = meta.binding.is_some();
-        let pairing = self.core().pairing.is_some();
-        let loading = self.core().inventory.is_some();
-        label(&view, "WeChat", rect(94., 464., 208., 28.), 21., true);
-        let state = label(&view, status, rect(94., 435., 184., 29.), 13., false);
-        state.setToolTip(Some(&ns(status)));
-        if status == "Online" {
-            state.setTextColor(Some(&NSColor::systemGreenColor()));
-        }
+        text(
+            view,
+            "wx2gpt",
+            rect(102., HEIGHT - 52., 200., 31.),
+            24.,
+            0.38,
+        );
+        let tint = match status {
+            "Online" => NSColor::systemGreenColor(),
+            "Not paired" | "Stopped" => NSColor::secondaryLabelColor(),
+            _ => NSColor::systemOrangeColor(),
+        };
+        symbol(
+            view,
+            "circle.fill",
+            rect(104., HEIGHT - 74., 11., 20.),
+            8.,
+            &tint,
+        );
+        let state = format!("{}  ·  {}", tr("WeChat"), tr(status));
+        let caption = text(view, &state, rect(120., HEIGHT - 74., 260., 20.), 13., 0.12);
+        caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
         self.button(
-            &view,
+            view,
             language::switch_title(),
             sel!(toggleLanguage:),
-            rect(286., 450., 106., 34.),
-            !pairing,
-        );
-        let (title, action) = if !paired {
-            ("Pair WeChat…", sel!(pair:))
-        } else if running {
-            ("Stop", sel!(stopWorker:))
-        } else {
-            ("Start", sel!(startWorker:))
-        };
-        let primary = self.button(
-            &view,
-            title,
-            action,
-            rect(398., 450., 139., 34.),
-            !pairing && !unavailable,
-        );
-        if !running && !unavailable {
-            primary.setKeyEquivalent(&NSString::from_str("\r"));
-        }
-        rule(&view, 419.);
-        label(
-            &view,
-            "Codex conversations",
-            rect(24., 377., 305., 25.),
-            16.,
-            true,
-        );
-        self.button(
-            &view,
-            if loading {
-                "Loading…"
-            } else {
-                "Add Conversation…"
-            },
-            sel!(grant:),
-            rect(352., 375., 185., 32.),
-            paired && !loading,
-        );
-        label(
-            &view,
-            "In WeChat, send /projects to list aliases or /leave to return to safe chat.",
-            rect(24., 352., 512., 20.),
-            12.,
-            false,
+            rect(if paired { 389. } else { 524. }, HEIGHT - 65., 110., 33.),
+            self.core().pairing.is_none(),
         );
         if paired {
-            self.grants_view(&view, meta, loading);
-        } else {
-            label(
-                &view,
-                "Connect your own WeChat account",
-                rect(35., 290., 480., 22.),
-                14.,
+            let (title, action) = if running {
+                ("Stop", sel!(stopWorker:))
+            } else {
+                ("Start", sel!(startWorker:))
+            };
+            let button = self.button(
+                view,
+                title,
+                action,
+                rect(507., HEIGHT - 65., 128., 33.),
                 true,
             );
-            label(
-                &view,
-                "Scan the pairing code with your phone and confirm on this Mac.",
-                rect(35., 264., 477., 22.),
-                13.,
-                false,
-            );
-            label(
-                &view,
-                "Your first chat is read-only. Choose which conversations to share.",
-                rect(35., 241., 477., 22.),
-                13.,
-                false,
-            );
-            if private_fs::home_dir().is_ok_and(|home| {
-                home.join(".openclaw/openclaw-weixin/accounts.json")
-                    .is_file()
-            }) {
-                self.button(
-                    &view,
-                    "Use Existing Bot…",
-                    sel!(importBinding:),
-                    rect(29., 194., 174., 32.),
-                    !pairing && !unavailable,
-                );
+            if !running {
+                button.setKeyEquivalent(&NSString::from_str("\r"));
             }
         }
-        rule(&view, 172.);
-        label(&view, "Background", rect(24., 134., 250., 24.), 16., true);
-        self.option(
-            &view,
-            "Open wx2gpt at login",
-            sel!(toggleLogin:),
-            105.,
-            login,
-            true,
-        );
-        self.option(
-            &view,
-            "Connect automatically when wx2gpt opens",
-            sel!(toggleAutoStart:),
-            79.,
-            meta.auto_start,
-            paired,
-        );
-        self.option(
-            &view,
-            "Keep Mac awake on power adapter",
-            sel!(toggleKeepAwake:),
-            53.,
-            meta.keep_awake,
-            !unavailable,
-        );
-        label(
-            &view,
-            "Close this window to keep wx2gpt in the WX menu.",
-            rect(24., 15., 354., 21.),
-            12.,
-            false,
-        );
-        if paired {
-            self.button(
-                &view,
-                "Forget Pairing…",
-                sel!(forget:),
-                rect(388., 11., 149., 32.),
-                true,
-            );
-        }
-        window.setContentView(Some(&view));
     }
 
-    fn grants_view(&self, view: &NSView, meta: &Profile, loading: bool) {
-        let grants = meta.active_grants();
-        let scroll = NSScrollView::initWithFrame(self.mtm().alloc(), rect(22., 187., 512., 154.));
-        scroll.setDrawsBackground(false);
-        scroll.setHasVerticalScroller(true);
-        scroll.setAutohidesScrollers(true);
-        let height = (42. * (grants.len() + 1) as f64).max(154.);
-        let rows = NSView::initWithFrame(self.mtm().alloc(), rect(0., 0., 490., height));
-        label(&rows, "safe", rect(4., height - 30., 144., 22.), 13., true);
-        label(
-            &rows,
-            "Default  ·  Read-only, no tools",
-            rect(154., height - 30., 315., 22.),
-            13.,
-            false,
-        );
-        for (index, grant) in grants.iter().enumerate() {
-            let y = height - (index + 2) as f64 * 42.;
-            let command = format!("/use {}", grant.alias);
-            let cmd = label(&rows, &command, rect(4., y + 10., 150., 22.), 13., true);
-            cmd.setSelectable(true);
-            let folder = std::path::Path::new(&grant.cwd)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("/");
-            let mode = if grant.allow_text_reply {
-                "Filtered replies"
-            } else {
-                "Status only"
-            };
-            let id = &grant.thread_id;
-            let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or("?");
-            let project = format!(
-                "{}  ·  {}",
-                redaction::terminal_safe(folder, 19),
-                redaction::terminal_safe(suffix, 6)
-            );
-            label(&rows, &project, rect(154., y + 19., 235., 20.), 13., true);
-            label(&rows, mode, rect(154., y + 2., 235., 18.), 12., false);
-            self.button(
-                &rows,
-                "Revoke…",
-                sel!(removeGrant:),
-                rect(387., y + 5., 98., 32.),
-                !loading,
-            )
-            .setTag(index as isize);
+    fn navigation(&self, view: &NSView) {
+        let tabs = NSSegmentedControl::new(self.mtm());
+        tabs.setSegmentCount(3);
+        for (index, label) in ["Conversations", "Settings", "Quick guide"]
+            .into_iter()
+            .enumerate()
+        {
+            tabs.setLabel_forSegment(&ns(label), index as isize);
         }
-        scroll.setDocumentView(Some(&rows));
-        scroll
-            .contentView()
-            .scrollToPoint(NSPoint::new(0., height - 154.));
-        view.addSubview(&scroll);
+        tabs.setSelectedSegment(self.ivars().page.get());
+        tabs.setFrame(rect(25., HEIGHT - 132., BODY + 6., 32.));
+        unsafe {
+            tabs.setTarget(Some(self.target()));
+            tabs.setAction(Some(sel!(changePage:)));
+        }
+        view.addSubview(&tabs);
+    }
+
+    fn problem(&self, view: &NSView, reason: &str) {
+        card(view, rect(28., 72., BODY, 296.));
+        tile(
+            view,
+            "exclamationmark.triangle.fill",
+            50.,
+            305.,
+            &NSColor::systemOrangeColor(),
+        );
+        text(
+            view,
+            tr("Check this Mac"),
+            rect(103., 308., 470., 26.),
+            17.,
+            0.3,
+        );
+        paragraph(view, reason, rect(103., 201., 470., 93.));
+        self.button(
+            view,
+            "Check again",
+            sel!(checkCodex:),
+            rect(97., 117., 148., 34.),
+            true,
+        );
+    }
+
+    fn welcome(&self, view: &NSView, status: Status) {
+        text(
+            view,
+            tr("Connect WeChat to Codex"),
+            rect(28., 332., BODY, 35.),
+            22.,
+            0.36,
+        );
+        let ready = status == Status::Ready;
+        let idle = self.core().pairing.is_none();
+        card(view, rect(28., 126., BODY, 195.));
+        let accent = if ready {
+            NSColor::systemGreenColor()
+        } else {
+            NSColor::systemOrangeColor()
+        };
+        tile(
+            view,
+            if ready {
+                "checkmark.circle.fill"
+            } else {
+                "desktopcomputer"
+            },
+            48.,
+            256.,
+            &accent,
+        );
+        text(
+            view,
+            tr(status.label()),
+            rect(98., 272., 355., 23.),
+            15.,
+            0.28,
+        );
+        paragraph(view, tr(status.guidance()), rect(98., 225., 367., 44.));
+        self.button(
+            view,
+            "Check again",
+            sel!(checkCodex:),
+            rect(479., 256., 134., 33.),
+            status != Status::Checking,
+        );
+        rule(view, rect(97., 222., 508., 1.));
+        tile(
+            view,
+            "qrcode.viewfinder",
+            48.,
+            155.,
+            &NSColor::systemTealColor(),
+        );
+        text(
+            view,
+            tr("Pair your own WeChat account"),
+            rect(98., 175., 348., 23.),
+            15.,
+            0.28,
+        );
+        paragraph(
+            view,
+            tr("Scan with your phone. New conversations start with read-only access."),
+            rect(98., 131., 351., 41.),
+        );
+        let pair = self.button(
+            view,
+            if idle { "Pair WeChat…" } else { "Pairing..." },
+            sel!(pair:),
+            rect(463., 157., 151., 35.),
+            idle && ready,
+        );
+        if idle && ready {
+            pair.setKeyEquivalent(&NSString::from_str("\r"));
+        }
+        if private_fs::home_dir().is_ok_and(|dir| {
+            dir.join(".openclaw/openclaw-weixin/accounts.json")
+                .is_file()
+        }) {
+            self.button(
+                view,
+                "Use Existing Bot…",
+                sel!(importBinding:),
+                rect(23., 77., 178., 33.),
+                idle && ready,
+            );
+        } else {
+            caption(
+                view,
+                tr("No OpenClaw required. Credentials stay in macOS Keychain."),
+                rect(28., 80., BODY, 22.),
+            );
+        }
     }
 }

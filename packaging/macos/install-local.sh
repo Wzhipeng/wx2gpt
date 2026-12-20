@@ -1,6 +1,5 @@
 #!/bin/bash
-# Run from build.sh with its verified, disposable app bundle. The build trap
-# removes the previous bundle after a successful swap, never the user profile.
+# Run from build.sh with a verified, disposable bundle. Leave the user profile alone.
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 source_app=${1:?Missing staged application}
@@ -39,15 +38,46 @@ if [[ -e "$target" || -L "$target" ]]; then
     mode=replace
 fi
 
-# Use one atomic rename. Cross-volume or unsupported swaps fail without
-# creating a numbered copy or removing the installed app.
-xcrun swift - "$source_app" "$target" "$mode" <<'SWIFT'
-import Darwin
-let args = CommandLine.arguments
-let flags = args[3] == "replace" ? RENAME_SWAP : RENAME_EXCL
-if renamex_np(args[1], args[2], UInt32(flags)) != 0 {
-    perror("wx2gpt install")
-    exit(1)
+# Copy into a private folder on the destination volume so an external
+# checkout can still be installed using a single atomic rename.
+incoming=$(mktemp -d "/Applications/.wx2gpt.XXXXXX")
+trap 'rm -rf "$incoming"' EXIT
+ditto "$source_app" "$incoming/wx2gpt.app"
+source_app="$incoming/wx2gpt.app"
+validate_app "$source_app"
+# macOS mv has no atomic exchange option. Reuse the build toolchain and
+# keep this small helper private to one installation.
+xcrun clang -x c -o "$incoming/place" - <<'C'
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    unsigned int flags = strcmp(argv[3], "replace") == 0 ? RENAME_SWAP : RENAME_EXCL;
+    if (renamex_np(argv[1], argv[2], flags) == 0) return 0;
+    perror("wx2gpt install");
+    return 1;
 }
-SWIFT
+C
+place_bundle() {
+    "$incoming/place" "$source_app" "$target" "$1"
+}
+
+if pgrep -x wx2gpt >/dev/null; then
+    fail 'Quit wx2gpt and try again.'
+fi
+
+# Keep the previous version until verification and any rollback have finished.
+place_bundle "$mode"
+if ! codesign --verify --deep --strict "$target"; then
+    if [[ "$mode" == replace ]]; then
+        place_bundle replace || {
+            trap - EXIT
+            fail "Verification and rollback failed. Previous version retained at $source_app"
+        }
+        fail 'Verification failed. The previous version was restored.'
+    fi
+    mv "$target" "$source_app"
+    fail 'Verification failed. The new app was removed.'
+fi
 echo "Installed $target"

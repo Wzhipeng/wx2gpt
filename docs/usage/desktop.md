@@ -7,6 +7,14 @@ Use **WX > Open wx2gpt…** to return. The interface starts in Simplified Chines
 Choose **English** in the window or WX menu. This preference is saved in macOS
 user defaults and never changes your pairing or grants.
 
+## First launch
+
+Use the [source installer](../../README.md#install) or a trusted signed release. The **Conversations** tab checks the bundled Codex CLI and account without sending a model prompt. Sign in to Codex in ChatGPT and click **Check again** if needed. This check alone cannot verify model access.
+
+- **Conversations** shows paired routes and lets you add or revoke an individual chat. Click a command to copy it and send it in WeChat.
+- **Settings** holds three independent switches, all off initially. Enable both login and automatic connection to reconnect after signing in to your Mac.
+- **Quick guide** lets you repeat the Codex check. Use `/projects` to check WeChat, then `/ask safe Reply OK` to test a model response. Wait for the final answer.
+
 ## Pairing
 
 Choose **Pair WeChat…** in the window to show a QR code. Scan it
@@ -17,7 +25,9 @@ wx2gpt asks for a final local confirmation with a safety warning. Choosing
 
 - The QR code is drawn in memory. It is never written to disk, logged or
   opened in a browser. Only an HTTPS `liteapp.weixin.qq.com` QR is accepted.
-  Codes expire after 5 minutes, and redirects are refused.
+  Codes expire after 5 minutes. Temporary network failures retry. Use
+  **New QR code** if the code expires or cannot load. Scan only the latest
+  code. Redirects are refused.
 - The bot token is stored only in the macOS Keychain (service
   `org.wx2gpt.desktop.ilink`). There is no plaintext fallback.
 - A new pairing never replaces an existing one silently. Use **Forget
@@ -53,7 +63,7 @@ Forgetting a pairing does not remove those original files.
   Grants belong to the paired account, so they
   stop applying if a different account pairs.
 
-## Menu
+## WX menu
 
 | Item | What it does |
 | --- | --- |

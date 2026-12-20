@@ -6,6 +6,8 @@ the worker both call [gateway/runtime.rs](../src/gateway/runtime.rs) with a
 validated configuration. Only the worker reads the desktop token for polling.
 The menu bar app handles saving and forgetting that token.
 
+[Startup checks](../src/desktop/macos/readiness.rs) read the local Codex account state without a model prompt. The [window](../src/desktop/macos/window.rs) draws the connection header and pairing instructions. [Page controls](../src/desktop/macos/window/pages.rs) manage conversation commands, preferences and the quick guide. Only authorized titles and paths appear in the conversation list. Access decisions use the original thread ID and directory.
+
 ## Follow a message
 
 1. [WeChat](../src/wechat/) separates QR pairing, the account, the HTTP

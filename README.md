@@ -2,88 +2,64 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Use WeChat to talk to Codex on your Mac. Start with a read-only chat, or continue a specific Codex conversation you have approved on that Mac. Each user pairs their own WeChat account and chooses their own conversations.
+Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or continue a conversation you select on the Mac. The menu bar app runs without a terminal, OpenClaw, Node.js or a separate server.
 
-**0.4.0 · Apple silicon · Local test build.** The desktop app does not require OpenClaw, Node.js, Rust, or a server. Builds marked `local` are ad hoc signed and have no Apple notarization. macOS may block a downloaded copy. For a public release, see [Distribution](#distribution). Keep macOS security protections enabled.
+## Install
 
-**Local storage** — wx2gpt uses a bounded Rust queue in memory. No database is required. The desktop token stays in Keychain. Private files hold settings and the last received position with message hashes. Restarting clears pending work. Check Codex before repeating a request. [Delivery and upgrades](docs/security.md#gateway-delivery-semantics-at-most-once)
+**v0.5.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
-## Install and pair
+For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
-1. Use a Mac with Apple silicon, macOS 13 or newer and a compatible **ChatGPT desktop app** in Applications. Sign in to Codex. wx2gpt uses the Codex executable bundled with ChatGPT. The installed ChatGPT version may require a newer macOS.
-2. Drag **wx2gpt** from the DMG into **Applications**, eject the DMG and open the installed app. Click **English** in the window or the **WX** menu. The interface starts in Simplified Chinese and remembers your choice. No terminal is needed.
-3. Stop any other app polling the same bot. Choose **Pair WeChat…**. Scan with WeChat, confirm on your phone and enter a verification code on your Mac if prompted. Select **Pair** and **Done**. If you already use a single local OpenClaw binding, **Use Existing Bot…** can copy its token into Keychain. It leaves the original files in place and imports no grants.
-4. Wait for **Online**. Close the window to keep the app in the menu bar. Use **WX → Open wx2gpt…** to return. On later launches click **Start** if stopped. Both startup options are off by default.
-
-### Update in place
-
-Quit wx2gpt from the WX menu. In Finder, drag the new app to **Applications** and choose **Replace**. Eject the DMG and launch `/Applications/wx2gpt.app`. Do not keep both copies or launch the app from the disk image. Leave the Keychain and local profile in place. A changed local signing identity may require Keychain confirmation.
-
-### Check the connection before leaving
-
-Send each line separately as a direct text message. Do not quote a previous message.
-
-```text
-/projects
-/ask safe Reply with only READY
+```sh
+git clone https://github.com/Wzhipeng/wx2gpt.git && cd wx2gpt && ./install.sh
 ```
 
-The first response should list `safe`. The second should include a start notice followed by a final `[safe]` reply containing `READY`. Only the final answer checks the model. Normal chat needs no receive code. In the desktop app, plain text goes to `safe` by default. This temporary session requests read-only access and no tools. It does not open your projects.
+Already cloned? Run `./install.sh`. It checks prerequisites, builds, verifies and opens `/Applications/wx2gpt.app`. Use `./install.sh --check` for preflight only. To update, quit via **WX → Quit wx2gpt**, eject previous images and run `git pull --ff-only && ./install.sh`. Keep your profile and Keychain.
 
-## Continue a project conversation
+**Prefer a download?** Use a Developer ID signed and notarized release when available. Drag the app into Applications, replace any old version and eject the image. A `local` DMG is a test build. Keep Gatekeeper enabled.
 
-A grant covers **one existing conversation**, not every chat in its folder. The conversation keeps its Codex permissions, including any tools and file writes. **Status-only hides the answer but still submits the task.** Grant only conversations you trust.
+## Get your first reply
 
-1. Open **wx2gpt → Add Conversation…**. Search by project, conversation title or folder. The picker hides previously granted conversations.
-2. Pick one local, unarchived conversation from the signed-in account. Choose an alias such as `web`, or leave it blank for an available suggestion. Use 1–16 lowercase letters, digits, hyphens or underscores, starting with a letter. `safe` is reserved.
-3. Check **Send filtered text replies to WeChat** to see answers and test results. Otherwise you get status only. Click **Review** and check the folder, conversation and alias before clicking **Continue**. An active connection restarts automatically. If stopped, click **Start**.
-4. Keep the project and its Codex session available. From WeChat, send `/projects` and verify that `web` has the expected reply setting.
+1. Choose **English** at the top right if needed. The interface starts in Simplified Chinese and remembers your choice. Wait for **Codex ready**.
+2. Stop other programs using the same bot. Click **Pair WeChat…**, scan with your phone and confirm in WeChat. Enter a verification code only if prompted. Confirm **Pair → Done** on the Mac.
+3. Wait for **Online**. In a direct chat with ClawBot, send `/projects`. The reply should list `safe`.
+4. Send `/ask safe Reply OK`. Wait for the **final** reply containing `OK`. This checks the model too. Plain text now goes to the read-only chat with no tools.
+
+## Continue a project
+
+Open **Conversations → Add Conversation…**. Search by title or folder, select a local conversation and set an alias such as `web`. Enable **Send filtered text replies to WeChat** if you want answers. Choose **Review → Continue** and wait for reconnection.
+
+**An existing conversation keeps its original tools and write permissions.** Status-only mode still runs tasks. Grant only trusted conversations. No project is shared by default.
 
 | Send in WeChat | What happens |
 | --- | --- |
-| `/ask web Summarize the last test run. List failures and untested cases.` | Ask once, without changing the selected chat. |
-| `/use web` | After confirmation, send plain text to this conversation for 15 minutes. |
-| `What evidence shows the fix works? Do not modify files.` | Follow up in the selected chat. Wait for the final reply before asking again. |
-| `/status web` | Check whether wx2gpt is waiting for a result. This does not report all activity in Codex. |
-| `/leave` | Return plain text to `safe` immediately. |
-| `/help` | Show the command list. Availability depends on the selected mode. |
+| `/projects` | List authorized aliases and your selection. |
+| `/ask web Summarize the last test results` | Ask once without switching. |
+| `/use web` | After confirmation, plain text goes to this conversation for 15 minutes. |
+| `/status web` | Check if wx2gpt is waiting for a result. |
+| `/leave` | Return to safe chat. |
 
-An existing chat can be busy. wx2gpt submits one queued request and waits up to 10 minutes for its matching result. `queued` is an acknowledgement. Wait for `done` and review the answer. On timeout, check Codex before repeating work. Only managed turns support [steering and stopping](docs/usage/commands.md). You cannot approve permissions from WeChat.
+Click a command in the app to copy it. A busy conversation can queue work. Wait for `done`. After a timeout or restart, check Codex before resending. Revoke access from **Conversations**. Already submitted tasks can continue.
 
-Choose **Revoke…** beside the alias to remove access. Confirming a change reconnects an active gateway, clears `/use` and may interrupt pending replies. Tasks already submitted can still run. The desktop app supports up to 16 grants and scans up to 2,000 indexed conversations.
+## If something goes wrong
 
-## Using it away from the Mac
-
-Keep the Mac signed in, awake and online, with wx2gpt running. Locking the Mac or turning off its displays is fine while the system stays awake. On AC power, **Keep Mac Awake on Power Adapter** helps prevent idle system sleep. Closing the lid can put the Mac to sleep. **Open wx2gpt at login** launches the app and **Connect automatically when wx2gpt opens** starts the paired connection. Enable both for unattended startup after login.
-
-Test from your phone after the screen turns off. Send `/projects`, then `/ask safe Reply with only SCREENOK`. Check for the final answer. To check a project as well, send `/ask web Summarize the last result in one sentence.` A sleeping or offline Mac cannot provide live replies. Old messages may be dropped.
-
-## What reaches WeChat
-
-| Capability | Availability in 0.4.0 |
+| Symptom | Next step |
 | --- | --- |
-| Codex answers and acceptance summaries | Filtered text, up to 1,500 characters. Ask for checks run, outcomes, failures and remaining gaps. The model's summary is not independent proof. |
-| Images and recordings | No automatic project screenshots. With the gateway stopped, a Mac operator can [offer selected files](docs/usage/share.md) and confirm in WeChat with `/receive CODE`. Supports text, PNG/JPEG, MP4, MP3 and experimental SILK voice notes. MP3 is a file. A server acknowledgement does not guarantee a visible voice bubble. |
-| Dot | No direct connection to hosted Dot in the desktop app. The optional [local MCP bridge](docs/usage/dot.md) needs a separate CLI binding and a local client that fetches and answers requests such as `/dot Reply with READY`. |
-| Slack and other alerts | No background Slack listener, notification mirroring or scheduled pushes. Chat replies follow requests from the paired owner. |
-| Incoming WeChat media, group chat and calls | Unsupported. Use direct, unquoted text. |
+| Install stops | Quit wx2gpt, eject other copies and run `./install.sh --check`. Check disk space and network if the build fails. Use a normal user account without `sudo`. |
+| Codex unavailable | Open or update ChatGPT, sign in to Codex, then choose **Quick guide → Check again**. |
+| QR expired or network failed | Check the connection, click **New QR code** and scan the latest code. If pairing was revoked, use **Settings → Forget Pairing…** before pairing again. This clears all grants. |
+| No reply | Check **WX → Start**, network and Mac clock. After **Online**, send a fresh, unquoted `/help`. If that works, test `/ask safe Reply OK` separately. |
+| Only status appears | Check the alias with `/projects`. Revoke and grant again with filtered replies enabled. Filters can hide sensitive answers. |
 
-## Troubleshooting and safety
+Close the window to keep running. Reopen via **WX**. Under **Settings**, enable both login and automatic connection for hands-free startup. Locking or turning off the display works while your Mac stays awake and online. On AC power, enable **Keep Mac awake** and leave the lid open. All three options start off.
 
-- **No reply** — Check **WX → Online**, network access, system time and competing bot clients. Send a new `/help` after startup. Only fresh single-item owner messages qualify. The limit is 4,000 UTF-8 bytes and the freshness window is 120 seconds.
-- **Commands work but chat fails** — Check Codex sign-in and compatibility. The app expects `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. The app-server protocol can change.
-- **Only status or no project** — Check `/projects`, the conversation's folder and the active Codex account. To change reply access, revoke and grant the conversation again. A masked answer can also indicate the credential filter.
-- **Disconnect** — **Stop** pauses the gateway. **Quit wx2gpt** closes it. **Forget Pairing...** removes the local Keychain token, grants and message state. Revoke the bot in WeChat too if needed.
+## Scope and privacy
 
-The desktop token stays in macOS Keychain. Only the paired owner's chat can submit requests. Text filtering is best effort. Review media and metadata yourself. Never send secrets or share a pairing QR. See [Security and delivery](docs/security.md) and [Desktop settings](docs/usage/desktop.md).
+The desktop app accepts only direct text from the paired owner. It stores the bot token in Keychain and settings and delivery state in private files. The queue is in memory. Messages pass through WeChat and your configured Codex service. Avoid sending secrets.
 
-## Distribution
+No direct hosted Dot access, remote approvals, automatic screenshots, Slack monitoring or calls. [Manual file sharing](docs/usage/share.md) and the [local Dot bridge](docs/usage/dot.md) are separate CLI workflows.
 
-Share the application disk image only. Never include a developer's account, Keychain data, profile, chat history or bot credentials. The desktop app starts unpaired for a new user. For general distribution, build with a Developer ID Application identity, notarize and staple the DMG, then confirm Gatekeeper acceptance and test pairing on a clean Mac. See [Apple's distribution guidance](https://developer.apple.com/developer-id/).
-
-## Source availability
-
-The source is public. No open-source license has been granted. See [Security](SECURITY.md) to report a concern privately.
+[Desktop guide](docs/usage/desktop.md) · [Commands](docs/usage/commands.md) · [CLI](docs/usage/cli.md) · [Security](docs/security.md) · [Code map](docs/architecture.md)
 
 ## Build
 
@@ -94,8 +70,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ./packaging/macos/build.sh
 ```
 
-For a local install or update, quit the app and use `./packaging/macos/build.sh --install`. This developer option uses Swift from the macOS developer tools to move the verified build into the fixed Applications path. It checks for other indexed copies and refuses to replace a different app or a newer build. Build on the same volume as Applications. For a package-only check, verify the mounted image read-only, then eject it. Do not leave test copies in indexed folders.
+## Distribution
 
-The DMG includes an offline [bilingual quick start](packaging/macos/Quick%20Start.html) next to the app. The script builds the release binary and writes the DMG and SHA-256 checksum to `target/package`. Set `DEVELOPER_ID_APPLICATION` to select a signing identity. Notarization is a separate step. The diagnostic tool in [tools/ilink_probe](tools/ilink_probe/) is excluded from the app.
+The build writes a DMG with an [offline guide](packaging/macos/Quick%20Start.html) and a separate SHA-256 checksum to `target/package`. Follow the [release checklist](docs/usage/distribution.md) before sharing a binary. Each user pairs their own account.
 
-[Command-line interface](docs/usage/cli.md) · [Code map](docs/architecture.md) · [All WeChat commands](docs/usage/commands.md)
+The source is public. No open-source license has been granted. [Report security issues privately](SECURITY.md).

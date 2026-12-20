@@ -8,8 +8,9 @@ use std::time::Duration;
 use objc2::AnyThread;
 use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSButton, NSImage, NSImageScaling,
-    NSImageView, NSSecureTextField, NSTextField, NSWindow, NSWindowStyleMask,
+    NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSImage, NSImageScaling,
+    NSImageSymbolConfiguration, NSImageView, NSSecureTextField, NSTextField, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
 
@@ -18,7 +19,7 @@ use crate::desktop::Keychain;
 use crate::platform::{self, lock};
 use crate::wechat::pairing::{self, Confirmed, Pairing, Status};
 
-use super::{ns, qr_image, Controller, FIRST_BUTTON};
+use super::{ns, qr_image, window::rect, Controller, FIRST_BUTTON};
 
 pub(super) const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
 By default it can only talk to a new read-only \"safe\" assistant that has no tools. \
@@ -30,6 +31,7 @@ enum PairingPhase {
     Starting,
     Showing(String),
     Scanned,
+    NetworkDelay,
     NeedCode,
     CodeRequested,
     Confirmed(Confirmed),
@@ -42,6 +44,16 @@ pub(super) struct PairingState {
     phase: PairingPhase,
     verify_code: Option<String>,
     cancel: bool,
+}
+
+fn placeholder(image: &NSImageView, name: &str, color: &NSColor) {
+    let icon = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None);
+    image.setImageScaling(NSImageScaling::ScaleNone);
+    image.setSymbolConfiguration(Some(
+        &NSImageSymbolConfiguration::configurationWithPointSize_weight(52., 0.18),
+    ));
+    image.setContentTintColor(Some(color));
+    image.setImage(icon.as_deref());
 }
 
 fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
@@ -68,7 +80,11 @@ fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
             return set(PairingPhase::Expired);
         }
         match status {
-            Ok(Status::Wait) => {}
+            Ok(Status::Wait) => {
+                if matches!(lock(&shared).phase, PairingPhase::NetworkDelay) {
+                    set(PairingPhase::Showing(qr.content.clone()));
+                }
+            }
             Ok(Status::Scanned) => set(PairingPhase::Scanned),
             Ok(Status::NeedVerifyCode) => {
                 set(PairingPhase::NeedCode);
@@ -102,6 +118,7 @@ fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
             }
             Ok(Status::Confirmed(c)) => return set(PairingPhase::Confirmed(c)),
             Err("could not reach WeChat") => {
+                set(PairingPhase::NetworkDelay);
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(10));
                 continue;
@@ -109,6 +126,8 @@ fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
             Err(e) => return set(PairingPhase::Failed(e)),
         }
         backoff = Duration::from_secs(1);
+        // Some servers return a wait state immediately instead of long-polling.
+        thread::sleep(Duration::from_millis(600));
     }
     set(PairingPhase::Expired);
 }
@@ -170,11 +189,11 @@ impl Controller {
 
     fn show_pair_window(&self) {
         let mtm = self.mtm();
-        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 460.0));
+        let bounds = rect(0., 0., 384., 454.);
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
-                rect,
+                bounds,
                 NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
                 NSBackingStoreType::Buffered,
                 false,
@@ -183,32 +202,28 @@ impl Controller {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&ns("wx2gpt · Pair WeChat"));
         let image = NSImageView::new(mtm);
-        image.setFrame(NSRect::new(
-            NSPoint::new(40.0, 150.0),
-            NSSize::new(280.0, 280.0),
-        ));
-        image.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        image.setFrame(rect(52., 152., 280., 280.));
+        placeholder(&image, "qrcode.viewfinder", &NSColor::systemTealColor());
         let label = NSTextField::wrappingLabelWithString(&ns("Contacting WeChat..."), mtm);
-        label.setFrame(NSRect::new(
-            NSPoint::new(20.0, 56.0),
-            NSSize::new(320.0, 84.0),
-        ));
-        let cancel = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &ns("Cancel"),
-                Some(self.target()),
-                Some(sel!(cancelPairing:)),
-                mtm,
-            )
-        };
-        cancel.setFrame(NSRect::new(
-            NSPoint::new(130.0, 14.0),
-            NSSize::new(100.0, 32.0),
-        ));
+        label.setFrame(rect(28., 67., 328., 67.));
         if let Some(view) = window.contentView() {
             view.addSubview(&image);
             view.addSubview(&label);
-            view.addSubview(&cancel);
+            self.button(
+                &view,
+                "Cancel",
+                sel!(cancelPairing:),
+                rect(21., 19., 133., 34.),
+                true,
+            );
+            let retry = self.button(
+                &view,
+                "New QR code",
+                sel!(retryPairing:),
+                rect(164., 19., 198., 34.),
+                false,
+            );
+            *self.ivars().retry.borrow_mut() = Some(retry);
         }
         window.center();
         window.makeKeyAndOrderFront(None);
@@ -229,6 +244,7 @@ impl Controller {
         }
         *self.ivars().pair_image.borrow_mut() = None;
         *self.ivars().pair_label.borrow_mut() = None;
+        *self.ivars().retry.borrow_mut() = None;
         *self.ivars().shown_qr.borrow_mut() = None;
         self.refresh_menu(true);
     }
@@ -239,23 +255,27 @@ impl Controller {
         }
     }
 
-    fn show_qr(&self, content: &str) {
+    fn show_qr(&self, content: &str) -> bool {
         if self.ivars().shown_qr.borrow().as_deref() == Some(content) {
-            return;
+            return true;
         }
         let Some(bmp) = qr_image::qr_bmp(content, 8) else {
             self.set_pair_label("Could not draw the QR code.");
-            return;
+            return false;
         };
         let data = NSData::with_bytes(&bmp);
         let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) else {
             self.set_pair_label("Could not draw the QR code.");
-            return;
+            return false;
         };
         if let Some(v) = self.ivars().pair_image.borrow().as_ref() {
+            v.setSymbolConfiguration(None);
+            v.setContentTintColor(None);
+            v.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             v.setImage(Some(&img));
         }
         *self.ivars().shown_qr.borrow_mut() = Some(content.to_owned());
+        true
     }
 
     pub(super) fn poll_pairing(&self) {
@@ -275,14 +295,31 @@ impl Controller {
         let phase = lock(&shared).phase.clone();
         if matches!(phase, PairingPhase::Expired | PairingPhase::Failed(_)) {
             if let Some(view) = self.ivars().pair_image.borrow().as_ref() {
-                view.setImage(None);
+                let symbol = if matches!(phase, PairingPhase::Expired) {
+                    "clock.arrow.circlepath"
+                } else {
+                    "exclamationmark.triangle"
+                };
+                placeholder(view, symbol, &NSColor::systemOrangeColor());
             }
             *self.ivars().shown_qr.borrow_mut() = None;
         }
+        if let Some(retry) = self.ivars().retry.borrow().as_ref() {
+            retry.setEnabled(matches!(
+                phase,
+                PairingPhase::Failed(_)
+                    | PairingPhase::Expired
+                    | PairingPhase::NetworkDelay
+                    | PairingPhase::Showing(_)
+            ));
+        }
         match phase {
+            PairingPhase::NetworkDelay => self.set_pair_label("WeChat is unreachable. Retrying with the same code. Check your network or request a new code."),
             PairingPhase::Starting => self.set_pair_label("Contacting WeChat..."),
             PairingPhase::Showing(content) => {
-                self.show_qr(&content);
+                if !self.show_qr(&content) {
+                    return;
+                }
                 self.set_pair_label("Scan this code with WeChat on your phone, then confirm there. The code expires in 5 minutes.");
             }
             PairingPhase::Scanned => self.set_pair_label("Scanned. Confirm on your phone..."),
@@ -301,7 +338,7 @@ impl Controller {
             }
             PairingPhase::Failed(msg) => self.set_pair_label(msg),
             PairingPhase::Expired => self.set_pair_label(
-                "The code expired. Close this window and choose Pair WeChat again.",
+                "This code expired. Select New QR code and scan again.",
             ),
             PairingPhase::Done => {}
         }
@@ -356,6 +393,7 @@ impl Controller {
         drop(c);
         match saved {
             Ok(()) => {
+                self.ivars().page.set(0);
                 self.start_worker();
                 let welcome = NSAlert::new(mtm);
                 welcome.setMessageText(&ns("WeChat paired"));
@@ -385,6 +423,9 @@ impl Controller {
         self.stop_worker();
         self.core_mut().inventory = None;
         let r = self.core().desktop.forget(&Keychain);
+        if r.is_ok() {
+            self.ivars().page.set(0);
+        }
         self.report(r);
         self.core_mut().notice = None;
         self.refresh_menu(true);

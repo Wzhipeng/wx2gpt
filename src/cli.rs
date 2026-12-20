@@ -52,9 +52,8 @@ pub fn run() -> ExitCode {
         ["dot-mcp", dir] => dot::mcp_main(Path::new(dir)),
         [worker::WORKER_ARG] => {
             let r = worker::worker_main();
-            if r.is_err() {
-                // The app reads only fixed health labels from stdout.
-                println!("HEALTH failed");
+            if let Err(error) = &r {
+                println!("HEALTH {}", worker::failure_label(error));
             }
             r
         }

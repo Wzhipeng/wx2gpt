@@ -359,8 +359,11 @@ impl Controller {
         let result = change(&self.core().desktop);
         if let Err(e) = result {
             self.alert("Could not update access", e, false);
-        } else if restart {
-            self.start_worker();
+        } else {
+            if restart {
+                self.start_worker();
+            }
+            self.check_codex();
         }
         self.refresh_menu(true);
     }

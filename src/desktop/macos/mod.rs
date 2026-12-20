@@ -11,6 +11,7 @@ mod menu;
 mod pairing_window;
 mod projects;
 mod qr_image;
+mod readiness;
 mod window;
 
 use login_item::{login_enabled, set_login};
@@ -27,7 +28,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSButton, NSImageView, NSMenuItem, NSStatusBar, NSStatusItem, NSTextField, NSWindow,
+    NSButton, NSImageView, NSMenuItem, NSSegmentedControl, NSStatusBar, NSStatusItem, NSTextField,
+    NSWindow,
 };
 use objc2_foundation::{
     NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
@@ -48,6 +50,8 @@ struct AppState {
     pairing: Option<Arc<Mutex<PairingState>>>,
     inventory: Option<InventorySlot>,
     notice: Option<String>,
+    check: readiness::Check,
+    pending_check: Option<std::sync::mpsc::Receiver<readiness::Check>>,
 }
 
 pub struct Ivars {
@@ -58,9 +62,12 @@ pub struct Ivars {
     pair_window: RefCell<Option<Retained<NSWindow>>>,
     pair_image: RefCell<Option<Retained<NSImageView>>>,
     pair_label: RefCell<Option<Retained<NSTextField>>>,
+    retry: RefCell<Option<Retained<NSButton>>>,
     shown_qr: RefCell<Option<String>>,
     menu_sig: RefCell<String>,
     in_modal: Cell<bool>,
+    page: Cell<isize>,
+    copied: RefCell<Option<window::CopiedButton>>,
 }
 
 define_class!(
@@ -87,6 +94,22 @@ define_class!(
             language::toggle();
             self.install_shortcuts();
             self.refresh_menu(true);
+        }
+
+        #[unsafe(method(changePage:))]
+        fn change_page(&self, sender: &NSSegmentedControl) {
+            self.ivars().page.set(sender.selectedSegment());
+            self.refresh_menu(true);
+        }
+
+        #[unsafe(method(checkCodex:))]
+        fn check_action(&self, _sender: Option<&AnyObject>) {
+            self.check_codex();
+        }
+
+        #[unsafe(method(copyCommand:))]
+        fn copy_action(&self, sender: &NSButton) {
+            self.copy_command(sender);
         }
 
         #[unsafe(method(showWindow:))]
@@ -128,6 +151,12 @@ define_class!(
 
         #[unsafe(method(pair:))]
         fn pair_action(&self, _sender: Option<&AnyObject>) {
+            self.begin_pairing();
+        }
+
+        #[unsafe(method(retryPairing:))]
+        fn retry_pairing(&self, _sender: Option<&AnyObject>) {
+            self.end_pairing();
             self.begin_pairing();
         }
 
@@ -177,7 +206,7 @@ define_class!(
         #[unsafe(method(toggleLogin:))]
         fn toggle_login(&self, _sender: Option<&AnyObject>) {
             let want = !login_enabled();
-            if !set_login(want) {
+            if !set_login(want) || login_enabled() != want {
                 self.alert("Could not change the login item", "macOS refused the change. Check System Settings > General > Login Items.", false);
             }
             self.refresh_menu(true);
@@ -203,9 +232,12 @@ impl Controller {
             pair_window: RefCell::new(None),
             pair_image: RefCell::new(None),
             pair_label: RefCell::new(None),
+            retry: RefCell::new(None),
             shown_qr: RefCell::new(None),
             menu_sig: RefCell::new(String::new()),
             in_modal: Cell::new(false),
+            page: Cell::new(0),
+            copied: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -294,7 +326,7 @@ impl Controller {
         if let Some(mut w) = worker {
             w.stop();
             let h = w.health();
-            if h == Health::Revoked || h == Health::Failed {
+            if h != Health::Stopped {
                 self.core_mut().notice = Some(h.label().to_owned());
             }
         }
@@ -330,6 +362,8 @@ impl Controller {
                 self.start_worker();
             }
         }
+        self.poll_check();
+        self.restore_copy_button(false);
         self.poll_pairing();
         self.poll_inventory();
         self.refresh_menu(false);
@@ -339,12 +373,26 @@ impl Controller {
 /// `wx2gpt` with no arguments: the menu bar app.
 pub fn run() -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("the app must run on the main thread")?;
-    let desktop = ProfileStore::open().map_err(str::to_owned)?;
-    let app_lock = desktop.app_lock().map_err(str::to_owned)?;
-    let meta = desktop.load().map_err(str::to_owned)?;
-
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let startup = ProfileStore::open().and_then(|desktop| {
+        let guard = desktop.app_lock()?;
+        Ok((desktop, guard))
+    });
+    let (desktop, app_lock) = match startup {
+        Ok(pair) => pair,
+        Err(reason) => {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&ns("Cannot open wx2gpt"));
+            alert.setInformativeText(&ns(
+                "Check the WX menu for another instance and check access to ~/.wx2gpt/desktop.",
+            ));
+            alert.runModal();
+            return Err(reason.to_owned());
+        }
+    };
+    // refresh_menu shows a recovery page on read errors. Never auto-connect then.
+    let meta = desktop.load().unwrap_or_default();
 
     let controller = Controller::new(
         mtm,
@@ -356,6 +404,8 @@ pub fn run() -> Result<(), String> {
             pairing: None,
             inventory: None,
             notice: None,
+            check: readiness::Check::default(),
+            pending_check: None,
         },
     );
 
@@ -366,7 +416,7 @@ pub fn run() -> Result<(), String> {
         button.setTitle(&NSString::from_str("WX"));
     }
     *controller.ivars().status_item.borrow_mut() = Some(status_item);
-    controller.refresh_menu(true);
+    controller.check_codex();
 
     let timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(

@@ -123,7 +123,9 @@ impl Controller {
                     "Pair WeChat..."
                 },
                 Some(sel!(pair:)),
-                !pairing && !unavailable,
+                !pairing
+                    && !unavailable
+                    && self.core().check.status == super::readiness::Status::Ready,
             ));
         }
 
@@ -148,7 +150,11 @@ impl Controller {
             } else {
                 "Grant a Conversation..."
             };
-            sub.addItem(&self.item(grant_title, Some(sel!(grant:)), !loading));
+            sub.addItem(&self.item(
+                grant_title,
+                Some(sel!(grant:)),
+                !loading && self.core().check.status == super::readiness::Status::Ready,
+            ));
             projects.setSubmenu(Some(&sub));
             menu.addItem(&projects);
         }
