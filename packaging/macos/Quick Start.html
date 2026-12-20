@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>wx2gpt · Quick Start / 快速上手</title>
+<style>
+  :root {font: 16px/1.58 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; color:#172925; background:#f7faf8; --accent:#006849; --line:#d7e4de; --sub:#425950; --soft:#e4f2eb}
+  * {box-sizing:border-box}
+  body {max-width:760px; padding:0 26px 36px; margin:auto}
+  article {padding-top:28px}
+  #zh:not(:target), #zh:target ~ #en {display:none}
+  header {display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-bottom:20px; border-bottom:1px solid var(--line)}
+  strong {font-weight:620}
+  header strong {font-size:21px; letter-spacing:-.6px}
+  header span {padding-left:10px; font-size:14px; color:var(--sub)}
+  a {font-weight:550; color:var(--accent); text-underline-offset:4px}
+  h1 {font-size:clamp(26px,5vw,35px); line-height:1.2; letter-spacing:-.8px; margin:25px 0 10px}
+  p {margin:6px 0; color:var(--sub)}
+  ol {list-style:none; counter-reset:steps; margin:22px 0}
+  ol, li {padding:0}
+  li {position:relative; counter-increment:steps; padding-left:42px; margin:20px 0}
+  li::before {content:counter(steps); position:absolute; left:0; top:0; background:var(--soft); color:var(--accent); font-weight:650; width:28px; line-height:28px; text-align:center; border-radius:50%}
+  h2 {font-size:18px; line-height:1.45; margin:0}
+  code {font:14px/1.6 ui-monospace,Menlo,monospace; overflow-wrap:anywhere}
+  pre {margin:10px 0; border-left:3px solid var(--accent); padding:9px 14px; background:var(--soft); white-space:pre-wrap}
+  footer {border-top:1px solid var(--line); margin-top:24px; padding-top:12px; font-size:14px}
+  @media(prefers-color-scheme: dark) {
+    :root {color:#edf8f2; background:#14231e; --accent:#7ce5bc; --line:#395247; --sub:#c5d9cf; --soft:#203e32}
+  }
+  @media(max-width:490px) {body {padding:0 16px 26px} li {padding-left:34px} header span {display:none}}
+</style>
+</head>
+<body>
+<main>
+<article id="zh" lang="zh-CN">
+<header><div><strong>wx2gpt</strong><span>快速上手</span></div><a href="#en" lang="en">English</a></header>
+<h1>在微信里继续 Codex 会话</h1>
+<p>准备一台 Apple 芯片 Mac，安装兼容的 ChatGPT 桌面版并登录 Codex。每人使用自己的微信绑定，无需安装 OpenClaw。</p>
+<ol>
+<li><h2>安装并扫码</h2><p>把 wx2gpt 拖到“应用程序”。更新时请先退出旧版，选择<strong>替换</strong>，弹出 DMG 后从“应用程序”启动。用微信扫码，手机上确认，Mac 上点 <strong>Pair → Done</strong>。等菜单栏 <strong>WX</strong> 显示 <strong>Online</strong>。如果已有其他程序在接收同一个 bot 的消息，请先停止它。</p></li>
+<li><h2>验证默认只读对话</h2><p>打开微信 ClawBot 私聊，分别发两条文字，不要引用消息。先确认列表有 safe，再等最终回复包含 READY。</p>
+<pre><code>/projects
+/ask safe 只回复 READY</code></pre></li>
+<li><h2>可选步骤 · 连接一条项目会话</h2><p>在 <strong>WX</strong> 点 <strong>Stop</strong>，再点 <strong>Projects → Grant a Conversation...</strong>。选择目标会话，取别名 <strong>web</strong>。勾选 <strong>Send filtered text replies</strong> 才能看到回答。点 <strong>Grant</strong>，再点 <strong>Start</strong>。只授权信任的会话，原有的工具和写入权限依然有效。</p>
+<pre><code>/ask web 请总结上次验收的结果和未验证项。</code></pre><p>发 <code>/use web</code> 并等确认后，可连续聊 15 分钟。发 <code>/leave</code> 回到只读对话。收到 <code>queued</code> 表示已排队，请等 <code>done</code> 后再看结果。</p></li>
+<li><h2>出门前，关屏再试一次</h2><p>保持网络连接，接上电源，勾选 <strong>Keep Mac Awake on Power Adapter</strong>。锁屏或关闭显示器，保持 Mac 清醒，不要合盖。在微信发送下方消息，检查是否收到最终答案。</p>
+<pre><code>/ask safe 只回复 SCREENOK</code></pre></li>
+</ol>
+<footer><p>再次启动时，若连接已停止，请点 <strong>WX → Start</strong>。希望登录后自动连接，可同时开启 <strong>Open at Login</strong> 和 <strong>Start Automatically at Launch</strong>。</p><p>桌面版只接收绑定者的文字私聊。项目不会自动回传截图，未直连云端 Dot，也不会转发 Slack 告警。标有 local 的测试包未经 Apple 公证，如被拦截请使用受信任的签名版本。</p></footer>
+</article>
+<article id="en" lang="en">
+<header><div><strong>wx2gpt</strong><span>Quick Start</span></div><a href="#zh" lang="zh-CN">简体中文</a></header>
+<h1>Chat with Codex from WeChat</h1>
+<p>Use an Apple silicon Mac with a compatible ChatGPT desktop app. Sign in to Codex and pair your own WeChat account. No OpenClaw installation is needed.</p>
+<ol>
+<li><h2>Install and pair</h2><p>Drag wx2gpt into Applications. For updates, quit the old app first and choose <strong>Replace</strong>. Eject the DMG and open the installed copy. Scan with WeChat, confirm on your phone and choose <strong>Pair → Done</strong> on the Mac. Wait for <strong>WX</strong> in the menu bar to show <strong>Online</strong>. Stop any other app listening to the same bot first.</p></li>
+<li><h2>Check the default read-only chat</h2><p>Send these as two separate direct texts to ClawBot. Avoid quoted replies. Look for safe in the list, then wait for the final answer containing READY.</p>
+<pre><code>/projects
+/ask safe Reply with only READY</code></pre></li>
+<li><h2>Optional · Connect a project conversation</h2><p>Choose <strong>WX → Stop</strong>, then <strong>Projects → Grant a Conversation...</strong> and select a chat and name it <strong>web</strong>. Check <strong>Send filtered text replies</strong> to see answers. Click <strong>Grant</strong>, then <strong>Start</strong>. Choose carefully. Existing permissions for tools and writes stay in effect.</p>
+<pre><code>/ask web Summarize the last test run and any gaps.</code></pre><p>Send <code>/use web</code> and wait for confirmation to chat for 15 minutes. Send <code>/leave</code> to return to read-only chat. After <code>queued</code>, wait for <code>done</code> and review the answer.</p></li>
+<li><h2>Test with the displays off</h2><p>Keep the Mac online. Plug it in and select <strong>Keep Mac Awake on Power Adapter</strong>. Lock the Mac or turn off the displays. Leave the lid open and the system awake. Send this message from your phone and check the final answer.</p>
+<pre><code>/ask safe Reply with only SCREENOK</code></pre></li>
+</ol>
+<footer><p>On the next launch, use <strong>WX → Start</strong> if stopped. Enable both <strong>Open at Login</strong> and <strong>Start Automatically at Launch</strong> to reconnect after login.</p><p>The app accepts direct text from the paired owner. Automatic screenshots, hosted Dot and Slack alerts are unavailable. Builds marked local lack Apple notarization. If blocked, use a trusted signed release.</p></footer>
+</article>
+</main>
+</body>
+</html>

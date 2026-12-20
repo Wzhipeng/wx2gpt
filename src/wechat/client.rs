@@ -1,0 +1,164 @@
+use super::account::Account;
+use super::http::{
+    base_info, business_ok, hardened_http, nonempty, positive_u64, with_ilink_headers, BASE,
+};
+use crate::platform;
+use reqwest::header::AUTHORIZATION;
+use serde_json::{json, Value};
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
+
+const MAX_POLL_BODY: u64 = 8 << 20;
+const MAX_SEND_BODY: u64 = 64 << 10;
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Confirmed,
+    Uncertain,
+    Failed,
+}
+
+impl Delivery {
+    pub fn label(self) -> &'static str {
+        match self {
+            Delivery::Confirmed => "confirmed",
+            Delivery::Uncertain => "uncertain",
+            Delivery::Failed => "failed",
+        }
+    }
+}
+
+pub enum PollError {
+    Timeout,
+    Transient,
+    Business,
+    Rejected,
+}
+
+pub struct Updates {
+    pub cursor: Option<String>,
+    pub msgs: Vec<Value>,
+}
+
+pub(super) enum PostError {
+    Local,
+    Timeout,
+    Transport,
+    Status(u16),
+    Body,
+}
+
+#[derive(Clone)]
+pub struct Client {
+    pub(super) http: reqwest::blocking::Client,
+    account: Arc<Account>,
+}
+
+impl Client {
+    pub fn new(account: Arc<Account>) -> Result<Client, &'static str> {
+        Ok(Client {
+            http: hardened_http()?,
+            account,
+        })
+    }
+
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
+    pub(super) fn post(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+        limit: u64,
+    ) -> Result<Value, PostError> {
+        let auth = self.account.authorization().map_err(|_| PostError::Local)?;
+        let req = self.http.post(format!("{BASE}{path}")).timeout(timeout);
+        let resp = with_ilink_headers(req)
+            .map_err(|_| PostError::Local)?
+            .header(AUTHORIZATION, auth)
+            .json(body)
+            .send()
+            .map_err(|e| {
+                if e.is_timeout() {
+                    PostError::Timeout
+                } else {
+                    PostError::Transport
+                }
+            })?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(PostError::Status(status.as_u16()));
+        }
+        if resp.content_length().is_some_and(|n| n > limit) {
+            return Err(PostError::Body);
+        }
+        let mut buf = Vec::new();
+        resp.take(limit + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| PostError::Body)?;
+        if buf.len() as u64 > limit {
+            return Err(PostError::Body);
+        }
+        serde_json::from_slice(&buf).map_err(|_| PostError::Body)
+    }
+
+    /// One long poll. Reads are safe to repeat; the caller handles backoff.
+    pub fn poll(&self, cursor: &str, timeout: Duration) -> Result<Updates, PollError> {
+        let body = json!({ "get_updates_buf": cursor, "base_info": base_info() });
+        let v = match self.post("/ilink/bot/getupdates", &body, timeout, MAX_POLL_BODY) {
+            Ok(v) => v,
+            Err(PostError::Timeout) => return Err(PollError::Timeout),
+            Err(PostError::Status(401 | 403)) => return Err(PollError::Rejected),
+            Err(_) => return Err(PollError::Transient),
+        };
+        if !business_ok(&v) {
+            return Err(PollError::Business);
+        }
+        Ok(Updates {
+            cursor: nonempty(&v, "get_updates_buf"),
+            msgs: v
+                .get("msgs")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Sends one text to the owner in the given context. Never retried.
+    pub fn send(&self, context: &str, text: &str) -> Delivery {
+        self.send_item(context, json!({"type": 1, "text_item": {"text": text}}))
+    }
+
+    pub(super) fn send_item(&self, context: &str, item: Value) -> Delivery {
+        if context.trim().is_empty() {
+            return Delivery::Failed;
+        }
+        let Ok(id) = platform::random::<8>() else {
+            return Delivery::Failed;
+        };
+        let body = json!({
+            "base_info": base_info(),
+            "msg": {
+                "from_user_id": "",
+                "to_user_id": self.account.owner,
+                "client_id": format!("wx2gpt-{}", platform::hex(&id)),
+                "message_type": 2,
+                "message_state": 2,
+                "context_token": context,
+                "item_list": [item]
+            }
+        });
+        match self.post("/ilink/bot/sendmessage", &body, SEND_TIMEOUT, MAX_SEND_BODY) {
+            Err(PostError::Local) => Delivery::Failed,
+            Err(PostError::Status(c)) if (400..500).contains(&c) => Delivery::Failed,
+            Err(_) => Delivery::Uncertain,
+            Ok(v) if !business_ok(&v) => Delivery::Failed,
+            Ok(v) if positive_u64(v.get("message_id")).is_some() => Delivery::Confirmed,
+            Ok(_) => Delivery::Uncertain,
+        }
+    }
+}

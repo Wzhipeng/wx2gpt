@@ -1,0 +1,16 @@
+//! Owner binding, authenticated iLink transport and message validation.
+
+mod account;
+pub mod checkpoint;
+mod client;
+mod http;
+mod inbound;
+mod media;
+pub use media::{Attachment, MAX_BYTES as MAX_MEDIA_BYTES};
+pub mod pairing;
+#[cfg(test)]
+mod tests;
+
+pub use account::{load_account, token_ok, Account};
+pub use client::{Client, Delivery, PollError};
+pub use inbound::{fresh, select_new, Inbound, MAX_INBOUND_TEXT};

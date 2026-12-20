@@ -1,0 +1,331 @@
+//! Native macOS menu bar app (AppKit through objc2).
+//!
+//! The main thread only drives UI. Network, Codex and pairing work run on
+//! background threads and are picked up by a 0.5 s timer. The gateway runs
+//! in a separate worker process that stops when this app quits or crashes.
+
+mod login_item;
+mod menu;
+mod pairing_window;
+mod projects;
+mod qr_image;
+
+use login_item::{login_enabled, set_login};
+use pairing_window::PairingState;
+use projects::InventorySlot;
+
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSImageView, NSMenuItem,
+    NSStatusBar, NSStatusItem, NSTextField, NSWindow,
+};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
+
+use crate::desktop::worker::{Health, Worker};
+use crate::desktop::{Profile, ProfileStore};
+
+const FIRST_BUTTON: isize = 1000;
+const STATE_ON: isize = 1;
+const STATE_OFF: isize = 0;
+
+struct AppState {
+    desktop: ProfileStore,
+    _app_lock: File,
+    worker: Option<Worker>,
+    last_restart: Option<Instant>,
+    pairing: Option<Arc<Mutex<PairingState>>>,
+    inventory: Option<InventorySlot>,
+    notice: Option<String>,
+}
+
+pub struct Ivars {
+    core: RefCell<AppState>,
+    status_item: RefCell<Option<Retained<NSStatusItem>>>,
+    pair_window: RefCell<Option<Retained<NSWindow>>>,
+    pair_image: RefCell<Option<Retained<NSImageView>>>,
+    pair_label: RefCell<Option<Retained<NSTextField>>>,
+    shown_qr: RefCell<Option<String>>,
+    menu_sig: RefCell<String>,
+    in_modal: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WX2GPTController"]
+    #[ivars = Ivars]
+    pub struct Controller;
+
+    unsafe impl NSObjectProtocol for Controller {}
+
+    impl Controller {
+        #[unsafe(method(tick:))]
+        fn tick(&self, _timer: &NSTimer) {
+            self.on_tick();
+        }
+
+        #[unsafe(method(startWorker:))]
+        fn start_worker_action(&self, _sender: Option<&AnyObject>) {
+            self.start_worker();
+        }
+
+        #[unsafe(method(stopWorker:))]
+        fn stop_worker_action(&self, _sender: Option<&AnyObject>) {
+            self.stop_worker();
+        }
+
+        #[unsafe(method(pair:))]
+        fn pair_action(&self, _sender: Option<&AnyObject>) {
+            self.begin_pairing();
+        }
+
+        #[unsafe(method(cancelPairing:))]
+        fn cancel_pairing_action(&self, _sender: Option<&AnyObject>) {
+            self.end_pairing();
+        }
+
+        #[unsafe(method(forget:))]
+        fn forget_action(&self, _sender: Option<&AnyObject>) {
+            self.forget();
+        }
+
+        #[unsafe(method(grant:))]
+        fn grant_action(&self, _sender: Option<&AnyObject>) {
+            self.begin_grant();
+        }
+
+        #[unsafe(method(revoke:))]
+        fn revoke_action(&self, sender: &NSMenuItem) {
+            self.revoke(sender.tag());
+        }
+
+        #[unsafe(method(toggleAutoStart:))]
+        fn toggle_auto_start(&self, _sender: Option<&AnyObject>) {
+            let meta = self.meta();
+            let r = self.core().desktop.set_flags(Some(!meta.auto_start), None);
+            self.report(r);
+            self.refresh_menu(true);
+        }
+
+        #[unsafe(method(toggleKeepAwake:))]
+        fn toggle_keep_awake(&self, _sender: Option<&AnyObject>) {
+            let meta = self.meta();
+            let r = self.core().desktop.set_flags(None, Some(!meta.keep_awake));
+            if r.is_ok() && self.worker_running() {
+                let applied = self.core_mut().worker.as_mut()
+                    .is_some_and(|worker| worker.set_awake(!meta.keep_awake));
+                if !applied {
+                    self.alert("Could not keep Mac awake", "The system power helper could not start.", false);
+                }
+            }
+            self.report(r);
+            self.refresh_menu(true);
+        }
+
+        #[unsafe(method(toggleLogin:))]
+        fn toggle_login(&self, _sender: Option<&AnyObject>) {
+            let want = !login_enabled();
+            if !set_login(want) {
+                self.alert("Could not change the login item", "macOS refused the change. Check System Settings > General > Login Items.", false);
+            }
+            self.refresh_menu(true);
+        }
+
+        #[unsafe(method(quit:))]
+        fn quit_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(mut w) = self.core_mut().worker.take() {
+                w.stop();
+            }
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
+    }
+);
+
+impl Controller {
+    fn new(mtm: MainThreadMarker, core: AppState) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            core: RefCell::new(core),
+            status_item: RefCell::new(None),
+            pair_window: RefCell::new(None),
+            pair_image: RefCell::new(None),
+            pair_label: RefCell::new(None),
+            shown_qr: RefCell::new(None),
+            menu_sig: RefCell::new(String::new()),
+            in_modal: Cell::new(false),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn core(&self) -> std::cell::Ref<'_, AppState> {
+        self.ivars().core.borrow()
+    }
+
+    fn core_mut(&self) -> std::cell::RefMut<'_, AppState> {
+        self.ivars().core.borrow_mut()
+    }
+
+    fn meta(&self) -> Profile {
+        self.core().desktop.load().unwrap_or_default()
+    }
+
+    fn target(&self) -> &AnyObject {
+        let obj: &NSObject = self;
+        obj
+    }
+
+    fn report(&self, r: Result<(), &'static str>) {
+        if let Err(e) = r {
+            self.alert("wx2gpt", e, false);
+        }
+    }
+
+    /// Modal alert; returns true for the first button.
+    fn alert(&self, title: &str, text: &str, confirm: bool) -> bool {
+        let mtm = self.mtm();
+        let a = NSAlert::new(mtm);
+        a.setMessageText(&NSString::from_str(title));
+        a.setInformativeText(&NSString::from_str(text));
+        if confirm {
+            a.setAlertStyle(NSAlertStyle::Critical);
+            a.addButtonWithTitle(&NSString::from_str("Continue"));
+            a.addButtonWithTitle(&NSString::from_str("Cancel"));
+        }
+        self.run_modal(&a) == FIRST_BUTTON
+    }
+
+    fn run_modal(&self, a: &NSAlert) -> isize {
+        self.ivars().in_modal.set(true);
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+        let r = a.runModal();
+        self.ivars().in_modal.set(false);
+        r
+    }
+
+    fn worker_running(&self) -> bool {
+        self.core_mut()
+            .worker
+            .as_mut()
+            .is_some_and(|w| w.is_running())
+    }
+
+    fn health(&self) -> Option<Health> {
+        self.core().worker.as_ref().map(|w| w.health())
+    }
+
+    fn start_worker(&self) {
+        if self.worker_running() {
+            return;
+        }
+        let meta = self.meta();
+        if meta.binding.is_none() {
+            return;
+        }
+        let started = Worker::start(meta.keep_awake);
+        match started {
+            Ok(w) => {
+                let mut core = self.core_mut();
+                core.worker = Some(w);
+                core.notice = None;
+            }
+            Err(e) => {
+                self.alert("Could not start", e, false);
+            }
+        }
+        self.refresh_menu(true);
+    }
+
+    fn stop_worker(&self) {
+        let worker = self.core_mut().worker.take();
+        if let Some(mut w) = worker {
+            w.stop();
+            let h = w.health();
+            if h == Health::Revoked || h == Health::Failed {
+                self.core_mut().notice = Some(h.label().to_owned());
+            }
+        }
+        self.refresh_menu(true);
+    }
+
+    fn on_tick(&self) {
+        if self.ivars().in_modal.get() {
+            return;
+        }
+        // Recover a crashed worker once per minute. Manual stop, revocation
+        // and failures to read settings or credentials never enter this path.
+        if self.core_mut().worker.as_mut().is_some_and(Worker::crashed) {
+            let last = self.core().last_restart;
+            self.stop_worker();
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                self.core_mut().last_restart = Some(Instant::now());
+                self.start_worker();
+            }
+        }
+        self.poll_pairing();
+        self.poll_inventory();
+        self.refresh_menu(false);
+    }
+}
+
+/// `wx2gpt` with no arguments: the menu bar app.
+pub fn run() -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("the app must run on the main thread")?;
+    let desktop = ProfileStore::open().map_err(str::to_owned)?;
+    let app_lock = desktop.app_lock().map_err(str::to_owned)?;
+    let meta = desktop.load().map_err(str::to_owned)?;
+
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+
+    let controller = Controller::new(
+        mtm,
+        AppState {
+            desktop,
+            _app_lock: app_lock,
+            worker: None,
+            last_restart: None,
+            pairing: None,
+            inventory: None,
+            notice: None,
+        },
+    );
+
+    let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
+    if let Some(button) = status_item.button(mtm) {
+        button.setTitle(&NSString::from_str("WX"));
+    }
+    *controller.ivars().status_item.borrow_mut() = Some(status_item);
+    controller.refresh_menu(true);
+
+    let timer = unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            0.5,
+            controller.target(),
+            sel!(tick:),
+            None,
+            true,
+        )
+    };
+    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+
+    // Auto-start only for a confirmed pairing with the persistent opt-in.
+    if meta.binding.is_some() && meta.auto_start {
+        controller.start_worker();
+    } else if meta.binding.is_none() {
+        controller.begin_pairing();
+    }
+
+    app.run();
+    drop(timer);
+    drop(controller);
+    Ok(())
+}

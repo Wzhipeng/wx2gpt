@@ -1,0 +1,312 @@
+//! Best-effort reply sanitizing: strips control characters, redacts likely
+//! secrets, local paths and UUIDs, and caps length on character boundaries.
+
+use std::borrow::Cow;
+
+pub const MAX_REPLY_CHARS: usize = 1500;
+
+const SECRET_PREFIXES: [&str; 17] = [
+    "sk-",
+    "sk_",
+    "pk_live_",
+    "rk_live_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "AKIA",
+    "ASIA",
+    "AIza",
+    "-----BEGIN",
+];
+const SECRET_KEYS: [&str; 12] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "api_key",
+    "apikey",
+    "authorization",
+    "bearer",
+    "private_key",
+    "private-key",
+    "api-key",
+    "cookie",
+];
+const EDGE_PUNCT: &[char] = &[
+    '"', '\'', '`', '(', ')', '[', ']', '<', '>', '{', '}', ',', ';', '.', ':', '!', '?', '*',
+];
+
+fn is_invisible(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+fn is_path(core: &str) -> bool {
+    core.starts_with("~/")
+        || core.contains("file://")
+        || core.contains("/Users/")
+        || core.contains("/home/")
+        || core.contains("/private/")
+        || core.contains(":\\")
+        || (core.starts_with('/') && core[1..].contains('/'))
+}
+
+fn secret_key(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    SECRET_KEYS.iter().any(|k| lower.contains(k))
+}
+
+fn is_secret(core: &str) -> bool {
+    if SECRET_PREFIXES.iter().any(|p| core.starts_with(p))
+        || (core.starts_with("eyJ") && core.contains('.'))
+    {
+        return true;
+    }
+    if let Some((k, v)) = core.split_once(['=', ':']) {
+        if !v.is_empty() && secret_key(k) {
+            return true;
+        }
+    }
+    core.len() >= 32
+        && core
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=_-.".contains(&b))
+        && core.bytes().any(|b| b.is_ascii_digit())
+        && core.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn contains_uuid(core: &str) -> bool {
+    let b = core.as_bytes();
+    b.len() >= 36
+        && b.windows(36).any(|w| {
+            w.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+        })
+}
+
+fn redact(token: &str) -> Cow<'_, str> {
+    let core = token.trim_matches(EDGE_PUNCT);
+    if core.is_empty() {
+        Cow::Borrowed(token)
+    } else if is_path(core) {
+        Cow::Borrowed("[path]")
+    } else if contains_uuid(core) {
+        Cow::Borrowed("[id]")
+    } else if is_secret(core) {
+        Cow::Borrowed("[secret]")
+    } else {
+        Cow::Borrowed(token)
+    }
+}
+
+pub const WITHHELD: &str = "[reply withheld: it may contain a credential]";
+const QUERY_KEYS: [&str; 10] = [
+    "token=",
+    "api_key=",
+    "apikey=",
+    "secret=",
+    "password=",
+    "passwd=",
+    "auth=",
+    "signature=",
+    "?sig=",
+    "&sig=",
+];
+
+/// Credential-shaped content anywhere in the body. Such bodies are withheld
+/// entirely instead of being partially redacted.
+pub fn high_risk(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("-----begin") || QUERY_KEYS.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    // Credentials can appear in URL user info, including non-HTTP connection strings.
+    if lower.split_whitespace().any(|word| {
+        word.split("://").skip(1).any(|part| {
+            let authority = part.split(['/', '?', '#']).next().unwrap_or_default();
+            authority.contains('@')
+        })
+    }) {
+        return true;
+    }
+    // Do not require digits or punctuation in bearer credentials.
+    for (i, _) in lower.match_indices("bearer") {
+        if lower[..i].ends_with(|c: char| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let rest = &lower[i + "bearer".len()..];
+        if rest.starts_with(char::is_whitespace) {
+            if let Some(word) = rest.split_whitespace().next() {
+                if word.trim_matches(EDGE_PUNCT).trim_end_matches('?') != "token" {
+                    return true;
+                }
+            }
+        }
+    }
+    // "key = value" / "key: value" / full-width colon, with optional spaces or quotes.
+    for key in SECRET_KEYS {
+        for (i, _) in lower.match_indices(key) {
+            let rest = lower[i + key.len()..].trim_start_matches([' ', '\t', '"', '\'']);
+            if let Some(after) =
+                rest.strip_prefix(|c: char| c == '=' || c == ':' || c == '\u{ff1a}')
+            {
+                let value = after
+                    .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
+                if value.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                    return true;
+                }
+            }
+        }
+    }
+    // Known key prefixes embedded anywhere, including after non-ASCII text.
+    for p in SECRET_PREFIXES {
+        for (i, _) in text.match_indices(p) {
+            let boundary = text[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let run = text[i + p.len()..]
+                .chars()
+                .take(4)
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .count();
+            if boundary && run >= 4 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Sanitizes any text before it is sent to WeChat.
+pub fn reply(text: &str) -> String {
+    let cleaned: String = text.chars().filter(|c| !is_invisible(*c)).collect();
+    if high_risk(&cleaned) {
+        return WITHHELD.to_owned();
+    }
+    let mut out = String::with_capacity(cleaned.len());
+    for piece in cleaned.split_inclusive(char::is_whitespace) {
+        let token = piece.trim_end_matches(char::is_whitespace);
+        out.push_str(&redact(token));
+        out.push_str(&piece[token.len()..]);
+    }
+    cap(&out, MAX_REPLY_CHARS)
+}
+
+/// Truncates to `max` characters (never splits a code point).
+pub fn cap(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        None => s.to_owned(),
+        Some((i, _)) => format!("{}\n...[truncated]", &s[..i]),
+    }
+}
+
+/// Single-line, control-free text for the operator terminal.
+pub fn terminal_safe(s: &str, max: usize) -> String {
+    let one_line: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
+        .filter(|c| !is_invisible(*c))
+        .collect();
+    match one_line.char_indices().nth(max) {
+        None => one_line,
+        Some((i, _)) => format!("{}...", &one_line[..i]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn withholds_high_risk_bodies() {
+        for leak in [
+            "Authorization: Bearer wx-canary",
+            "use Bearer wx-canary here",
+            "api_key = wx-canary",
+            "https://api.example.invalid/q?access_token=wx-canary",
+            "-----BEGIN PRIVATE KEY-----\nwx-canary\n-----END PRIVATE KEY-----",
+            "\u{79c1}\u{5bc6}\u{503c}\u{ff1a}sk-wx-canary",
+            "token: hunter2 done",
+            "API_KEY=abc",
+            "password\u{ff1a}wx-canary",
+            "export OPENAI=\"sk-proj-wxcanary\"",
+            "key AKIAIOSFODNN7EXAMPLE",
+        ] {
+            let out = reply(leak);
+            assert_eq!(out, WITHHELD, "{leak}");
+            assert!(!out.contains("wx-canary"));
+        }
+    }
+
+    #[test]
+    fn withholds_sensitive_headers_and_urls() {
+        for text in [
+            "See https://user:example@example.invalid/page",
+            "postgresql://user:example@db.invalid/demo",
+            "X-API-Key: wx-canary",
+            "Set-Cookie: sid=sample",
+            "Bearer exampleletters",
+            "\u{8bf7}Bearer exampleletters",
+            "https://storage.invalid/item?sig=sample",
+            "https://storage.invalid/item?a=b&sig=sample",
+            "password:\n  sample",
+        ] {
+            assert_eq!(reply(text), WITHHELD);
+        }
+        for text in [
+            "See https://example.invalid/docs",
+            "https://example.invalid/team/@maintainer",
+            "How do I configure a bearer token?",
+        ] {
+            assert_eq!(reply(text), text);
+        }
+    }
+
+    #[test]
+    fn keeps_ordinary_text_useful() {
+        for ok in [
+            "Use a bearer token from your settings page.",
+            "The task-list has 3 tokens: fine.",
+            "Ask before risk-free changes.",
+            "/help works",
+            "\u{5b8c}\u{6210}\u{ff1a}\u{6240}\u{6709}\u{6d4b}\u{8bd5}\u{901a}\u{8fc7}",
+        ] {
+            assert_eq!(reply(ok), ok, "{ok}");
+        }
+    }
+
+    #[test]
+    fn redacts_paths_secrets_and_ids() {
+        let out = reply("See /Users/alice/proj/main.rs and ~/x, ok.");
+        assert!(!out.contains("alice"));
+        assert!(out.contains("[path]"));
+        assert_eq!(reply("id 0193d2a4-1111-7111-8111-111111111111."), "id [id]");
+        assert!(reply("aGVsbG8gd29ybGQgdGhpcyBpcyBsb25nIDEyMzQ1Ng==").contains("[secret]"));
+        assert_eq!(reply("WX-A-LIME-0a1b2c3d"), "WX-A-LIME-0a1b2c3d");
+        assert_eq!(reply("a\u{202E}b\u{0007}c\n"), "abc\n");
+    }
+
+    #[test]
+    fn caps_multibyte_safely() {
+        let s = "\u{9a8c}\u{8bc1}".repeat(MAX_REPLY_CHARS);
+        let out = reply(&s);
+        assert!(out.ends_with("[truncated]"));
+        assert_eq!(
+            out.chars()
+                .filter(|c| *c == '\u{9a8c}' || *c == '\u{8bc1}')
+                .count(),
+            MAX_REPLY_CHARS
+        );
+        assert_eq!(cap("é😀x", 2), "é😀\n...[truncated]");
+        assert_eq!(terminal_safe("a\nb\u{1b}[31m", 10), "a b[31m");
+    }
+}

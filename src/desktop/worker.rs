@@ -1,0 +1,228 @@
+//! Desktop worker process (`wx2gpt desktop-worker`, internal) and the
+//! supervisor the menu bar app uses to run it.
+//!
+//! The worker reads its fixed configuration from `~/.wx2gpt/desktop` and the
+//! token from the Keychain; nothing sensitive passes through arguments or the
+//! environment. It stops when its stdin closes, so quitting or crashing the
+//! app never leaves it running. Health is reported as fixed `HEALTH <state>`
+//! lines on stdout.
+
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::gateway;
+use crate::platform::child_process::minimal_env;
+use crate::platform::lock;
+
+pub const WORKER_ARG: &str = "desktop-worker";
+const CAFFEINATE: &str = "/usr/bin/caffeinate";
+const STOP_GRACE: Duration = Duration::from_secs(4);
+const MAX_HEALTH_LINE: u64 = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Stopped,
+    Starting,
+    Online,
+    Offline,
+    Revoked,
+    Failed,
+}
+
+impl Health {
+    pub fn label(self) -> &'static str {
+        match self {
+            Health::Stopped => "Stopped",
+            Health::Starting => "Starting...",
+            Health::Online => "Online",
+            Health::Offline => "Offline (retrying)",
+            Health::Revoked => "WeChat binding revoked",
+            Health::Failed => "Stopped after an error",
+        }
+    }
+}
+
+pub fn parse_health(line: &str) -> Option<Health> {
+    Some(match line.trim_end().strip_prefix("HEALTH ")? {
+        "starting" => Health::Starting,
+        "online" => Health::Online,
+        "offline" => Health::Offline,
+        "revoked" => Health::Revoked,
+        "stopped" => Health::Stopped,
+        "failed" => Health::Failed,
+        _ => return None,
+    })
+}
+
+/// Health after the worker's stdout closes: terminal error states stick.
+pub fn health_on_exit(last: Health) -> Health {
+    match last {
+        Health::Revoked | Health::Failed | Health::Stopped => last,
+        _ => Health::Failed,
+    }
+}
+
+/// `wx2gpt desktop-worker`: runs the gateway for the paired desktop binding.
+pub fn worker_main() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let desktop = crate::desktop::ProfileStore::open().map_err(str::to_owned)?;
+        let setup = desktop.worker_setup(&crate::desktop::Keychain)?;
+        thread::spawn(|| {
+            let mut buf = [0u8; 64];
+            let mut stdin = std::io::stdin();
+            while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+            // Parent quit or crashed.
+            gateway::request_stop();
+            thread::sleep(Duration::from_secs(10));
+            std::process::exit(3);
+        });
+        gateway::run_setup(setup)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("the desktop worker requires macOS".into())
+    }
+}
+
+/// A running worker child, optionally paired with `caffeinate -s -w PID`.
+pub struct Worker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    health: Arc<Mutex<Health>>,
+    awake: Option<Child>,
+}
+
+impl Worker {
+    pub fn start(keep_awake: bool) -> Result<Worker, &'static str> {
+        let exe = std::env::current_exe().map_err(|_| "cannot locate the wx2gpt executable")?;
+        let mut cmd = Command::new(exe);
+        cmd.arg(WORKER_ARG);
+        minimal_env(&mut cmd);
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "could not start the worker")?;
+        let stdin = child.stdin.take();
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("could not start the worker");
+        };
+        let health = Arc::new(Mutex::new(Health::Starting));
+        let h = health.clone();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match (&mut reader).take(MAX_HEALTH_LINE).read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Some(state) = parse_health(&line) {
+                            let mut last = lock(&h);
+                            if *last != Health::Revoked {
+                                *last = state;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut last = lock(&h);
+            *last = health_on_exit(*last);
+        });
+        let mut worker = Worker {
+            child,
+            stdin,
+            health,
+            awake: None,
+        };
+        worker.set_awake(keep_awake);
+        Ok(worker)
+    }
+
+    /// A signal or a panic is a crash. Configuration, account and storage
+    /// errors are ordinary failures and must never trigger another start.
+    pub fn crashed(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(status)) if matches!(status.code(), None | Some(101)))
+    }
+
+    pub fn set_awake(&mut self, enabled: bool) -> bool {
+        if !enabled || !self.is_running() {
+            if let Some(mut helper) = self.awake.take() {
+                let _ = helper.kill();
+                let _ = helper.wait();
+            }
+            return !enabled;
+        }
+        if self
+            .awake
+            .as_mut()
+            .is_some_and(|a| matches!(a.try_wait(), Ok(None)))
+        {
+            return true;
+        }
+        let mut cmd = Command::new(CAFFEINATE);
+        cmd.args(["-s", "-w", &self.child.id().to_string()]);
+        minimal_env(&mut cmd);
+        self.awake = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+        self.awake.is_some()
+    }
+
+    pub fn health(&self) -> Health {
+        *lock(&self.health)
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Graceful stop via stdin EOF, then kill after a short grace period.
+    pub fn stop(&mut self) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + STOP_GRACE;
+        while Instant::now() < deadline && self.is_running() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        if self.is_running() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        self.set_awake(false);
+        let mut h = lock(&self.health);
+        if !matches!(*h, Health::Revoked | Health::Failed) {
+            *h = Health::Stopped;
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_lines() {
+        assert_eq!(parse_health("HEALTH online\n"), Some(Health::Online));
+        assert_eq!(parse_health("HEALTH revoked"), Some(Health::Revoked));
+        assert_eq!(parse_health("REPLY_CONFIRMED"), None);
+        assert_eq!(parse_health("HEALTH online extra"), None);
+        assert_eq!(health_on_exit(Health::Online), Health::Failed);
+        assert_eq!(health_on_exit(Health::Stopped), Health::Stopped);
+        assert_eq!(health_on_exit(Health::Revoked), Health::Revoked);
+    }
+}

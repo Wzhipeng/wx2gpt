@@ -1,0 +1,160 @@
+use super::inventory::index_entry_matches;
+use serde_json::{json, Value};
+
+use super::*;
+
+const CID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+fn turn(status: &str, client: &str, finals: &[&str]) -> Value {
+    let mut items = vec![json!({ "type": "userMessage", "clientId": client, "content": [] })];
+    items.push(json!({ "type": "agentMessage", "phase": "commentary", "text": "working" }));
+    for f in finals {
+        items.push(json!({ "type": "agentMessage", "phase": "final_answer", "text": f }));
+    }
+    json!({ "id": "t", "status": status, "items": items })
+}
+
+fn list(turns: Vec<Value>) -> Value {
+    json!({ "data": turns })
+}
+
+#[test]
+fn correlation_rules() {
+    let other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    assert_eq!(
+        correlate(
+            &list(vec![
+                turn("completed", other, &["x"]),
+                turn("completed", CID, &["ok"])
+            ]),
+            CID
+        ),
+        Correlation::Completed("ok".into())
+    );
+    assert_eq!(
+        correlate(&list(vec![turn("completed", other, &["x"])]), CID),
+        Correlation::Pending
+    );
+    assert_eq!(
+        correlate(&list(vec![turn("interrupted", CID, &[])]), CID),
+        Correlation::Pending
+    );
+    assert_eq!(
+        correlate(&list(vec![turn("inProgress", CID, &[])]), CID),
+        Correlation::Pending
+    );
+    assert_eq!(
+        correlate(&list(vec![turn("failed", CID, &[])]), CID),
+        Correlation::Failed
+    );
+    assert_eq!(
+        correlate(&list(vec![turn("completed", CID, &["a", "b"])]), CID),
+        Correlation::Ambiguous
+    );
+    assert_eq!(
+        correlate(&list(vec![turn("completed", CID, &[])]), CID),
+        Correlation::Ambiguous
+    );
+    assert_eq!(
+        correlate(
+            &list(vec![
+                turn("completed", CID, &["a"]),
+                turn("completed", CID, &["a"])
+            ]),
+            CID
+        ),
+        Correlation::Ambiguous
+    );
+    let mut mixed = turn("completed", CID, &["a"]);
+    mixed["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "userMessage", "clientId": other }));
+    assert_eq!(correlate(&list(vec![mixed]), CID), Correlation::Ambiguous);
+    assert_eq!(correlate(&json!({}), CID), Correlation::Pending);
+}
+
+#[test]
+fn thread_verification() {
+    let read = json!({ "thread": { "id": CID, "cwd": "/w" } });
+    assert!(verify_existing(&read, CID, "/w"));
+    assert!(!verify_existing(&read, CID, "/x"));
+    assert!(!verify_existing(
+        &json!({ "thread": { "id": CID, "cwd": "/w", "archived": true } }),
+        CID,
+        "/w"
+    ));
+    assert!(index_entry_matches(
+        &json!({ "id": CID, "cwd": "/w" }),
+        CID,
+        "/w"
+    ));
+    assert!(!index_entry_matches(
+        &json!({ "id": CID, "cwd": "/x" }),
+        CID,
+        "/w"
+    ));
+    assert!(!index_entry_matches(&json!({ "id": CID }), CID, "/w"));
+    assert!(!index_entry_matches(
+        &json!({ "id": CID, "cwd": "/w", "archived": true }),
+        CID,
+        "/w"
+    ));
+
+    let p = managed_start_params("/w");
+    for k in ["environments", "baseInstructions", "developerInstructions"] {
+        assert!(p.get(k).is_some());
+    }
+    let good = json!({
+        "thread": { "id": "th_1", "cwd": "/w", "ephemeral": true },
+        "sandbox": { "type": "readOnly" },
+        "approvalPolicy": "never"
+    });
+    assert_eq!(verify_started(&good, "/w").as_deref(), Some("th_1"));
+    for (ptr, val) in [
+        ("/thread/ephemeral", json!(false)),
+        ("/thread/cwd", json!("/x")),
+        ("/sandbox/type", json!("workspaceWrite")),
+        ("/approvalPolicy", json!("onRequest")),
+        ("/thread/id", json!("../x")),
+    ] {
+        let mut r = good.clone();
+        *r.pointer_mut(ptr).unwrap() = val;
+        assert_eq!(verify_started(&r, "/w"), None, "{ptr}");
+    }
+}
+
+fn item_ev(thread: &str, turn: &str, phase: &str, text: &str) -> Value {
+    json!({ "method": "item/completed", "params": { "threadId": thread, "turnId": turn,
+        "item": { "type": "agentMessage", "phase": phase, "text": text } } })
+}
+
+fn done_ev(thread: &str, turn: &str, status: &str) -> Value {
+    json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": turn, "status": status } } })
+}
+
+#[test]
+fn managed_turn_tracking() {
+    let mut t = TurnTracker::new("th", "tu");
+    t.observe(&item_ev("th", "old", "final_answer", "stale"));
+    t.observe(&item_ev("other", "tu", "final_answer", "wrong thread"));
+    t.observe(&item_ev("th", "tu", "commentary", "thinking"));
+    t.observe(&done_ev("th", "old", "completed"));
+    assert_eq!(t.outcome(), None);
+    t.observe(&item_ev("th", "tu", "final_answer", "answer"));
+    t.observe(&done_ev("th", "tu", "completed"));
+    assert_eq!(t.outcome(), Some(TurnEnd::Completed(Some("answer".into()))));
+
+    let mut t = TurnTracker::new("th", "tu");
+    t.observe(&item_ev("th", "tu", "final_answer", "a"));
+    t.observe(&item_ev("th", "tu", "final_answer", "b"));
+    t.observe(&done_ev("th", "tu", "completed"));
+    assert_eq!(t.outcome(), Some(TurnEnd::Ambiguous));
+
+    let mut t = TurnTracker::new("th", "tu");
+    t.observe(&done_ev("th", "tu", "interrupted"));
+    assert_eq!(t.outcome(), Some(TurnEnd::Interrupted));
+    let mut t = TurnTracker::new("th", "tu");
+    t.observe(&done_ev("th", "tu", "failed"));
+    assert_eq!(t.outcome(), Some(TurnEnd::Failed));
+}

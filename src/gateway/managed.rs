@@ -1,0 +1,253 @@
+//! Isolated managed sessions and turn-scoped controls.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEOUT};
+use crate::gateway::config::RouteMode;
+use crate::platform::{self, lock};
+
+use super::{ActiveTurn, Gateway, ManagedSession, RouteSlot};
+
+const MANAGED_WAIT: Duration = Duration::from_secs(15 * 60);
+const EVENT_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ControlError {
+    NotManaged,
+    NoActiveTurn,
+    WrongCode,
+}
+
+/// Controls apply only to the in-flight turn of a managed route with a matching code.
+pub(super) fn check_control<'a>(
+    mode: RouteMode,
+    active: Option<&'a ActiveTurn>,
+    code: &str,
+) -> Result<&'a ActiveTurn, ControlError> {
+    if mode != RouteMode::Managed {
+        return Err(ControlError::NotManaged);
+    }
+    let active = active.ok_or(ControlError::NoActiveTurn)?;
+    if platform::ct_eq(&active.code, &code.to_ascii_uppercase()) {
+        Ok(active)
+    } else {
+        Err(ControlError::WrongCode)
+    }
+}
+
+/// Small fixed cap on concurrent control (steer/stop) workers.
+const MAX_CONTROL_WORKERS: usize = 4;
+static CONTROL_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+struct ControlPermit;
+
+impl ControlPermit {
+    fn acquire() -> Option<ControlPermit> {
+        CONTROL_WORKERS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_CONTROL_WORKERS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| ControlPermit)
+    }
+}
+
+impl Drop for ControlPermit {
+    fn drop(&mut self) {
+        CONTROL_WORKERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Gateway {
+    /// Returns the live managed session, creating and verifying one if needed.
+    fn managed_session(
+        &self,
+        slot: &RouteSlot,
+    ) -> Result<(ManagedSession, &'static str), &'static str> {
+        let had_previous = {
+            let runtime = lock(&slot.runtime);
+            match &runtime.session {
+                Some(s) if !s.connection.is_closed() => return Ok((s.clone(), "")),
+                Some(_) => true,
+                None => false,
+            }
+        };
+        lock(&slot.runtime).session = None;
+        let connection =
+            Connection::spawn(true).map_err(|_| "Codex is unavailable; nothing was started.")?;
+        self.track(&connection);
+        let r = connection
+            .call(
+                "thread/start",
+                codex::managed_start_params(&slot.config.cwd),
+                CALL_TIMEOUT,
+            )
+            .map_err(|_| "managed session could not be started; nothing was sent.")?;
+        let thread_id = codex::verify_started(&r, &slot.config.cwd)
+            .ok_or("managed session failed verification; nothing was sent.")?;
+        let session = ManagedSession {
+            connection,
+            thread_id,
+        };
+        lock(&slot.runtime).session = Some(session.clone());
+        println!("MANAGED_SESSION_STARTED");
+        let note = if had_previous {
+            "previous managed session ended; new session. "
+        } else {
+            "new managed session. "
+        };
+        Ok((session, note))
+    }
+
+    pub(super) fn run_managed(&self, slot: &RouteSlot, text: &str, context: &str) -> String {
+        let alias = &slot.config.alias;
+        let Ok(code) = platform::turn_code() else {
+            return "local error; nothing was sent.".into();
+        };
+        let (session, note) = match self.managed_session(slot) {
+            Ok(s) => s,
+            Err(msg) => return msg.into(),
+        };
+        let params = json!({ "threadId": session.thread_id, "input": codex::input(text) });
+        let turn_id = match session.connection.call("turn/start", params, CALL_TIMEOUT) {
+            Ok(r) => match codex::started_turn_id(&r) {
+                Some(t) => t,
+                None => {
+                    self.discard_session(slot);
+                    return "turn start was not confirmed; the managed session was closed. Not retried.".into();
+                }
+            },
+            Err(CallError::Rpc) => return "Codex rejected the turn.".into(),
+            Err(_) => {
+                self.discard_session(slot);
+                return "turn start status unknown; the managed session was closed. Not retried."
+                    .into();
+            }
+        };
+        lock(&slot.runtime).active = Some(ActiveTurn {
+            turn_id: turn_id.clone(),
+            code: code.clone(),
+        });
+        println!("MANAGED_TURN_STARTED");
+        self.say(
+            context,
+            &format!("[{alias}] {note}Turn started, code {code}. Use /steer {alias} {code} TEXT or /stop {alias} {code}."),
+        );
+        let mut tracker = TurnTracker::new(&session.thread_id, &turn_id);
+        let deadline = Instant::now() + MANAGED_WAIT;
+        while Instant::now() < deadline {
+            if let Some(ev) = session.connection.next_event(EVENT_WAIT) {
+                tracker.observe(&ev);
+                match tracker.outcome() {
+                    None => continue,
+                    Some(TurnEnd::Completed(Some(answer))) => {
+                        return self.completion(slot, &answer)
+                    }
+                    Some(TurnEnd::Completed(None)) => {
+                        return "completed, but no final answer was reported.".into()
+                    }
+                    Some(TurnEnd::Ambiguous) => {
+                        return "completed with an ambiguous final answer.".into()
+                    }
+                    Some(TurnEnd::Interrupted) => return "stopped.".into(),
+                    Some(TurnEnd::Failed) => return "the turn failed.".into(),
+                }
+            }
+            if session.connection.is_closed() {
+                lock(&slot.runtime).session = None;
+                return "Codex session closed; result unknown.".into();
+            }
+        }
+        self.discard_session(slot);
+        "still running or unknown after 15 minutes; the managed session was closed.".into()
+    }
+
+    /// Closes a managed session whose state is untracked, so a later /ask can
+    /// never merge into an unknown turn. The next /ask starts a fresh session.
+    fn discard_session(&self, slot: &RouteSlot) {
+        let session = lock(&slot.runtime).session.take();
+        if let Some(s) = session {
+            s.connection.kill();
+        }
+    }
+
+    pub(super) fn control(
+        self: &Arc<Self>,
+        alias: &str,
+        code: &str,
+        steer: Option<String>,
+        context: String,
+    ) {
+        let Some(slot) = self.slot(alias) else {
+            self.say(&context, "Unknown alias. Send /routes.");
+            return;
+        };
+        let target = {
+            let runtime = lock(&slot.runtime);
+            match check_control(slot.config.mode, runtime.active.as_ref(), code) {
+                Ok(active) => match &runtime.session {
+                    Some(s) => Ok((s.clone(), active.turn_id.clone())),
+                    None => Err("no live managed session."),
+                },
+                Err(ControlError::NotManaged) => Err("controls only apply to managed routes."),
+                Err(ControlError::NoActiveTurn) => Err("no running turn."),
+                Err(ControlError::WrongCode) => Err("turn code does not match the running turn."),
+            }
+        };
+        let (session, turn_id) = match target {
+            Ok(t) => t,
+            Err(msg) => {
+                self.say(&context, &format!("[{alias}] {msg}"));
+                return;
+            }
+        };
+        let Some(worker) = ControlPermit::acquire() else {
+            self.say(
+                &context,
+                &format!("[{alias}] too many control requests in flight; try again shortly."),
+            );
+            return;
+        };
+        let gateway = self.clone();
+        let alias = alias.to_owned();
+        thread::spawn(move || {
+            let _worker = worker;
+            let msg = match steer {
+                Some(text) => {
+                    let params = json!({
+                        "threadId": session.thread_id,
+                        "expectedTurnId": turn_id,
+                        "input": codex::input(&text)
+                    });
+                    match session.connection.call("turn/steer", params, CALL_TIMEOUT) {
+                        Ok(r)
+                            if r.get("turnId").and_then(|v| v.as_str())
+                                == Some(turn_id.as_str()) =>
+                        {
+                            "steer accepted by the running turn."
+                        }
+                        Err(CallError::Rpc) => "steer rejected (the turn may have ended).",
+                        _ => "steer status unknown. Not retried.",
+                    }
+                }
+                None => {
+                    let params = json!({ "threadId": session.thread_id, "turnId": turn_id });
+                    match session
+                        .connection
+                        .call("turn/interrupt", params, CALL_TIMEOUT)
+                    {
+                        Ok(_) => "stop requested; waiting for the turn to end.",
+                        Err(CallError::Rpc) => "stop rejected (the turn may have ended).",
+                        Err(_) => "stop status unknown. Not retried.",
+                    }
+                }
+            };
+            gateway.say(&context, &format!("[{alias}] {msg}"));
+        });
+    }
+}

@@ -1,0 +1,106 @@
+use super::http::{nonempty, str_at, BASE};
+use crate::platform::private_fs;
+use reqwest::header::HeaderValue;
+use serde_json::Value;
+use std::path::Path;
+
+const MAX_ACCOUNT_FILE: u64 = 1 << 20;
+
+/// A binding exposes its token to the transport only as a sensitive header.
+pub struct Account {
+    pub bot: String,
+    pub owner: String,
+    token: String,
+    pub initial_cursor: String,
+}
+
+impl Account {
+    pub(super) fn authorization(&self) -> Result<HeaderValue, reqwest::header::InvalidHeaderValue> {
+        let mut value = HeaderValue::from_str(&format!("Bearer {}", self.token))?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+
+    /// A binding from another source (desktop Keychain). An empty cursor is
+    /// valid for a freshly paired bot.
+    pub fn new(
+        bot: String,
+        owner: String,
+        token: String,
+        initial_cursor: String,
+    ) -> Result<Account, &'static str> {
+        if !safe_id(&bot) || owner.trim().is_empty() || !token_ok(&token) {
+            return Err("invalid binding");
+        }
+        Ok(Account {
+            bot,
+            owner,
+            token,
+            initial_cursor,
+        })
+    }
+}
+
+/// Bot tokens are opaque printable ASCII without whitespace.
+pub fn token_ok(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 4096 && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// `xxx@im.bot` and `xxx-im-bot` name the same bot; locks and state use the latter.
+pub fn normalize_bot_id(id: &str) -> Option<String> {
+    let id = match id.strip_suffix("@im.bot") {
+        Some(prefix) => format!("{prefix}-im-bot"),
+        None => id.to_owned(),
+    };
+    safe_id(&id).then_some(id)
+}
+
+/// Loads the single OpenClaw account read-only.
+pub fn load_account() -> Result<Account, &'static str> {
+    let mut dir = private_fs::home_dir()?;
+    for part in [".openclaw", "openclaw-weixin"] {
+        dir.push(part);
+        private_fs::check_private_dir(&dir)
+            .map_err(|_| "OpenClaw weixin directory must be private (0700)")?;
+    }
+    let ids = read_json(&dir.join("accounts.json"))?;
+    let bot = match ids.as_array().map(Vec::as_slice) {
+        Some([Value::String(id)]) if safe_id(id) => id.clone(),
+        _ => return Err("accounts.json must hold exactly one safe account id"),
+    };
+    let accounts = dir.join("accounts");
+    private_fs::check_private_dir(&accounts)
+        .map_err(|_| "OpenClaw accounts directory must be private (0700)")?;
+    let config = read_json(&accounts.join(format!("{bot}.json")))?;
+    let sync = read_json(&accounts.join(format!("{bot}.sync.json")))?;
+    let token = nonempty(&config, "token").ok_or("account token missing")?;
+    let owner = nonempty(&config, "userId").ok_or("account owner missing")?;
+    if !base_ok(str_at(&config, "baseUrl").unwrap_or("")) {
+        return Err("unexpected account baseUrl");
+    }
+    let initial_cursor = nonempty(&sync, "get_updates_buf").ok_or("invalid sync cursor")?;
+    Ok(Account {
+        bot,
+        owner,
+        token,
+        initial_cursor,
+    })
+}
+
+fn read_json(path: &Path) -> Result<Value, &'static str> {
+    let bytes = private_fs::read_private(path, MAX_ACCOUNT_FILE)
+        .map_err(|_| "OpenClaw account files must be private (0600) regular files")?;
+    serde_json::from_slice(&bytes).map_err(|_| "account file is not valid JSON")
+}
+
+pub fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn base_ok(url: &str) -> bool {
+    url == BASE || url.strip_suffix('/') == Some(BASE)
+}

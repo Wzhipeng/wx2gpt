@@ -1,0 +1,148 @@
+//! Start and stop the polling, dispatch and local Dot workers.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::dot::{self, Hub};
+use crate::gateway::config;
+use crate::platform::private_fs;
+use crate::platform::{self, lock};
+use crate::wechat::checkpoint::{self, CheckpointStore};
+use crate::wechat::{self, Client, Inbound};
+
+use super::polling::{poll_loop, BINDING_REJECTED};
+use super::{Gateway, GatewaySetup, RouteRuntime, RouteSlot};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+fn install_signals() {
+    let handler = on_signal as extern "C" fn(libc::c_int);
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
+    }
+}
+
+pub(super) fn stopping() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+/// Asks a running gateway to stop (used by the desktop worker on pipe EOF).
+pub fn request_stop() {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// Fixed health labels on stdout; the desktop app reads only these.
+pub(super) fn health(state: &str) {
+    println!("HEALTH {state}");
+}
+
+/// `wx2gpt run DIR --live` (v1 legacy: OpenClaw binding, no default route).
+pub fn run(dir: &Path) -> Result<(), String> {
+    let config = config::load(dir)?;
+    let account = wechat::load_account().map_err(str::to_owned)?;
+    run_setup(GatewaySetup {
+        routes: config.routes,
+        dot_enabled: config.dot_enabled,
+        default_alias: None,
+        account,
+        state_dir: dir.to_owned(),
+    })
+}
+
+pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
+    let dir = setup.state_dir.as_path();
+    private_fs::check_private_dir(dir).map_err(str::to_owned)?;
+    if let Some(d) = &setup.default_alias {
+        if !setup.routes.iter().any(|r| &r.alias == d) {
+            return Err("default route is not configured".into());
+        }
+    }
+    let account = Arc::new(setup.account);
+    let _lock = private_fs::BindingLock::acquire(&checkpoint::account_tag(&account.bot))
+        .map_err(str::to_owned)?;
+    let store =
+        CheckpointStore::open(dir, &account.bot, &account.initial_cursor).map_err(str::to_owned)?;
+    let client = Client::new(account.clone()).map_err(str::to_owned)?;
+    install_signals();
+
+    let gateway = Arc::new(Gateway {
+        client: client.clone(),
+        routes: setup
+            .routes
+            .into_iter()
+            .map(|config| {
+                Arc::new(RouteSlot {
+                    config,
+                    runtime: Mutex::new(RouteRuntime::default()),
+                })
+            })
+            .collect(),
+        dot: setup.dot_enabled.then(|| Arc::new(Hub::new())),
+        children: Mutex::new(Vec::new()),
+        default_alias: setup.default_alias,
+        selection: Mutex::new(None),
+    });
+    let _socket = match &gateway.dot {
+        Some(hub) => Some(dot::serve(dir, hub.clone(), gateway.clone())?),
+        None => None,
+    };
+    health("starting");
+
+    let (tx, rx) = mpsc::sync_channel::<Inbound>(64);
+    let fatal: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+    let started = platform::now_ms();
+    {
+        let fatal = fatal.clone();
+        thread::spawn(move || {
+            let reason = poll_loop(&client, store, &tx, started);
+            // Publish the reason before the dispatcher can observe the disconnect.
+            *lock(&fatal) = Some(reason);
+            drop(tx);
+        });
+    }
+    println!(
+        "RUNNING routes={} dot={} (Ctrl-C to stop)",
+        gateway.routes.len(),
+        if gateway.dot.is_some() { "on" } else { "off" }
+    );
+    loop {
+        if stopping() {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(_) if stopping() => break,
+            Ok(message) => gateway.dispatch(message),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        gateway.sweep_dot();
+    }
+    STOP.store(true, Ordering::SeqCst);
+    gateway.kill_children();
+    println!("STOPPED");
+    let reason = lock(&fatal).take();
+    match reason {
+        Some(reason) if reason != "stopped" => {
+            health(if reason == BINDING_REJECTED {
+                "revoked"
+            } else {
+                "failed"
+            });
+            Err(reason.to_owned())
+        }
+        _ => {
+            health("stopped");
+            Ok(())
+        }
+    }
+}

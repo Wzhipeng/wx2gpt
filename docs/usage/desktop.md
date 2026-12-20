@@ -1,0 +1,75 @@
+# Desktop app (macOS)
+
+Run `wx2gpt` with no arguments, or open the packaged `wx2gpt.app`
+(`LSUIElement`, bundle id `org.wx2gpt.desktop`). It adds a menu bar item. Only
+one instance can run at a time.
+
+## Pairing
+
+On first launch, or from **Pair WeChat...**, a window shows a QR code. Scan it
+with WeChat on your phone and confirm there. If WeChat asks for a
+verification code, enter it in the secure prompt. Before anything is saved,
+wx2gpt asks for a final local confirmation with a safety warning. Choosing
+**Discard** saves nothing.
+
+- The QR code is drawn in memory. It is never written to disk, logged or
+  opened in a browser. Only an HTTPS `liteapp.weixin.qq.com` QR is accepted.
+  Codes expire after 5 minutes, and redirects are refused.
+- The bot token is stored only in the macOS Keychain (service
+  `org.wx2gpt.desktop.ilink`). There is no plaintext fallback.
+- A new pairing never replaces an existing one silently. Use **Forget
+  Pairing...** first. Forgetting deletes the Keychain item, all project
+  grants and the message state. A newly paired account starts clean and
+  never inherits grants or state from a previous one.
+- WeChat is polled only while the gateway is started. Nothing polls while
+  the app is unpaired, except the QR status during pairing.
+
+## Routes
+
+- **safe** (always present, the default): a managed, read-only Codex
+  session with no tools. Its working directory is the empty private folder
+  `~/.wx2gpt/desktop/chat`. Plain text you send from WeChat goes here, and
+  the filtered answer is sent back.
+- **Projects** (opt-in): **Projects > Grant a Conversation...** lists your
+  local, non-archived Codex conversations for the current account. Each
+  entry shows its name and project folder. Pick one, set an alias, and
+  confirm the warning. **A granted conversation keeps its ORIGINAL Codex
+  permissions, including tool use and file writes.** Grants are status-only
+  unless you tick text replies. The app lists up to
+  2,000 indexed conversations and allows 16 grants at a time. Grants and
+  revocations are possible only while the gateway is stopped. Grants belong to the paired account, so they
+  stop applying if a different account pairs.
+
+## Menu
+
+| Item | What it does |
+| --- | --- |
+| Status line | Not paired, Stopped, Starting, Online, Offline (retrying), binding revoked, or stopped after an error. |
+| Start / Stop | Runs or stops the gateway worker. |
+| Projects | Grant or revoke conversations. |
+| Start Automatically at Launch | Opt-in. Starts the gateway when the app launches, if paired. |
+| Open at Login | Opt-in. Registers the app with `SMAppService` (main app). Requires the packaged app. |
+| Keep Mac Awake on Power Adapter | Opt-in. While the gateway runs, `/usr/bin/caffeinate -s -w PID` prevents idle system sleep on AC power only. Display sleep and screen lock still work. |
+| Forget Pairing... | After confirmation, removes the token, grants and state. |
+| Quit | Stops the gateway and quits. |
+
+The gateway runs as a child process (`wx2gpt desktop-worker`, internal). It
+reads its fixed configuration from `~/.wx2gpt/desktop` and the token from the
+Keychain. Nothing sensitive passes through its arguments or environment. It
+exits when the app quits or crashes, because its stdin closes. If polling
+fails, the gateway retries with backoff capped at 60 s. A revoked binding
+stops it, and the menu shows the reason. The menu app restarts a worker
+that crashes once. It stops on a second crash within one minute, explicit
+stop, revoked binding or configuration error. Quitting the menu app ends
+supervision. Neither messages nor partially completed tasks are replayed.
+
+## Files
+
+`~/.wx2gpt/desktop/` is 0700. Symlinks and hard links are refused. It holds:
+
+- `desktop.json`: bot id, owner id, flags and grants. It never holds a token.
+- `state.json`: cursor and message-claim hashes.
+- `chat/`: the safe route's empty working directory.
+- `app.lock`: the single-instance lock.
+
+See [WeChat commands](commands.md) for route selection and [security](../security.md) for permission boundaries.

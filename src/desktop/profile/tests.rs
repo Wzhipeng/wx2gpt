@@ -1,0 +1,146 @@
+use super::*;
+use crate::platform::lock;
+use crate::platform::private_fs::testdir::TempDir;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct MemSecrets(Mutex<HashMap<String, String>>);
+
+impl Secrets for MemSecrets {
+    fn set(&self, a: &str, s: &str) -> Result<(), &'static str> {
+        lock(&self.0).insert(a.into(), s.into());
+        Ok(())
+    }
+    fn get(&self, a: &str) -> Result<String, &'static str> {
+        lock(&self.0).get(a).cloned().ok_or("missing")
+    }
+    fn delete(&self, a: &str) -> Result<(), &'static str> {
+        lock(&self.0).remove(a);
+        Ok(())
+    }
+}
+
+fn confirmed(bot: &str, owner: &str) -> Confirmed {
+    Confirmed {
+        bot: bot.into(),
+        owner: owner.into(),
+        token: "tok.1".into(),
+    }
+}
+
+#[test]
+fn pairing_isolation_and_forget() {
+    let t = TempDir::new();
+    let d = ProfileStore::at(&t.0).unwrap();
+    let s = MemSecrets::default();
+    assert!(d.worker_setup(&s).is_err());
+    assert!(d
+        .add_grant("web", "11111111-1111-4111-8111-111111111111", "/", false)
+        .is_err());
+
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+        .unwrap();
+    assert_eq!(
+        lock(&s.0).get("a-im-bot").map(String::as_str),
+        Some("tok.1")
+    );
+    let raw = String::from_utf8(private_fs::read_private(&t.0.join(META_NAME), 1 << 20).unwrap())
+        .unwrap();
+    assert!(!raw.contains("tok.1"));
+
+    // No silent replacement.
+    assert!(d
+        .save_binding(&s, &confirmed("b-im-bot", "owner2"), 2)
+        .is_err());
+
+    let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
+    d.add_grant("web", "11111111-1111-4111-8111-111111111111", &cwd, false)
+        .unwrap();
+    assert!(d
+        .add_grant("safe", "22222222-2222-4222-8222-222222222222", &cwd, false)
+        .is_err());
+    assert!(d
+        .add_grant("web", "22222222-2222-4222-8222-222222222222", &cwd, false)
+        .is_err());
+    assert!(d
+        .add_grant("other", "11111111-1111-4111-8111-111111111111", &cwd, false)
+        .is_err());
+    assert!(d
+        .add_grant(
+            "x",
+            "22222222-2222-4222-8222-222222222222",
+            "/nonexistent-wx2gpt",
+            false
+        )
+        .is_err());
+
+    let setup = d.worker_setup(&s).unwrap();
+    assert_eq!(setup.default_alias.as_deref(), Some(SAFE_ALIAS));
+    let aliases: Vec<&str> = setup.routes.iter().map(|r| r.alias.as_str()).collect();
+    assert_eq!(aliases, ["safe", "web"]);
+    assert!(setup.routes[0].allow_text_reply && setup.routes[0].mode == RouteMode::Managed);
+    assert!(!setup.dot_enabled);
+
+    // Forget removes the token, grants and state; a new owner starts clean.
+    private_fs::write_private_atomic(&t.0, checkpoint::STATE_NAME, b"{}").unwrap();
+    d.forget(&s).unwrap();
+    assert!(lock(&s.0).is_empty());
+    assert!(!t.0.join(checkpoint::STATE_NAME).exists());
+    assert_eq!(d.load().unwrap().binding, None);
+    d.save_binding(&s, &confirmed("b-im-bot", "owner2"), 3)
+        .unwrap();
+    let setup = d.worker_setup(&s).unwrap();
+    assert_eq!(setup.routes.len(), 1);
+}
+
+#[test]
+fn grants_are_owner_bound() {
+    let t = TempDir::new();
+    let d = ProfileStore::at(&t.0).unwrap();
+    let s = MemSecrets::default();
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+        .unwrap();
+    let mut meta = d.load().unwrap();
+    let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
+    meta.grants.push(Grant {
+        alias: "stale".into(),
+        thread_id: "33333333-3333-4333-8333-333333333333".into(),
+        cwd,
+        allow_text_reply: true,
+        owner_tag: checkpoint::owner_tag("a-im-bot", "someone-else"),
+    });
+    d.save(&meta).unwrap();
+    assert!(d.load().unwrap().active_grants().is_empty());
+    assert_eq!(d.worker_setup(&s).unwrap().routes.len(), 1);
+}
+
+#[test]
+fn alias_suggestions_are_valid() {
+    for (name, want) in [
+        ("My App", "my-app"),
+        ("2048 game", "game"),
+        ("\u{9a8c}\u{8bc1}", "project"),
+        ("safe", "project"),
+    ] {
+        let a = suggest_alias(name);
+        assert_eq!(a, want);
+        assert!(config::valid_alias(&a));
+    }
+    assert!(config::valid_alias(&suggest_alias(
+        "averyveryverylongprojectname"
+    )));
+}
+
+#[test]
+fn missing_token_fails_closed() {
+    let t = TempDir::new();
+    let d = ProfileStore::at(&t.0).unwrap();
+    let s = MemSecrets::default();
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+        .unwrap();
+    lock(&s.0).clear();
+    assert!(d.worker_setup(&s).is_err());
+    assert!(d.set_flags(Some(true), None).is_ok());
+    assert!(d.load().unwrap().auto_start);
+}

@@ -1,0 +1,236 @@
+//! Desktop app storage in `~/.wx2gpt/desktop` (0700), independent of the v1
+//! CLI config dirs and of OpenClaw.
+//!
+//! - `desktop.json` (0600): binding metadata (bot id, owner id), opt-in flags
+//!   and owner-bound project grants. No token.
+//! - The bot token lives only in the macOS Keychain (generic password).
+//! - `state.json`: cursor and dedup claims for the current binding.
+//! - `chat/`: empty private working directory for the managed "safe" route.
+
+mod grants;
+pub use grants::suggest_alias;
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::keychain::Secrets;
+use crate::gateway::config::{self, Config, Route, RouteMode};
+use crate::gateway::GatewaySetup;
+use crate::platform::private_fs;
+use crate::wechat::checkpoint;
+use crate::wechat::pairing::Confirmed;
+use crate::wechat::Account;
+
+pub const SAFE_ALIAS: &str = "safe";
+
+const META_NAME: &str = "desktop.json";
+const MAX_META: u64 = 256 << 10;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BindingMeta {
+    pub bot: String,
+    pub owner: String,
+    pub paired_ms: u64,
+}
+
+/// A locally approved existing conversation, bound to one bot + owner.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub alias: String,
+    pub thread_id: String,
+    pub cwd: String,
+    pub allow_text_reply: bool,
+    pub owner_tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub version: u32,
+    pub binding: Option<BindingMeta>,
+    #[serde(default)]
+    pub auto_start: bool,
+    #[serde(default)]
+    pub keep_awake: bool,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+}
+
+impl Default for Profile {
+    fn default() -> Profile {
+        Profile {
+            version: 1,
+            binding: None,
+            auto_start: false,
+            keep_awake: false,
+            grants: Vec::new(),
+        }
+    }
+}
+
+pub struct ProfileStore {
+    dir: PathBuf,
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), &'static str> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("could not remove old state"),
+    }
+}
+
+impl ProfileStore {
+    /// `~/.wx2gpt/desktop`, created 0700 if missing; never a symlink.
+    pub fn open() -> Result<ProfileStore, &'static str> {
+        let base = private_fs::home_dir()?.join(".wx2gpt");
+        private_fs::ensure_private_dir(&base)?;
+        let dir = base.join("desktop");
+        private_fs::ensure_private_dir(&dir)?;
+        Ok(ProfileStore { dir })
+    }
+
+    /// An existing private directory (tests).
+    #[cfg(test)]
+    pub fn at(dir: &Path) -> Result<ProfileStore, &'static str> {
+        private_fs::check_private_dir(dir)?;
+        Ok(ProfileStore {
+            dir: dir.to_owned(),
+        })
+    }
+
+    /// Single-instance lock for the desktop app.
+    pub fn app_lock(&self) -> Result<fs::File, &'static str> {
+        private_fs::lock_file(&self.dir.join("app.lock")).map_err(|_| "wx2gpt is already running")
+    }
+
+    pub fn load(&self) -> Result<Profile, &'static str> {
+        match private_fs::read_private_opt(&self.dir.join(META_NAME), MAX_META)? {
+            None => Ok(Profile::default()),
+            Some(bytes) => {
+                let meta: Profile =
+                    serde_json::from_slice(&bytes).map_err(|_| "desktop.json is invalid")?;
+                if meta.version != 1 {
+                    return Err("desktop.json is invalid");
+                }
+                Ok(meta)
+            }
+        }
+    }
+
+    fn save(&self, meta: &Profile) -> Result<(), &'static str> {
+        let bytes = serde_json::to_vec_pretty(meta).map_err(|_| "encode failed")?;
+        private_fs::write_private_atomic(&self.dir, META_NAME, &bytes)
+    }
+
+    fn chat_dir(&self) -> Result<String, &'static str> {
+        let chat = self.dir.join("chat");
+        private_fs::ensure_private_dir(&chat)?;
+        let s = chat.to_str().ok_or("invalid chat directory")?;
+        config::real_canon(s).ok_or("invalid chat directory")
+    }
+
+    /// Saves a confirmed pairing. Never replaces an existing binding, and
+    /// starts with no grants and no state from any previous owner.
+    pub fn save_binding(
+        &self,
+        secrets: &dyn Secrets,
+        c: &Confirmed,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        if meta.binding.is_some() {
+            return Err("already paired; forget the current pairing first");
+        }
+        remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
+        secrets.set(&c.bot, &c.token)?;
+        meta.binding = Some(BindingMeta {
+            bot: c.bot.clone(),
+            owner: c.owner.clone(),
+            paired_ms: now_ms,
+        });
+        meta.grants.clear();
+        meta.auto_start = false;
+        if let Err(e) = self.save(&meta) {
+            let _ = secrets.delete(&c.bot);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Removes the token, state and every grant. Fails closed: metadata is
+    /// only cleared after the Keychain item is gone.
+    pub fn forget(&self, secrets: &dyn Secrets) -> Result<(), &'static str> {
+        let meta = self.load()?;
+        if let Some(b) = &meta.binding {
+            secrets.delete(&b.bot)?;
+        }
+        remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
+        self.save(&Profile {
+            keep_awake: meta.keep_awake,
+            ..Profile::default()
+        })
+    }
+
+    pub fn set_flags(
+        &self,
+        auto_start: Option<bool>,
+        keep_awake: Option<bool>,
+    ) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        if let Some(v) = auto_start {
+            meta.auto_start = v && meta.binding.is_some();
+        }
+        if let Some(v) = keep_awake {
+            meta.keep_awake = v;
+        }
+        self.save(&meta)
+    }
+
+    /// Everything the worker needs: the safe managed route first, then this
+    /// owner's grants, all re-validated. Fails closed on any problem.
+    pub fn worker_setup(&self, secrets: &dyn Secrets) -> Result<GatewaySetup, String> {
+        let meta = self.load().map_err(str::to_owned)?;
+        let b = meta.binding.clone().ok_or("not paired")?;
+        let token = secrets.get(&b.bot).map_err(str::to_owned)?;
+        let account = Account::new(b.bot.clone(), b.owner.clone(), token, String::new())
+            .map_err(str::to_owned)?;
+        let mut routes = vec![Route {
+            alias: SAFE_ALIAS.to_owned(),
+            mode: RouteMode::Managed,
+            cwd: self.chat_dir().map_err(str::to_owned)?,
+            thread_id: None,
+            allow_existing_permissions: false,
+            allow_text_reply: true,
+        }];
+        routes.extend(meta.active_grants().into_iter().map(|g| Route {
+            alias: g.alias.clone(),
+            mode: RouteMode::Existing,
+            cwd: g.cwd.clone(),
+            thread_id: Some(g.thread_id.clone()),
+            allow_existing_permissions: true,
+            allow_text_reply: g.allow_text_reply,
+        }));
+        let cfg = Config {
+            version: 1,
+            dot_enabled: false,
+            routes,
+        };
+        config::validate(&cfg, &config::real_canon)?;
+        Ok(GatewaySetup {
+            routes: cfg.routes,
+            dot_enabled: false,
+            default_alias: Some(SAFE_ALIAS.to_owned()),
+            account,
+            state_dir: self.dir.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
