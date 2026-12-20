@@ -269,7 +269,7 @@ impl Gateway {
         let epoch = lock(&self.phone).begin_load();
         let gateway = self.clone();
         thread::spawn(move || {
-            let _loading = super::menu::LoadingGuard(&gateway);
+            let _loading = super::phone::LoadingGuard(&gateway);
             let turns = match (&ended.target, &slot) {
                 (Target::Thread(t), _) => gateway.verified_thread_turns(t),
                 (Target::Route(_), Some(slot)) => gateway.verified_route_turns(slot),

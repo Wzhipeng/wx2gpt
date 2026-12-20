@@ -242,3 +242,80 @@ fn old_profiles_and_out_of_range_timing_load() {
         }
     );
 }
+
+#[test]
+fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
+    let t = TempDir::new();
+    let store = ProfileStore::at(&t.0).unwrap();
+    let secrets = MemSecrets::default();
+    // Unpaired: the switch cannot turn on.
+    store.set_notifications(true).unwrap();
+    assert!(!store.load().unwrap().notifications);
+    store
+        .save_binding(&secrets, &confirmed("e-im-bot", "owner"), 10)
+        .unwrap();
+    let before = store.load().unwrap();
+    assert!(!before.notifications, "off after a new pairing");
+    assert!(!store.notifications_allowed("e-im-bot", "owner"));
+    store.set_notifications(true).unwrap();
+    let on = store.load().unwrap();
+    assert!(on.notifications);
+    assert!(
+        before.same_access(&on),
+        "no restart: the worker rechecks it live"
+    );
+    assert!(store.notifications_allowed("e-im-bot", "owner"));
+    assert!(!store.notifications_allowed("e-im-bot", "other"));
+    assert!(!store.notifications_allowed("x-im-bot", "owner"));
+    // Old profiles without the field stay off.
+    let raw = private_fs::read_private(&t.0.join(META_NAME), 1 << 20).unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    v.as_object_mut().unwrap().remove("notifications");
+    private_fs::write_private_atomic(&t.0, META_NAME, &serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(!store.load().unwrap().notifications);
+    // Forget and re-pair: still off.
+    store.set_notifications(true).unwrap();
+    store.forget(&secrets).unwrap();
+    assert!(!store.load().unwrap().notifications);
+    assert!(!store.notifications_allowed("e-im-bot", "owner"));
+    store
+        .save_binding(&secrets, &confirmed("e-im-bot", "owner"), 11)
+        .unwrap();
+    assert!(!store.load().unwrap().notifications);
+}
+
+#[test]
+fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
+    let t = TempDir::new();
+    let store = ProfileStore::at(&t.0).unwrap();
+    let secrets = MemSecrets::default();
+    store
+        .save_binding(&secrets, &confirmed("f-im-bot", "owner"), 10)
+        .unwrap();
+    let (meta, setup) = store.worker_start(&secrets).unwrap();
+    let b = meta.binding.unwrap();
+    assert_eq!(
+        (b.bot.as_str(), b.owner.as_str()),
+        (setup.account.bot.as_str(), setup.account.owner.as_str())
+    );
+
+    /// Changes access while the token is read, like a slow Keychain prompt.
+    struct Racing<'a>(&'a ProfileStore, &'a MemSecrets);
+    impl Secrets for Racing<'_> {
+        fn set(&self, a: &str, s: &str) -> Result<(), &'static str> {
+            self.1.set(a, s)
+        }
+        fn get(&self, a: &str) -> Result<String, &'static str> {
+            let cwd = config::real_canon("/").unwrap();
+            let _ = self
+                .0
+                .add_grant("late", "11111111-1111-4111-8111-111111111111", &cwd, false);
+            self.1.get(a)
+        }
+        fn delete(&self, a: &str) -> Result<(), &'static str> {
+            self.1.delete(a)
+        }
+    }
+    let racing = Racing(&store, &secrets);
+    assert!(store.worker_start(&racing).is_err());
+}

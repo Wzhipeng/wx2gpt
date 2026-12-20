@@ -20,7 +20,8 @@ The following controls reduce risk. Review each grant before enabling it.
   own token only in the Keychain and reads no OpenClaw files. The QR code,
   verification code and raw pairing errors are never logged.
 - **Same-user trust**: any process running as your user can already read
-  these files and use the Dot sockets. wx2gpt does not protect against your
+  these files and use the Dot sockets. With **Local notifications** on, it
+  can also send short filtered texts to your own WeChat (see below). wx2gpt does not protect against your
   own account being compromised.
 - **Children**: Codex runs from the fixed bundled path
   `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. There is
@@ -50,6 +51,35 @@ The following controls reduce risk. Review each grant before enabling it.
   capped at 1500 characters. This filter is best effort and does not
   guarantee that nothing sensitive is sent. Keep `allow_text_reply` off
   unless you need it.
+
+## Local notifications
+
+Off by default, off for profiles from earlier versions and reset by every new
+pairing. When on, any process running as your macOS user can send a short text
+to the single paired owner with `wx2gpt notify --stdin`.
+
+- **Local only**: the worker serves `notify.sock` (0600, in the 0700 desktop
+  directory) only while it runs. Both sides check that the peer is the same
+  user. There is no network listener, daemon, Slack credential or other
+  endpoint. Requests are bounded, time out, and must be complete lines.
+- **No targeting**: input is stdin text and an optional short label. There is
+  no recipient, address, URL, file or command input.
+- **Fail closed**: control, escape, invisible and direction-changing
+  characters are refused. Text that looks like a credential, a link of any
+  kind, a webhook host, a signed link, a local path, a UUID or a mail-like
+  identifier is refused rather than redacted. This is best effort and cannot
+  guarantee that nothing sensitive is sent.
+- **Rechecked**: the worker filters again and rechecks the saved switch and
+  the paired bot and owner before every send, so turning it off, forgetting or
+  re-pairing takes effect for the next request.
+- **At most once**: duplicates within 10 minutes, sends within 15 s of the
+  previous one and more than 10 per hour are suppressed. Each text is sent at
+  most once, never retried, and an unclear result is reported as unknown
+  (exit 6). These messages carry no reply context; the server accepting one
+  does not prove it was shown.
+- **No traces**: output, logs and process arguments never contain the body.
+  Bodies are never stored; the limiter keeps only hashes in memory.
+- Notifications never reach Codex or Dot and never change phone routing.
 
 ## Shared projects
 

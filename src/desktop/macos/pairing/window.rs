@@ -19,9 +19,9 @@ use crate::desktop::Keychain;
 use crate::platform::{self, lock};
 use crate::wechat::pairing::{self, Confirmed, Pairing, Status};
 
-use super::{ns, qr_image, window::rect, Controller, FIRST_BUTTON};
+use crate::desktop::macos::{ns, pairing::qr_image, window::rect, Controller, FIRST_BUTTON};
 
-pub(super) const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
+pub(in crate::desktop::macos) const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
 By default it can only talk to a new read-only \"safe\" assistant that has no tools. \
 Existing Codex conversations are reachable only after you grant them here, one by one.\n\n\
 Only pair your own WeChat account. You can forget the pairing at any time from the menu.";
@@ -40,7 +40,7 @@ enum PairingPhase {
     Done,
 }
 
-pub(super) struct PairingState {
+pub(in crate::desktop::macos) struct PairingState {
     phase: PairingPhase,
     verify_code: Option<String>,
     cancel: bool,
@@ -133,7 +133,7 @@ fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
 }
 
 impl Controller {
-    pub(super) fn import_binding(&self) {
+    pub(in crate::desktop::macos) fn import_binding(&self) {
         if self.meta().binding.is_some() || self.core().pairing.is_some() {
             return;
         }
@@ -168,7 +168,7 @@ impl Controller {
         self.refresh_menu(true);
     }
 
-    pub(super) fn begin_pairing(&self) {
+    pub(in crate::desktop::macos) fn begin_pairing(&self) {
         if self.meta().binding.is_some() || self.core().pairing.is_some() {
             return;
         }
@@ -235,7 +235,7 @@ impl Controller {
         *self.ivars().shown_qr.borrow_mut() = None;
     }
 
-    pub(super) fn end_pairing(&self) {
+    pub(in crate::desktop::macos) fn end_pairing(&self) {
         if let Some(shared) = self.core_mut().pairing.take() {
             lock(&shared).cancel = true;
         }
@@ -278,7 +278,7 @@ impl Controller {
         true
     }
 
-    pub(super) fn poll_pairing(&self) {
+    pub(in crate::desktop::macos) fn poll_pairing(&self) {
         let Some(shared) = self.core().pairing.clone() else {
             return;
         };
@@ -412,7 +412,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn forget(&self) {
+    pub(in crate::desktop::macos) fn forget(&self) {
         if !self.alert(
             "Forget the WeChat pairing?",
             "This stops wx2gpt, deletes the bot token from the Keychain, and removes all grants, the Dot subscription and message state. You will need to scan again to use wx2gpt.",

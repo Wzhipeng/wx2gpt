@@ -14,13 +14,13 @@ use crate::gateway::config::RouteMode;
 use crate::platform::lock;
 use crate::wechat::Delivery;
 
-use super::phone::{
+use crate::gateway::phone::{
     ChoiceError, Form, FormInput, Idle, Item, ProjectList, Stamp, Target, ThreadRef, Word,
 };
-use super::Gateway;
+use crate::gateway::Gateway;
 
 /// Clears the background-load flag however the loader ends.
-pub(super) struct LoadingGuard<'a>(pub(super) &'a Gateway);
+pub(in crate::gateway) struct LoadingGuard<'a>(pub(in crate::gateway) &'a Gateway);
 
 impl Drop for LoadingGuard<'_> {
     fn drop(&mut self) {
@@ -38,7 +38,7 @@ impl Gateway {
         }
     }
 
-    pub(super) fn target_label(&self, target: &Target) -> String {
+    pub(in crate::gateway) fn target_label(&self, target: &Target) -> String {
         match target {
             Target::Route(alias) => self.route_label(alias),
             Target::Thread(t) => format!("{} · {}", t.project, t.title),
@@ -60,7 +60,7 @@ impl Gateway {
         }
     }
 
-    pub(super) fn status_only_note(&self) -> &'static str {
+    pub(in crate::gateway) fn status_only_note(&self) -> &'static str {
         self.lang.pick(
             "仅状态：任务仍会执行，但不会把回答文字发回微信。如需回答，请在 Mac 的 wx2gpt 中为它开启「过滤后的文字回复」。",
             "Status only: the task still runs, but no answer text is sent back. To receive answers, enable filtered text replies for it in wx2gpt on the Mac.",
@@ -82,7 +82,7 @@ impl Gateway {
     }
 
     /// The root menu. Opening it disarms any earlier selection.
-    pub(super) fn show_root_menu(&self, context: &str) {
+    pub(in crate::gateway) fn show_root_menu(&self, context: &str) {
         let mut items = Vec::new();
         let mut lines = Vec::new();
         let mut add = |item: Item, label: String| {
@@ -134,11 +134,11 @@ impl Gateway {
             self.t("纯文本：", "Plain text: "),
             lines.join("\n"),
             match self.lang {
-                super::PhoneLanguage::Chinese => format!(
+                crate::gateway::PhoneLanguage::Chinese => format!(
                     "回复数字选择 · 状态 · 退出（{} 分钟内有效）",
                     timing.menu_minutes
                 ),
-                super::PhoneLanguage::English => format!(
+                crate::gateway::PhoneLanguage::English => format!(
                     "Reply with a number · status · exit (valid for {} min)",
                     timing.menu_minutes
                 ),
@@ -207,7 +207,7 @@ impl Gateway {
     /// Lists a project's conversations in the background. Plain text is
     /// refused meanwhile, and the result is shown only if the user has not
     /// moved on.
-    pub(super) fn open_project(self: &Arc<Self>, alias: &str, context: String) {
+    pub(in crate::gateway) fn open_project(self: &Arc<Self>, alias: &str, context: String) {
         let Some(p) = self.project(alias).cloned() else {
             lock(&self.phone).reset();
             self.say(&context, self.t("未知的项目。", "Unknown project."));
@@ -269,11 +269,11 @@ impl Gateway {
             ),
             self.reply_mode_line(self.thread_text_allowed(p, &t.thread_id)),
             match self.lang {
-                super::PhoneLanguage::Chinese => format!(
+                crate::gateway::PhoneLanguage::Chinese => format!(
                     "纯文本发到这里，空闲 {} 分钟后结束（处理中不计）。改名 · 新建 · 返回 · 退出",
                     self.timing().idle_minutes
                 ),
-                super::PhoneLanguage::English => format!(
+                crate::gateway::PhoneLanguage::English => format!(
                     "Plain text goes here until it has been idle for {} min (time while it works does not count). rename · new · back · exit",
                     self.timing().idle_minutes
                 ),
@@ -298,7 +298,7 @@ impl Gateway {
         }
     }
 
-    pub(super) fn select_route(&self, alias: &str, context: &str) {
+    pub(in crate::gateway) fn select_route(&self, alias: &str, context: &str) {
         let Some(slot) = self.slot(alias) else {
             lock(&self.phone).reset();
             self.say(
@@ -338,11 +338,11 @@ impl Gateway {
             Item::Dot => self.prompt(
                 Form::Dot,
                 &match self.lang {
-                    super::PhoneLanguage::Chinese => format!(
+                    crate::gateway::PhoneLanguage::Chinese => format!(
                         "请发送给 Dot 的内容（{} 分钟内）。返回 取消。",
                         self.timing().menu_minutes
                     ),
-                    super::PhoneLanguage::English => format!(
+                    crate::gateway::PhoneLanguage::English => format!(
                         "Send the text for Dot (within {} min). back to cancel.",
                         self.timing().menu_minutes
                     ),
@@ -364,7 +364,7 @@ impl Gateway {
 
     /// Selection, idle time and pending work. Reading status never
     /// extends the selection.
-    pub(super) fn status_text(&self) -> String {
+    pub(in crate::gateway) fn status_text(&self) -> String {
         let now = Stamp::now();
         let mut phone = lock(&self.phone);
         let selection = phone.selection(now);
@@ -390,10 +390,10 @@ impl Gateway {
             // The limit this selection was saved with, which may differ from
             // a newer preference.
             Some(Idle::Minutes(m, limit)) => out.push_str(&match self.lang {
-                super::PhoneLanguage::Chinese => {
+                crate::gateway::PhoneLanguage::Chinese => {
                     format!("\n空闲，约 {m} 分钟后结束选择（空闲上限 {limit} 分钟）。")
                 }
-                super::PhoneLanguage::English => {
+                crate::gateway::PhoneLanguage::English => {
                     format!("\nIdle; the selection ends in about {m} min (idle limit {limit} min).")
                 }
             }),
@@ -456,10 +456,10 @@ impl Gateway {
             self.t("在项目", "New conversation in project"),
             p.alias,
             match self.lang {
-                super::PhoneLanguage::Chinese => format!(
+                crate::gateway::PhoneLanguage::Chinese => format!(
                     " 新建会话：请在 {minutes} 分钟内发送第一条消息。新会话只读、不会请求审批。返回 取消。"
                 ),
-                super::PhoneLanguage::English => format!(
+                crate::gateway::PhoneLanguage::English => format!(
                     ": send the first message within {minutes} min. It is read-only and never asks for approval. back to cancel."
                 ),
             },
@@ -469,7 +469,7 @@ impl Gateway {
     }
 
     /// Reserved whole-message words.
-    pub(super) fn handle_word(self: &Arc<Self>, word: Word, context: String) {
+    pub(in crate::gateway) fn handle_word(self: &Arc<Self>, word: Word, context: String) {
         let now = Stamp::now();
         match word {
             Word::Menu => self.show_root_menu(&context),
@@ -584,10 +584,10 @@ impl Gateway {
                             "{} {}",
                             self.thread_label(&t),
                             match self.lang {
-                                super::PhoneLanguage::Chinese => format!(
+                                crate::gateway::PhoneLanguage::Chinese => format!(
                                     "请发送新标题（最多 40 字，{minutes} 分钟内）。返回 取消。"
                                 ),
-                                super::PhoneLanguage::English => format!(
+                                crate::gateway::PhoneLanguage::English => format!(
                                     "send the new title (up to 40 characters, within {minutes} min). back to cancel."
                                 ),
                             }
@@ -638,7 +638,7 @@ impl Gateway {
 
     /// Ordinary text while an input is pending. Returns false if nothing was
     /// pending, so the caller routes the text normally.
-    pub(super) fn handle_form(self: &Arc<Self>, text: &str, context: &str) -> bool {
+    pub(in crate::gateway) fn handle_form(self: &Arc<Self>, text: &str, context: &str) -> bool {
         let now = Stamp::now();
         let (input, epoch) = {
             let mut phone = lock(&self.phone);
@@ -689,11 +689,11 @@ impl Gateway {
                         self.t("确认将", "Rename"),
                         self.thread_label(&t),
                         match self.lang {
-                            super::PhoneLanguage::Chinese => format!(
+                            crate::gateway::PhoneLanguage::Chinese => format!(
                                 "{} 分钟内回复 确认 执行；返回 取消。",
                                 self.timing().confirm().as_secs() / 60
                             ),
-                            super::PhoneLanguage::English => format!(
+                            crate::gateway::PhoneLanguage::English => format!(
                                 "Reply confirm within {} min to apply, back to cancel.",
                                 self.timing().confirm().as_secs() / 60
                             ),

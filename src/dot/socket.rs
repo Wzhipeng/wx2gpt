@@ -1,5 +1,5 @@
 use std::fs::{self, Permissions};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufReader, ErrorKind, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::platform;
+use crate::platform::ipc::read_bounded_line;
 use crate::platform::private_fs;
 
 use super::requests::{Hub, ReplyError, Sink, MAX_TEXT};
@@ -87,12 +88,6 @@ impl Drop for SocketGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
-}
-
-pub(super) fn read_bounded_line(reader: &mut impl BufRead, max: u64) -> Option<Vec<u8>> {
-    let mut line = Vec::new();
-    let n = reader.take(max + 1).read_until(b'\n', &mut line).ok()?;
-    (n > 0 && line.len() as u64 <= max).then_some(line)
 }
 
 /// Starts the owner-only socket listener inside the private config dir.

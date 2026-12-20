@@ -1,12 +1,25 @@
 # Code map
 
 [main.rs](../src/main.rs) calls the shared [library](../src/lib.rs) entry point in [cli.rs](../src/cli.rs). With no arguments on
-macOS, the menu bar app supervises a separate worker. The foreground CLI and
-the worker both call [gateway/runtime.rs](../src/gateway/runtime.rs) with a
-validated configuration. Only the worker reads the desktop token for polling.
-The menu bar app handles saving and forgetting that token.
+macOS, the Mac app (a regular Dock app with a menu bar item) supervises a
+separate worker. The foreground CLI and the worker both call
+[gateway/runtime.rs](../src/gateway/runtime.rs) with a validated
+configuration. Only the worker reads the desktop token for polling. The app
+handles saving and forgetting that token.
 
-The [project picker](../src/desktop/macos/project_picker.rs) builds the project review, and the [Dot page](../src/desktop/macos/dot_page.rs) holds the Dot setup. [Startup checks](../src/desktop/macos/readiness.rs) read the local Codex account state without a model prompt. The [window](../src/desktop/macos/window.rs) draws the connection header and pairing instructions. [Page controls](../src/desktop/macos/window/pages.rs) manage conversation commands, preferences and the quick guide. Only authorized titles and paths appear in the conversation list. Access decisions use the original thread ID and directory.
+The [macOS app](../src/desktop/macos/) is grouped by feature:
+
+| Folder | Holds |
+| --- | --- |
+| [mod.rs](../src/desktop/macos/mod.rs) | The controller: app and window delegate, actions, worker supervision, launch. |
+| [app/](../src/desktop/macos/app/) | Main and status menus, the status item, and [startup checks](../src/desktop/macos/app/readiness.rs) of the local Codex account without a model prompt. |
+| [window/](../src/desktop/macos/window/) | The resizable window. [layout.rs](../src/desktop/macos/window/layout.rs) is pure frame math with tests; [sidebar.rs](../src/desktop/macos/window/sidebar.rs), [controls.rs](../src/desktop/macos/window/controls.rs) and [pages/](../src/desktop/macos/window/pages/) (conversations, Dot, settings, guide) draw from a cached snapshot, so a resize does no I/O. |
+| [access/](../src/desktop/macos/access/) | The searchable [picker](../src/desktop/macos/access/search.rs), conversation grants and revocation, and the [project picker](../src/desktop/macos/access/project_picker.rs) with its review. |
+| [pairing/](../src/desktop/macos/pairing/) | The QR pairing window and in-memory QR image. |
+| [settings/](../src/desktop/macos/settings/) | The conversation timing dialog and the login item. |
+| [localization.rs](../src/desktop/macos/localization.rs), [notifications.rs](../src/desktop/macos/notifications.rs) | Chinese and English strings; the notification switch. |
+
+Only authorized titles and paths appear in the conversation list. Access decisions use the original thread ID and directory.
 
 ## Follow a message
 
@@ -22,16 +35,16 @@ The [project picker](../src/desktop/macos/project_picker.rs) builds the project 
 
    | Destination | Submission and response |
    | --- | --- |
-   | [Existing](../src/gateway/existing.rs) | Verify the thread and project in the local index, queue once, then match the client message ID in turn history. |
-   | [Managed](../src/gateway/managed.rs) | Verify an isolated ephemeral session, then track events for the exact thread and turn. Turn codes guard steering and interruption. |
-   | [Project](../src/gateway/project.rs) | Recheck the Codex account, the project's single folder and the thread's membership, then queue once (existing) or `thread/start` read-only and `turn/start` (new). |
+   | [Existing](../src/gateway/routes/existing.rs) | Verify the thread and project in the local index, queue once, then match the client message ID in turn history. |
+   | [Managed](../src/gateway/routes/managed.rs) | Verify an isolated ephemeral session, then track events for the exact thread and turn. Turn codes guard steering and interruption. |
+   | [Project](../src/gateway/routes/project.rs) | Recheck the Codex account, the project's single folder and the thread's membership, then queue once (existing) or `thread/start` read-only and `turn/start` (new). |
    | [Dot events](../src/dot/events/) | Opt-in desktop Dot. A verified webhook subscription receives one signed `wx.requested` event per `/dot`; one `wx_reply` answers it. |
    | [Local Dot](../src/dot/) | The optional CLI bridge keeps requests in memory. Its local socket and MCP adapter allow one answer per fetched request. |
 
    Plain words and numbers go through the phone state machine first:
-   [phone.rs](../src/gateway/phone.rs) holds menus, prompts and the
+   [phone/mod.rs](../src/gateway/phone/mod.rs) holds menus, prompts and the
    selection with wall and monotonic timestamps and no I/O, and
-   [menu.rs](../src/gateway/menu.rs) renders and delivers them.
+   [phone/menu.rs](../src/gateway/phone/menu.rs) renders and delivers them.
 4. [Codex](../src/codex/) owns the process connection, inventory, protocol
    checks and turn correlation. [projects.rs](../src/codex/projects.rs)
    parses projects, the account tag and project thread scope. Route policy
@@ -52,6 +65,18 @@ message hashes in one private JSON file. An in-memory hash index makes
 duplicate checks independent of queue length. See [delivery semantics](security.md#gateway-delivery-semantics-at-most-once)
 for interruption and upgrade behavior.
 
+## Local notifications
+
+[notify/](../src/notify/) is opt-in and separate from phone routing. The CLI
+([cli.rs](../src/notify/cli.rs)) reads stdin, runs the
+[filter](../src/notify/message.rs) and talks to the worker over the
+owner-only socket in [service.rs](../src/notify/service.rs), using the line
+framing in [platform/ipc.rs](../src/platform/ipc.rs) shared with Dot. The
+worker filters again, rechecks the saved opt-in for the bot and owner it
+actually uses, applies the [limiter](../src/notify/limits.rs) and sends once
+with `Client::send_notification`, the only send without a reply context.
+Nothing reaches Codex, Dot or the phone state.
+
 ## One-time outbound transfers
 
 The [share command](../src/share/mod.rs) snapshots the local files, then
@@ -68,10 +93,11 @@ does not attest that a phone displayed or played the item.
 | --- | --- | --- |
 | Add a chat command | [Grammar](../src/gateway/commands.rs) and [dispatch](../src/gateway/dispatch.rs) | [Command guide](usage/commands.md) and route selection tests |
 | Adjust grant policy | [Owner grants](../src/desktop/profile/grants.rs) | [Worker setup](../src/desktop/profile/mod.rs) and [CLI validation](../src/gateway/config.rs) |
-| Change timing or request following | [Timing](../src/gateway/timing.rs) and [phone state](../src/gateway/phone.rs) | Idle, expiry and `Follow` tests, [Mac preferences](../src/desktop/macos/preferences.rs) |
-| Change phone menus | [Phone state](../src/gateway/phone.rs) and [menu](../src/gateway/menu.rs) | [Command guide](usage/commands.md) and phone state tests |
+| Change timing or request following | [Timing](../src/gateway/timing.rs) and [phone state](../src/gateway/phone/mod.rs) | Idle, expiry and `Follow` tests, [Mac timing dialog](../src/desktop/macos/settings/timing.rs) |
+| Change phone menus | [Phone state](../src/gateway/phone/mod.rs) and [menu](../src/gateway/phone/menu.rs) | [Command guide](usage/commands.md) and [phone state tests](../src/gateway/phone/tests.rs) |
+| Change local notifications | [Filter](../src/notify/message.rs), [limits](../src/notify/limits.rs), [service](../src/notify/service.rs) | [Notifications guide](usage/notifications.md) and [notify tests](../src/notify/tests.rs) |
 | Change Dot events | [Service](../src/dot/events/mod.rs), [webhook](../src/dot/events/webhook.rs), [MCP](../src/dot/events/mcp.rs) | [Dot guide](usage/dot.md) and events tests (fake transport) |
-| Change a menu item or dialog | [AppKit controller and views](../src/desktop/macos/) | [Worker lifecycle](../src/desktop/worker.rs) and [desktop guide](usage/desktop.md) |
+| Change a menu item, page or dialog | [AppKit controller and views](../src/desktop/macos/) | [Layout tests](../src/desktop/macos/window/layout.rs), [worker lifecycle](../src/desktop/worker.rs) and [desktop guide](usage/desktop.md) |
 | Change login or credential storage | [Pairing](../src/wechat/pairing.rs) and [Keychain](../src/desktop/keychain.rs) | [Profile tests](../src/desktop/profile/tests.rs) and [security](security.md) |
 | Update disk or child-process rules | [Platform](../src/platform/) | File ownership, atomic writes and the child environment allowlist |
 | Change the app bundle | [macOS packaging](../packaging/macos/) | Bundle identifier, version, resource list and signature |

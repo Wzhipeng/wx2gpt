@@ -1,0 +1,109 @@
+# Local notifications (macOS)
+
+Scripts and apps on your Mac can send a short text to your own paired WeChat:
+
+```sh
+printf 'Nightly backup finished\n' | /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source Backup
+```
+
+On the phone it appears as `[notification] Backup: Nightly backup finished`.
+
+## Turning it on
+
+**Settings → WeChat → Local notifications** is off by default. It stays off for
+existing profiles and is reset to off by every new pairing. Turning it on asks
+for consent:
+
+- Any process running as your macOS user can then send a short, filtered text
+  to the paired WeChat, even if you have not chatted recently.
+- Turning it off takes effect for the next request. Neither direction restarts
+  the connection or interrupts phone work.
+
+It only works while wx2gpt runs and is paired. There is no network listener,
+no startup daemon, no Slack connection and no stored credential beyond the
+existing pairing. Notifications never reach Codex or Dot and do not change
+the phone's selected chat or its timers. Text sent from WeChat is never
+treated as a notification command.
+
+## Command
+
+```text
+wx2gpt notify --stdin [--source LABEL] [--dry-run]
+wx2gpt notify --check
+```
+
+- The text comes from stdin only. There is no address, URL, file, command or
+  recipient option: the message always goes to the single paired owner.
+- `--source` is an optional short label of up to 24 characters: ASCII letters
+  and digits, Han characters (for example `备份`), single spaces and `- _ .`,
+  starting with a letter. It is shown before the title.
+- `--check` asks the running app whether notifications are available. It
+  reads and sends nothing.
+- `--dry-run` checks the text and reports availability separately. It sends
+  nothing and never prints the text.
+
+Output is one fixed status word on stdout (success) or stderr. It never
+contains the text, the source or any identifier.
+
+| Exit | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Accepted by the WeChat server, or check passed. Acceptance is not proof that the message was shown. | Nothing. |
+| 2 | Usage error or unusable input: empty, larger than 4 KiB, not UTF-8, control or escape characters, invisible or direction-changing characters, bad `--source`. | Fix the caller. |
+| 3 | Refused: the text may contain a credential, link, path or identifier. | Send a summary without it. |
+| 4 | Unavailable: not paired, notifications off, or wx2gpt not running. The message says which. | Turn it on or start wx2gpt. |
+| 5 | Suppressed: the same text within 10 minutes, less than 15 s since the last one, or more than 10 in an hour. Nothing was sent. | Wait; do not loop. |
+| 6 | Unknown: the request reached wx2gpt but the result is unclear. It may have been sent. | **Do not retry.** |
+| 7 | Failed: WeChat rejected the send. | Check the connection; a later, different text may work. |
+
+## What is sent
+
+- The first non-empty line is the title, cut at 80 characters. Up to seven
+  more lines follow, each cut at 160 characters. Longer input keeps six of
+  them and ends with a `…` line, so a notification has at most eight lines.
+  Blank lines are collapsed; tabs become spaces; Windows and Unicode line
+  separators become line breaks. Emoji presentation selectors (as in ⚠️) are
+  removed; other invisible characters are refused.
+- Input that looks like it could hold a secret is **refused, not redacted**:
+  key prefixes and token-like strings, `key=value` or `Authorization`
+  patterns, private keys, any `://` link, `www.` addresses, Slack webhook
+  hosts, signed-link parameters, local paths, UUIDs and mail-like
+  identifiers. These checks are best effort. They reduce the risk of leaking
+  something by accident; they cannot guarantee it. Only send summaries you
+  would be comfortable reading on your phone.
+- The worker checks the text again, then rechecks the saved switch and that
+  the pairing is still the same bot and owner, then applies the duplicate and
+  rate limits, then sends once without a reply context. Sends are never
+  retried. Delivery without a recent chat is not guaranteed by the server.
+- Bodies are never logged or stored. The limiter keeps only hashes and times
+  in memory, so limits hold across separate `notify` invocations until
+  wx2gpt stops.
+
+## Recipe: a monitor job
+
+Have your job write a sanitized one-line summary, then branch on the exit
+status:
+
+```sh
+#!/bin/sh
+WX=/Applications/wx2gpt.app/Contents/MacOS/wx2gpt
+summary="Disk check: 12% free on the backup volume"
+printf '%s\n' "$summary" | "$WX" notify --stdin --source Monitor
+case $? in
+  0) : ;;                       # accepted
+  4|5) : ;;                     # unavailable or suppressed: try at the next run
+  6) echo "notification state unknown; not retrying" >&2 ;;
+  *) echo "notification not sent" >&2 ;;
+esac
+```
+
+Test first with `--dry-run`. In Settings, **Test from Terminal → Copy Example**
+copies a dry run with a sample text.
+
+## How it works
+
+The app's worker opens `~/.wx2gpt/desktop/notify.sock` while it runs. The
+socket is mode 0600 in the 0700 desktop directory, and both sides check that
+the peer is the same macOS user. Requests are one bounded JSON line. A
+connection that stops mid-message is not answered. At most two connections are
+served at a time, and sends are handled one at a time. See
+[architecture](../architecture.md) and [security](../security.md).

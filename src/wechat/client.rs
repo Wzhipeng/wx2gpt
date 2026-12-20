@@ -125,21 +125,43 @@ impl Client {
         if context.trim().is_empty() {
             return Delivery::Failed;
         }
-        let Ok(id) = platform::random::<8>() else {
+        let Some(mut msg) = self.message(item) else {
             return Delivery::Failed;
         };
-        let body = json!({
-            "base_info": base_info(),
-            "msg": {
-                "from_user_id": "",
-                "to_user_id": self.account.owner,
-                "client_id": format!("wx2gpt-{}", platform::hex(&id)),
-                "message_type": 2,
-                "message_state": 2,
-                "context_token": context,
-                "item_list": [item]
-            }
-        });
+        msg["context_token"] = Value::String(context.to_owned());
+        self.deliver(msg)
+    }
+
+    /// One local notification text to the paired owner, without a reply
+    /// context. Only the opt-in notification service calls this; replies
+    /// always go through `send`. Never retried. The server may accept a
+    /// message without context and still not show it, so even `Confirmed`
+    /// is not proof of receipt.
+    pub fn send_notification(&self, text: &str) -> Delivery {
+        if text.trim().is_empty() {
+            return Delivery::Failed;
+        }
+        match self.message(json!({"type": 1, "text_item": {"text": text}})) {
+            Some(msg) => self.deliver(msg),
+            None => Delivery::Failed,
+        }
+    }
+
+    /// A text message to the bound owner only.
+    fn message(&self, item: Value) -> Option<Value> {
+        let id = platform::random::<8>().ok()?;
+        Some(json!({
+            "from_user_id": "",
+            "to_user_id": self.account.owner,
+            "client_id": format!("wx2gpt-{}", platform::hex(&id)),
+            "message_type": 2,
+            "message_state": 2,
+            "item_list": [item]
+        }))
+    }
+
+    fn deliver(&self, msg: Value) -> Delivery {
+        let body = json!({ "base_info": base_info(), "msg": msg });
         match self.post("/ilink/bot/sendmessage", &body, SEND_TIMEOUT, MAX_SEND_BODY) {
             Err(PostError::Local) => Delivery::Failed,
             Err(PostError::Status(c)) if (400..500).contains(&c) => Delivery::Failed,
@@ -173,6 +195,26 @@ fn parse_updates(mut value: Value) -> Result<Updates, PollError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_messages_target_only_the_owner_without_context() {
+        let account = Account::new(
+            "b-im-bot".into(),
+            "o@im.wechat".into(),
+            "fixture".into(),
+            String::new(),
+        )
+        .unwrap();
+        let client = Client::new(Arc::new(account)).unwrap();
+        let msg = client
+            .message(json!({"type": 1, "text_item": {"text": "x"}}))
+            .unwrap();
+        assert_eq!(msg["to_user_id"], "o@im.wechat");
+        assert!(msg.get("context_token").is_none());
+        // Normal replies still require a context and never go out without one.
+        assert_eq!(client.send(" ", "x"), Delivery::Failed);
+        assert_eq!(client.send_notification(" \n "), Delivery::Failed);
+    }
 
     #[test]
     fn malformed_batches_cannot_advance_the_cursor() {

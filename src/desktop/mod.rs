@@ -10,4 +10,4 @@ pub use keychain::Secrets;
 pub use keychain::{DotKeychain, Keychain};
 #[cfg(target_os = "macos")]
 pub use macos::run;
-pub use profile::{Profile, ProfileStore, MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS};
+pub use profile::{NotifyGate, Profile, ProfileStore, MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS};

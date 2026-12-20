@@ -60,6 +60,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         timing: super::Timing::default(),
         dot_events: None,
         dot_enabled: config.dot_enabled,
+        notify: None,
         default_alias: None,
         account,
         state_dir: dir.to_owned(),
@@ -128,6 +129,12 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
         )?),
         None => None,
     };
+    // Optional and local: a socket problem leaves notifications unavailable
+    // (`wx2gpt notify --check` reports it) without stopping the gateway.
+    let _notify_socket = setup.notify.and_then(|gate| {
+        let service = crate::notify::Service::new(gate, Arc::new(client.clone()));
+        crate::notify::serve(dir, Arc::new(service)).ok()
+    });
     health("starting");
 
     let (tx, rx) = mpsc::sync_channel::<Inbound>(64);

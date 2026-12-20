@@ -3,7 +3,7 @@ use objc2::runtime::Sel;
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
     NSBox, NSBoxType, NSButton, NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView,
-    NSTextField, NSTitlePosition, NSView,
+    NSLineBreakMode, NSTextField, NSTitlePosition, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -24,14 +24,20 @@ pub(in crate::desktop::macos) fn text(
     field.setFrame(frame);
     field.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
     field.setUsesSingleLineMode(true);
+    field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     field.setToolTip(Some(&NSString::from_str(value)));
     view.addSubview(&field);
     field
 }
 
-pub(in crate::desktop::macos) fn caption(view: &NSView, value: &str, frame: NSRect) {
+pub(in crate::desktop::macos) fn caption(
+    view: &NSView,
+    value: &str,
+    frame: NSRect,
+) -> Retained<NSTextField> {
     let field = text(view, value, frame, 12., 0.);
     field.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    field
 }
 
 pub(in crate::desktop::macos) fn paragraph(view: &NSView, value: &str, frame: NSRect) {

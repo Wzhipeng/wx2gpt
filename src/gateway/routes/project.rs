@@ -17,15 +17,15 @@ use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEO
 use crate::gateway::config;
 use crate::platform::{self, lock};
 
-use super::phone::{Stamp, Target, ThreadRef, MAX_SNAPSHOT};
-use super::runtime::stopping;
-use super::timing::{Follow, Seen, Step};
-use super::{Gateway, ProjectRoute, WorkGuard};
+use crate::gateway::phone::{Stamp, Target, ThreadRef, MAX_SNAPSHOT};
+use crate::gateway::runtime::stopping;
+use crate::gateway::timing::{Follow, Seen, Step};
+use crate::gateway::{Gateway, ProjectRoute, WorkGuard};
 
 const EVENT_WAIT: Duration = Duration::from_secs(2);
 
 impl Gateway {
-    pub(super) fn thread_label(&self, t: &ThreadRef) -> String {
+    pub(in crate::gateway) fn thread_label(&self, t: &ThreadRef) -> String {
         format!("[{} · {}]", t.project, t.title)
     }
 
@@ -80,7 +80,7 @@ impl Gateway {
     }
 
     /// The project's current conversations, newest first as Codex lists them.
-    pub(super) fn load_project_threads(
+    pub(in crate::gateway) fn load_project_threads(
         &self,
         p: &ProjectRoute,
     ) -> Result<Vec<ThreadRef>, &'static str> {
@@ -115,7 +115,11 @@ impl Gateway {
     }
 
     /// A project grant never widens an individual grant for the same conversation.
-    pub(super) fn thread_text_allowed(&self, p: &ProjectRoute, thread_id: &str) -> bool {
+    pub(in crate::gateway) fn thread_text_allowed(
+        &self,
+        p: &ProjectRoute,
+        thread_id: &str,
+    ) -> bool {
         p.allow_text_reply
             && self
                 .routes
@@ -165,7 +169,7 @@ impl Gateway {
 
     /// The turns of a project conversation after a fresh check of the
     /// account, the project, its folder and the thread's membership.
-    pub(super) fn verified_thread_turns(&self, t: &ThreadRef) -> Option<Value> {
+    pub(in crate::gateway) fn verified_thread_turns(&self, t: &ThreadRef) -> Option<Value> {
         let p = self.project(&t.project)?.clone();
         let conn = self.spawn_connection(false).ok()?;
         self.verify_thread(&conn, &p, &t.thread_id).ok()?;
@@ -178,7 +182,7 @@ impl Gateway {
     }
 
     /// Continues a conversation in a granted project by queueing once.
-    pub(super) fn run_project_thread(
+    pub(in crate::gateway) fn run_project_thread(
         &self,
         t: &ThreadRef,
         text: &str,
@@ -215,7 +219,7 @@ impl Gateway {
     /// Creates a durable read-only conversation in the project with `text` as
     /// its first turn, then follows that turn. The new conversation becomes
     /// the selection only if the user has not moved on (same `epoch`).
-    pub(super) fn run_new_thread(
+    pub(in crate::gateway) fn run_new_thread(
         self: &Arc<Self>,
         alias: &str,
         text: &str,
@@ -382,7 +386,7 @@ impl Gateway {
     }
 
     /// Sets a confirmed title on a project conversation. Once, never retried.
-    pub(super) fn rename_thread(&self, t: &ThreadRef, title: &str) -> String {
+    pub(in crate::gateway) fn rename_thread(&self, t: &ThreadRef, title: &str) -> String {
         let Some(p) = self.project(&t.project).cloned() else {
             return self
                 .t("项目授权已撤销。", "the project grant was revoked.")

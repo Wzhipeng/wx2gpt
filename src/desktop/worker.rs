@@ -148,8 +148,9 @@ pub fn worker_main() -> Result<(), String> {
         // A new local signature may prompt for Keychain access. Report this
         // stage separately from the first WeChat long poll.
         println!("HEALTH reading-keychain");
-        let profile = desktop.load().map_err(str::to_owned)?;
-        let mut setup = desktop.worker_setup(&crate::desktop::Keychain)?;
+        // Binding, grants and options all come from one snapshot, rechecked
+        // after the token was read.
+        let (profile, mut setup) = desktop.worker_start(&crate::desktop::Keychain)?;
         match (&profile.binding, profile.dot_events) {
             (Some(b), true) => {
                 setup.dot_events = Some(crate::dot::events::EventsSetup {
@@ -165,6 +166,13 @@ pub fn worker_main() -> Result<(), String> {
                     crate::dot::events::purge(desktop.dir(), &crate::desktop::DotKeychain, None);
             }
         }
+        // Local notifications: the socket follows the worker; each request
+        // rechecks the saved opt-in for exactly the account this worker uses.
+        setup.notify = Some(Arc::new(crate::desktop::NotifyGate {
+            store: desktop.clone(),
+            bot: setup.account.bot.clone(),
+            owner: setup.account.owner.clone(),
+        }));
         gateway::run_setup(setup)
     }
     #[cfg(not(target_os = "macos"))]

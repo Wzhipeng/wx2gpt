@@ -1,26 +1,24 @@
-//! Native macOS menu bar app (AppKit through objc2).
+//! Native macOS app (AppKit through objc2): a regular Dock app with one
+//! resizable window and a compact menu bar status item.
 //!
+//! Closing the window only hides it; Quit stops the app and its worker.
 //! The main thread only drives UI. Network, Codex and pairing work run on
 //! background threads and are picked up by a 0.5 s timer. The gateway runs
 //! in a separate worker process that stops when this app quits or crashes.
 
-mod dot_page;
-mod language;
-mod login_item;
-use language::{ns, tr};
-mod menu;
-mod pairing_window;
-mod preferences;
-mod project_picker;
-mod projects;
-mod qr_image;
-mod readiness;
+mod access;
+mod app;
+mod localization;
+mod notifications;
+mod pairing;
+mod settings;
 mod window;
 
-use login_item::{login_enabled, set_login};
-use pairing_window::PairingState;
-use project_picker::ProjectSlot;
-use projects::InventorySlot;
+use access::{project_picker::ProjectSlot, projects::InventorySlot};
+use app::readiness;
+use localization::{ns, tr};
+use pairing::window::PairingState;
+use settings::login_item::{login_enabled, set_login};
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -32,11 +30,10 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSButton, NSImageView, NSMenuItem, NSSegmentedControl, NSStatusBar, NSStatusItem, NSTextField,
-    NSWindow,
+    NSButton, NSImageView, NSScrollView, NSStatusItem, NSTextField, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+    NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSTimer,
 };
 
 use crate::desktop::worker::{Health, Worker};
@@ -44,7 +41,6 @@ use crate::desktop::{Profile, ProfileStore};
 
 const FIRST_BUTTON: isize = 1000;
 const STATE_ON: isize = 1;
-const STATE_OFF: isize = 0;
 
 struct AppState {
     desktop: ProfileStore,
@@ -63,7 +59,7 @@ pub struct Ivars {
     core: RefCell<AppState>,
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
     window: RefCell<Option<Retained<NSWindow>>>,
-    picker: RefCell<Option<projects::Picker>>,
+    picker: RefCell<Option<access::search::Picker>>,
     pair_window: RefCell<Option<Retained<NSWindow>>>,
     pair_image: RefCell<Option<Retained<NSImageView>>>,
     pair_label: RefCell<Option<Retained<NSTextField>>>,
@@ -76,6 +72,13 @@ pub struct Ivars {
     in_modal: Cell<bool>,
     page: Cell<isize>,
     copied: RefCell<Option<window::CopiedButton>>,
+    /// Inputs of the last full refresh, reused for resize relayouts.
+    snapshot: RefCell<Option<window::Snapshot>>,
+    /// Content size of the last render.
+    drawn: Cell<(f64, f64)>,
+    /// The page's scroll list and its offset from the top.
+    scroll: RefCell<Option<Retained<NSScrollView>>>,
+    scroll_top: Cell<f64>,
 }
 
 define_class!(
@@ -94,20 +97,62 @@ define_class!(
             self.show_window();
             false
         }
+
+        /// Any quit path (menu, Dock, logout) stops the worker first.
+        #[unsafe(method(applicationWillTerminate:))]
+        #[allow(non_snake_case)]
+        fn applicationWillTerminate(&self, _notification: &NSNotification) {
+            self.stop_for_quit();
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Controller {
+        /// The red close button and ⌘W hide the main window; wx2gpt keeps running.
+        #[unsafe(method(windowShouldClose:))]
+        #[allow(non_snake_case)]
+        fn windowShouldClose(&self, sender: &NSWindow) -> bool {
+            let main = self.is_main_window(sender);
+            if main {
+                sender.orderOut(None);
+            }
+            !main
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        #[allow(non_snake_case)]
+        fn windowDidResize(&self, _notification: &NSNotification) {
+            self.relayout();
+        }
+
+        #[unsafe(method(windowDidEndLiveResize:))]
+        #[allow(non_snake_case)]
+        fn windowDidEndLiveResize(&self, _notification: &NSNotification) {
+            self.relayout();
+        }
     }
 
     impl Controller {
         #[unsafe(method(toggleLanguage:))]
         fn toggle_language_action(&self, _sender: Option<&AnyObject>) {
-            language::toggle();
+            localization::toggle();
             self.install_shortcuts();
             self.refresh_menu(true);
         }
 
         #[unsafe(method(changePage:))]
-        fn change_page(&self, sender: &NSSegmentedControl) {
-            self.ivars().page.set(sender.selectedSegment());
+        fn change_page(&self, sender: &NSButton) {
+            self.select_page(sender.tag());
             self.refresh_menu(true);
+        }
+
+        #[unsafe(method(showSettings:))]
+        fn show_settings_action(&self, _sender: Option<&AnyObject>) {
+            self.show_page(window::PAGE_SETTINGS);
+        }
+
+        #[unsafe(method(toggleNotifications:))]
+        fn toggle_notifications_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_notifications();
         }
 
         #[unsafe(method(checkCodex:))]
@@ -213,11 +258,6 @@ define_class!(
             self.begin_grant();
         }
 
-        #[unsafe(method(revoke:))]
-        fn revoke_action(&self, sender: &NSMenuItem) {
-            self.revoke(sender.tag());
-        }
-
         #[unsafe(method(toggleAutoStart:))]
         fn toggle_auto_start(&self, _sender: Option<&AnyObject>) {
             let meta = self.meta();
@@ -252,9 +292,7 @@ define_class!(
 
         #[unsafe(method(quit:))]
         fn quit_action(&self, _sender: Option<&AnyObject>) {
-            if let Some(mut w) = self.core_mut().worker.take() {
-                w.stop();
-            }
+            self.stop_for_quit();
             NSApplication::sharedApplication(self.mtm()).terminate(None);
         }
     }
@@ -275,8 +313,12 @@ impl Controller {
             menu_sig: RefCell::new(String::new()),
             rendered: RefCell::new((Vec::new(), Vec::new())),
             in_modal: Cell::new(false),
-            page: Cell::new(0),
+            page: Cell::new(window::PAGE_CONVERSATIONS),
             copied: RefCell::new(None),
+            snapshot: RefCell::new(None),
+            drawn: Cell::new((0., 0.)),
+            scroll: RefCell::new(None),
+            scroll_top: Cell::new(0.),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -325,6 +367,22 @@ impl Controller {
         let r = a.runModal();
         self.ivars().in_modal.set(false);
         r
+    }
+
+    fn is_main_window(&self, window: &NSWindow) -> bool {
+        self.ivars()
+            .window
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| std::ptr::eq(&**w, window))
+    }
+
+    /// Stops the worker before the app exits. Safe to call twice.
+    fn stop_for_quit(&self) {
+        let worker = self.core_mut().worker.take();
+        if let Some(mut w) = worker {
+            w.stop();
+        }
     }
 
     fn worker_running(&self) -> bool {
@@ -414,7 +472,7 @@ impl Controller {
 pub fn run() -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("the app must run on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let startup = ProfileStore::open().and_then(|desktop| {
         let guard = desktop.app_lock()?;
         Ok((desktop, guard))
@@ -425,7 +483,7 @@ pub fn run() -> Result<(), String> {
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&ns("Cannot open wx2gpt"));
             alert.setInformativeText(&ns(
-                "Check the WX menu for another instance and check access to ~/.wx2gpt/desktop.",
+                "Check the menu bar and the Dock for another wx2gpt, and check access to ~/.wx2gpt/desktop.",
             ));
             alert.runModal();
             return Err(reason.to_owned());
@@ -452,11 +510,7 @@ pub fn run() -> Result<(), String> {
 
     app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
     controller.install_shortcuts();
-    let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
-    if let Some(button) = status_item.button(mtm) {
-        button.setTitle(&NSString::from_str("WX"));
-    }
-    *controller.ivars().status_item.borrow_mut() = Some(status_item);
+    *controller.ivars().status_item.borrow_mut() = Some(app::status_item::create(mtm));
     controller.check_codex();
 
     let timer = unsafe {

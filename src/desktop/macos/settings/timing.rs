@@ -6,8 +6,8 @@ use objc2::rc::Retained;
 use objc2::MainThreadOnly;
 use objc2_app_kit::{NSAccessibility, NSAlert, NSTextField, NSView};
 
-use super::window::{caption, rect, text};
-use super::{ns, tr, Controller, FIRST_BUTTON};
+use crate::desktop::macos::window::{caption, rect, text};
+use crate::desktop::macos::{ns, tr, Controller, FIRST_BUTTON};
 use crate::gateway::timing::{IDLE_MINUTES, MENU_MINUTES, NOTICE_MINUTES, PAGE_SIZE};
 use crate::gateway::Timing;
 
@@ -32,7 +32,7 @@ fn values(t: &Timing) -> [u32; 4] {
 }
 
 /// Parses the four fields. `None` names nothing: the caller shows the ranges.
-pub(super) fn parse(fields: [&str; 4]) -> Option<Timing> {
+pub(in crate::desktop::macos) fn parse(fields: [&str; 4]) -> Option<Timing> {
     let mut v = [0u32; 4];
     for (slot, raw) in v.iter_mut().zip(fields) {
         let raw = raw.trim();
@@ -52,7 +52,7 @@ pub(super) fn parse(fields: [&str; 4]) -> Option<Timing> {
 }
 
 impl Controller {
-    pub(super) fn edit_timing(&self) {
+    pub(in crate::desktop::macos) fn edit_timing(&self) {
         let mut shown = self.meta().timing.sanitized();
         loop {
             let (alert, fields) = self.timing_dialog(&shown);

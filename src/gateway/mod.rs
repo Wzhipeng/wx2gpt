@@ -8,12 +8,9 @@
 mod commands;
 pub mod config;
 mod dispatch;
-mod existing;
-mod managed;
-mod menu;
 mod phone;
 mod polling;
-mod project;
+mod routes;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -57,6 +54,9 @@ pub struct GatewaySetup {
     /// Opt-in Dot through MCP Events (desktop only).
     pub dot_events: Option<crate::dot::events::EventsSetup>,
     pub dot_enabled: bool,
+    /// Opt-in local notifications (desktop only). The gate rechecks the
+    /// saved opt-in and binding before each one.
+    pub notify: Option<std::sync::Arc<dyn crate::notify::Gate>>,
     /// Route for plain text when nothing is selected (desktop "safe" only).
     pub default_alias: Option<String>,
     pub account: wechat::Account,

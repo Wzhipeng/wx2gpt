@@ -8,13 +8,13 @@ use serde_json::json;
 use crate::codex::{self, CallError, Connection, Correlation, CALL_TIMEOUT};
 use crate::platform;
 
-use super::runtime::stopping;
-use super::timing::{Follow, Lost, Seen, Step};
-use super::{Gateway, RouteSlot, WorkGuard};
+use crate::gateway::runtime::stopping;
+use crate::gateway::timing::{Follow, Lost, Seen, Step};
+use crate::gateway::{Gateway, RouteSlot, WorkGuard};
 
 impl Gateway {
     /// Existing GUI conversation: verify, queue once, then correlate by clientId.
-    pub(super) fn run_existing(
+    pub(in crate::gateway) fn run_existing(
         &self,
         slot: &RouteSlot,
         text: &str,
@@ -88,7 +88,7 @@ impl Gateway {
 
     /// Queues `text` once into a verified conversation and waits for the turn
     /// carrying our client message ID. Never resubmits.
-    pub(super) fn submit_queued(
+    pub(in crate::gateway) fn submit_queued(
         &self,
         connection: &Connection,
         thread: &str,
@@ -210,7 +210,7 @@ impl Gateway {
     }
 
     /// Final message when following a request had to stop.
-    pub(super) fn lost_tracking(&self, why: Lost) -> String {
+    pub(in crate::gateway) fn lost_tracking(&self, why: Lost) -> String {
         match why {
             Lost::NoActivity => self.t(
                 "30 分钟内看不到该请求在运行或排队，已停止跟踪，结果未知。不会重试，请在 Codex 中查看。",
@@ -246,7 +246,10 @@ impl Gateway {
 
     /// The turns of an existing (individually granted) conversation after a
     /// fresh check of the grant: thread/read and the local index.
-    pub(super) fn verified_route_turns(&self, slot: &RouteSlot) -> Option<serde_json::Value> {
+    pub(in crate::gateway) fn verified_route_turns(
+        &self,
+        slot: &RouteSlot,
+    ) -> Option<serde_json::Value> {
         let thread = slot.config.thread_id.as_deref()?;
         let connection = Connection::spawn(false).ok()?;
         self.track(&connection);

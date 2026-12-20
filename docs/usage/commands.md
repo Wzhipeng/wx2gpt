@@ -50,7 +50,7 @@ Plain text (not starting with `/`) goes to the `/use` selection if one is
 active. Otherwise, in the desktop app, it goes to the `safe` route. The CLI
 gateway has no default route, so plain text gets a hint there. The selection
 is kept in memory only and ends after the idle timeout (default 15
-minutes, **Settings → Conversation Timing…**). Time while a request for
+minutes, **Settings → Conversation timing → Change…**). Time while a request for
 that conversation runs, waits in the queue or waits for approval is not
 idle; its final result (answer, error, stop or lost tracking) starts a
 full idle period. Other conversations, `/status`, menus and refused sends

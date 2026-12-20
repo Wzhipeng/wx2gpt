@@ -6,7 +6,7 @@ the [desktop app](desktop.md). The two modes have separate configuration
 and state directories.
 
 ```sh
-wx2gpt                   # start the menu bar app (macOS)
+wx2gpt                   # start the Mac app (macOS)
 wx2gpt init DIR          # create a NEW private (0700) runtime dir with an empty config
 wx2gpt check DIR         # offline: validate DIR, config.json, binding files and state
 wx2gpt share --desktop --live FILE...   # one-time transfer from a paired desktop profile
@@ -14,7 +14,12 @@ wx2gpt share --legacy --live FILE...    # one-time transfer from the original bi
 wx2gpt inventory         # local only: list non-archived Codex conversations
 wx2gpt run DIR --live    # run the gateway (explicit foreground polling)
 wx2gpt dot-mcp DIR       # stdio MCP server for a local Dot agent (gateway must run)
+wx2gpt notify --stdin [--source LABEL] [--dry-run]   # opt-in: one filtered text to your WeChat
+wx2gpt notify --check    # local only: are notifications available now?
 ```
+
+`notify` needs the Mac app running with **Local notifications** on. See
+[local notifications](notifications.md) for limits and exit codes.
 
 `inventory` prints thread id, cwd and thread name on your terminal only, to
 help you fill in `config.json`. Nothing from it is sent anywhere.

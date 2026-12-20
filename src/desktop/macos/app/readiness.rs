@@ -6,10 +6,10 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::Controller;
+use crate::desktop::macos::Controller;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub(super) enum Status {
+pub(in crate::desktop::macos) enum Status {
     #[default]
     Checking,
     Missing,
@@ -55,7 +55,7 @@ fn account_status(reply: &Value) -> Status {
 }
 
 #[derive(Default)]
-pub(super) struct Check {
+pub(in crate::desktop::macos) struct Check {
     pub status: Status,
     pub titles: HashMap<String, String>,
 }
@@ -102,7 +102,7 @@ fn inspect(profile: &Profile) -> Check {
 }
 
 impl Controller {
-    pub(super) fn check_codex(&self) {
+    pub(in crate::desktop::macos) fn check_codex(&self) {
         let profile = self.meta();
         let (tx, rx) = mpsc::channel();
         self.core_mut().check = Check::default();
@@ -113,7 +113,7 @@ impl Controller {
         self.refresh_menu(true);
     }
 
-    pub(super) fn poll_check(&self) {
+    pub(in crate::desktop::macos) fn poll_check(&self) {
         let result = self.core().pending_check.as_ref().map(|rx| rx.try_recv());
         match result {
             Some(Ok(check)) => self.core_mut().check = check,

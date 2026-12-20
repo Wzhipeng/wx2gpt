@@ -2,11 +2,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or continue a conversation you select on the Mac. The menu bar app runs without a terminal, Node.js or a separate server.
+Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or continue a conversation you select on the Mac. The Mac app runs without a terminal, Node.js or a separate server. It lives in the Dock and in the menu bar.
 
 ## Install
 
-**v0.6.1 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.7.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -14,13 +14,13 @@ For a source install, get Apple Command Line Tools (`xcode-select --install`) an
 git clone https://github.com/Wzhipeng/wx2gpt.git && cd wx2gpt && ./install.sh
 ```
 
-Already cloned? Run `./install.sh`. It checks prerequisites, builds, verifies and opens `/Applications/wx2gpt.app`. Use `./install.sh --check` for preflight only. To update, quit via **WX → Quit wx2gpt**, eject previous images and run `git pull --ff-only && ./install.sh`. Keep your profile and Keychain.
+Already cloned? Run `./install.sh`. It checks prerequisites, builds, verifies and opens `/Applications/wx2gpt.app`. Use `./install.sh --check` for preflight only. To update, quit with **wx2gpt → Quit wx2gpt** (⌘Q), eject previous images and run `git pull --ff-only && ./install.sh`. Keep your profile and Keychain.
 
 **Prefer a download?** Use a Developer ID signed and notarized release when available. Drag the app into Applications, replace any old version and eject the image. A `local` DMG is a test build. Keep Gatekeeper enabled.
 
 ## Get your first reply
 
-1. Choose **English** at the top right if needed. The interface starts in Simplified Chinese and remembers your choice. Wait for **Codex ready**.
+1. Choose **English** at the bottom of the sidebar if needed. The interface starts in Simplified Chinese and remembers your choice. Wait for **Codex ready**.
 2. Stop other programs using the same bot. Click **Pair WeChat…**, scan with your phone and confirm in WeChat. Enter a verification code only if prompted. Confirm **Pair → Done** on the Mac.
 3. Wait for **Online**. In a direct chat with ClawBot, send `menu` (or `菜单`). Always send fresh, unquoted text, not a reply or quote. You get a short numbered menu.
 4. Send `/ask safe Reply OK`. Wait for the **final** reply containing `OK`. This checks the model too. Plain text now goes to the read-only chat with no tools.
@@ -31,7 +31,7 @@ Phone replies are in Simplified Chinese by default. Turn on **Settings → WeCha
 
 Nothing is shared by default. On the Mac, open **Conversations** and choose one of these.
 
-- **Add Conversation…** shares one local conversation under an alias such as `web`.
+- **Add Chat…** shares one local conversation under an alias such as `web`. Type in the search field to find it by title or project.
 - **Share Project…** shares a Codex project. The review shows its name, exact folder and current conversation count. **It also covers conversations you create in that project later.** Only projects with one local folder, that do not overlap other projects, are offered.
 
 Replies are status only unless you enable **Send filtered text replies to WeChat**. Review, then **Continue**, and wait for reconnection.
@@ -60,7 +60,7 @@ Shortcuts still work: `/projects`, `/ask web TEXT`, `/use web`, `/status web` an
 
 A selection ends only after it has been **idle**: time while its request runs, waits in the queue or waits for approval does not count. When the request finishes, a full idle period starts again. Running tasks are followed until they finish, with no fixed cut-off. `status` (`状态`) shows the remaining idle time without extending it. If a selection ended, the next plain message is not sent anywhere; you get a notice instead.
 
-Change the defaults in **Settings → Conversation Timing…**:
+Change the defaults in **Settings → Conversation timing → Change…**:
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -71,31 +71,41 @@ Change the defaults in **Settings → Conversation Timing…**:
 
 Saving never stops running work or changes access. New values apply to new menus, new selections and the next finished request.
 
+## Local notifications (optional)
+
+Turn on **Settings → Local notifications** to let your own scripts send a short text to your WeChat, for example when a backup finishes:
+
+```sh
+printf 'Nightly backup finished\n' | /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source Backup
+```
+
+It is off by default and only works while wx2gpt runs. Any app running as your Mac user can use it once it is on. Text comes from stdin only and always goes to the paired owner. Texts that look like they contain links, paths or credentials are refused, duplicates and floods are suppressed, and nothing is retried. Exit codes tell scripts whether a text was accepted, suppressed or unknown. Delivery is not guaranteed. See the [notifications guide](docs/usage/notifications.md).
+
 ## Dot (optional, experimental)
 
-The **Dot** tab can let Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that you set up in an eligible workspace. It does not give access to an existing Dot conversation. It is off by default and has not been verified end to end with the live service. wx2gpt cannot see or set up the cloud side. Your text is sent as typed, so leave out secrets and private paths. A 2xx answer only means the callback accepted the event, not that a model processed it. See the [Dot guide](docs/usage/dot.md).
+The **Dot** page can let Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that you set up in an eligible workspace. It does not give access to an existing Dot conversation. It is off by default and has not been verified end to end with the live service. wx2gpt cannot see or set up the cloud side. Your text is sent as typed, so leave out secrets and private paths. A 2xx answer only means the callback accepted the event, not that a model processed it. See the [Dot guide](docs/usage/dot.md).
 
 ## If something goes wrong
 
 | Symptom | Next step |
 | --- | --- |
 | Install stops | Quit wx2gpt, eject other copies and run `./install.sh --check`. Check disk space and network if the build fails. Use a normal user account without `sudo`. |
-| Codex unavailable | Open or update ChatGPT, sign in to Codex, then choose **Quick guide → Check again**. |
+| Codex unavailable | Open or update ChatGPT, sign in to Codex, then choose **Guide → Check again**. |
 | QR expired or network failed | Check the connection, click **New QR code** and scan the latest code. If pairing was revoked, use **Settings → Forget Pairing…** before pairing again. This clears all grants. |
 | Waiting for Keychain | macOS may ask again after a local rebuild. Check the request is for wx2gpt. Use only the system dialog. Never send your password in chat. |
-| No reply | Check **WX → Start**, network and Mac clock. After **Online**, send a fresh, unquoted `/help`. If that works, test `/ask safe Reply OK` separately. |
+| No reply | Check **Start** in the sidebar or the menu bar item, network and Mac clock. After **Online**, send a fresh, unquoted `/help`. If that works, test `/ask safe Reply OK` separately. |
 | Only status appears | Check the alias with `/projects`. Revoke and grant again with filtered replies enabled. Filters can hide sensitive answers. |
 | A number was refused | The menu expired or was replaced. Send `menu` again. |
 
-Close the window to keep running. Reopen via **WX**. Under **Settings**, enable both login and automatic connection for hands-free startup. Locking or turning off the display works while your Mac stays awake and online. On AC power, enable **Keep Mac awake** and leave the lid open. All three options start off.
+Closing the window keeps wx2gpt running. Reopen it from the Dock or the menu bar item; quit with ⌘Q. Under **Settings**, enable both login and automatic connection for hands-free startup. Locking or turning off the display works while your Mac stays awake and online. On AC power, enable **Keep Mac awake** and leave the lid open. All three options start off.
 
 ## Scope and privacy
 
 The desktop app accepts only direct text from the paired owner. The bot binding gives no access to your personal inbox, groups, contacts or other chat history. To ask about a friend's message, copy the relevant text into a fresh private message to the bot. wx2gpt never replies to friends. It stores the bot token in Keychain and settings and delivery state in private files. The queue is in memory. Messages pass through WeChat and your configured Codex service. Avoid sending secrets.
 
-Dot sees only text you send with `/dot` or menu → Dot, never your WeChat identity or other chats. No remote approvals, deletions, automatic screenshots, Slack monitoring or calls. [Manual file sharing](docs/usage/share.md) is a separate CLI workflow.
+Dot sees only text you send with `/dot` or menu → Dot, never your WeChat identity or other chats. No remote approvals, deletions, automatic screenshots, Slack monitoring or calls. Local notifications are opt-in and send only what your own scripts pipe in. [Manual file sharing](docs/usage/share.md) is a separate CLI workflow.
 
-[Desktop guide](docs/usage/desktop.md) · [Commands](docs/usage/commands.md) · [CLI](docs/usage/cli.md) · [Security](docs/security.md) · [Code map](docs/architecture.md)
+[Desktop guide](docs/usage/desktop.md) · [Notifications](docs/usage/notifications.md) · [Commands](docs/usage/commands.md) · [CLI](docs/usage/cli.md) · [Security](docs/security.md) · [Code map](docs/architecture.md)
 
 ## Build
 

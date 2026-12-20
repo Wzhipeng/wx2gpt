@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use objc2::{DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSAlert, NSButton, NSPopUpButton, NSTextField, NSView};
+use objc2_app_kit::{NSAlert, NSView};
 use objc2_foundation::NSString;
 
 use crate::codex::projects::{
@@ -16,20 +16,22 @@ use crate::desktop::{self, Profile};
 use crate::gateway::config;
 use crate::redaction;
 
-use super::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
+use super::projects::{alias_field, replies_checkbox};
+use super::search::Entry;
+use crate::desktop::macos::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
 
 /// Projects with more conversations are shown as "200+".
 const COUNT_CAP: usize = 200;
 
 #[derive(Clone)]
-pub(super) struct ProjectChoice {
+pub(in crate::desktop::macos) struct ProjectChoice {
     id: String,
     name: String,
     root: String,
     conversations: usize,
 }
 
-pub(super) struct ProjectCatalog {
+pub(in crate::desktop::macos) struct ProjectCatalog {
     account: String,
     projects: Vec<ProjectChoice>,
     /// Projects left out because of several, remote, moved or overlapping folders.
@@ -38,7 +40,7 @@ pub(super) struct ProjectCatalog {
 
 type CatalogResult = Result<ProjectCatalog, &'static str>;
 
-pub(super) struct ProjectSlot {
+pub(in crate::desktop::macos) struct ProjectSlot {
     profile: Profile,
     result: Arc<Mutex<Option<CatalogResult>>>,
 }
@@ -91,6 +93,45 @@ fn load_projects() -> CatalogResult {
     })
 }
 
+fn folder_name(root: &str) -> String {
+    std::path::Path::new(root)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| redaction::terminal_safe(s, 40))
+        .unwrap_or_default()
+}
+
+/// Unique, numbered labels. Projects sharing a display name also show their
+/// folder name and an ID suffix, so the choice and the review stay unambiguous.
+fn choice_labels(projects: &[ProjectChoice]) -> Vec<String> {
+    projects
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let twins = projects.iter().filter(|q| q.name == p.name).count() > 1;
+            let mut label = format!(
+                "{} · {} · {} {}",
+                i + 1,
+                p.name,
+                count_label(p.conversations),
+                tr("conversations")
+            );
+            if twins {
+                let suffix: String =
+                    p.id.chars()
+                        .rev()
+                        .take(6)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                label.push_str(&format!("  ({} · {suffix})", folder_name(&p.root)));
+            }
+            label
+        })
+        .collect()
+}
+
 fn count_label(n: usize) -> String {
     if n >= COUNT_CAP {
         format!("{COUNT_CAP}+")
@@ -100,7 +141,7 @@ fn count_label(n: usize) -> String {
 }
 
 impl Controller {
-    pub(super) fn begin_project_grant(&self) {
+    pub(in crate::desktop::macos) fn begin_project_grant(&self) {
         let profile = self.meta();
         if profile.binding.is_none()
             || self.core().project_catalog.is_some()
@@ -128,7 +169,7 @@ impl Controller {
         self.refresh_menu(true);
     }
 
-    pub(super) fn poll_project_catalog(&self) {
+    pub(in crate::desktop::macos) fn poll_project_catalog(&self) {
         let Some(result) = self
             .core()
             .project_catalog
@@ -171,34 +212,7 @@ impl Controller {
 
     fn project_dialog(&self, catalog: ProjectCatalog, before: &Profile) {
         let mtm = self.mtm();
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 108.));
-        let popup =
-            NSPopUpButton::initWithFrame_pullsDown(mtm.alloc(), rect(-3., 74., 466., 30.), false);
-        for (i, p) in catalog.projects.iter().enumerate() {
-            // Indices keep duplicate names distinct in the popup.
-            popup.addItemWithTitle(&NSString::from_str(&format!(
-                "{} · {} · {} {}",
-                i + 1,
-                p.name,
-                count_label(p.conversations),
-                tr("conversations")
-            )));
-        }
-        let alias = NSTextField::new(mtm);
-        alias.setFrame(rect(0., 38., 460., 25.));
-        alias.setPlaceholderString(Some(&ns("WeChat alias, e.g. web (optional)")));
-        let text_replies = unsafe {
-            NSButton::checkboxWithTitle_target_action(
-                &ns("Send filtered text replies to WeChat"),
-                None,
-                None,
-                mtm,
-            )
-        };
-        text_replies.setFrame(rect(0., 6., 460., 22.));
-        view.addSubview(&popup);
-        view.addSubview(&alias);
-        view.addSubview(&text_replies);
+        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 166.));
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&ns("Share a Codex project"));
         let mut intro = tr("WeChat can list, continue and create conversations in the project you choose. By default WeChat receives status only.").to_owned();
@@ -210,16 +224,37 @@ impl Controller {
             ));
         }
         alert.setInformativeText(&NSString::from_str(&intro));
-        alert.addButtonWithTitle(&ns("Review"));
+        let review = alert.addButtonWithTitle(&ns("Review"));
         alert.addButtonWithTitle(&ns("Cancel"));
+        let labels = choice_labels(&catalog.projects);
+        let entries = catalog
+            .projects
+            .iter()
+            .zip(&labels)
+            .map(|(p, label)| Entry {
+                label: label.clone(),
+                haystack: format!("{label} {}", folder_name(&p.root)),
+            })
+            .collect();
+        let below = self.install_picker(
+            &view,
+            166.,
+            entries,
+            "Search by project or folder name",
+            review,
+        );
+        let alias = alias_field(mtm, below - 26.);
+        let text_replies = replies_checkbox(mtm, below - 58.);
+        view.addSubview(&alias);
+        view.addSubview(&text_replies);
         alert.setAccessoryView(Some(&view));
-        if self.run_modal(&alert) != FIRST_BUTTON {
+        let action = self.run_modal(&alert);
+        let choice = self.take_picker_choice();
+        if action != FIRST_BUTTON {
             return;
         }
-        let Some(choice) = usize::try_from(popup.indexOfSelectedItem())
-            .ok()
-            .and_then(|i| catalog.projects.get(i))
-            .cloned()
+        let Some((choice, label)) =
+            choice.and_then(|i| Some((catalog.projects.get(i)?.clone(), labels.get(i)?.clone())))
         else {
             return;
         };
@@ -244,7 +279,7 @@ impl Controller {
         };
         let mut description = format!(
             "{}\n{}\n{} {}\n\n/use {name}  ·  {}\n\n{}\n\n{}",
-            choice.name,
+            label,
             redaction::terminal_safe(&choice.root, 260),
             count_label(choice.conversations),
             tr("current conversations"),
@@ -281,7 +316,7 @@ impl Controller {
     }
 
     /// Phone replies in English or Chinese. A running worker reconnects to apply it.
-    pub(super) fn toggle_phone_english(&self) {
+    pub(in crate::desktop::macos) fn toggle_phone_english(&self) {
         let before = self.meta();
         let running = self.worker_running();
         if running
@@ -304,7 +339,7 @@ impl Controller {
         self.refresh_menu(true);
     }
 
-    pub(super) fn revoke_project(&self, alias: &str) {
+    pub(in crate::desktop::macos) fn revoke_project(&self, alias: &str) {
         let before = self.meta();
         let Some(grant) = before
             .active_project_grants()
@@ -336,7 +371,7 @@ impl Controller {
                 details.push_str(&format!("\n/use {}", g.alias));
             }
         }
-        details.push_str(&super::projects::remaining_access(
+        details.push_str(&crate::desktop::macos::access::projects::remaining_access(
             &before,
             None,
             Some(alias),
@@ -350,7 +385,26 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use super::count_label;
+    use super::{choice_labels, count_label, ProjectChoice};
+
+    #[test]
+    fn duplicate_project_names_stay_distinct() {
+        let p = |id: &str, name: &str, root: &str| ProjectChoice {
+            id: id.into(),
+            name: name.into(),
+            root: root.into(),
+            conversations: 1,
+        };
+        let labels = choice_labels(&[
+            p("proj-aaaaaa111111", "site", "/w/one/site"),
+            p("proj-bbbbbb222222", "site", "/w/two/site-old"),
+            p("proj-cccccc333333", "docs", "/w/docs"),
+        ]);
+        assert!(labels[0].contains("site") && labels[0].contains("111111"));
+        assert!(labels[1].contains("site-old") && labels[1].contains("222222"));
+        assert!(!labels[2].contains("333333"), "unique names stay short");
+        assert_ne!(labels[0], labels[1]);
+    }
 
     #[test]
     fn counts_are_capped() {

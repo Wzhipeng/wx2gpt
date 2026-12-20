@@ -2,6 +2,7 @@
 
 pub mod child_process;
 mod identifiers;
+pub mod ipc;
 pub mod private_fs;
 pub use identifiers::{canonical_uuid, ct_eq, hex, random, turn_code, uuid_v4};
 

@@ -30,7 +30,7 @@ use crate::desktop::Secrets;
 use crate::platform::{self, lock, private_fs};
 
 use super::requests::{Sink, MAX_TEXT, TTL_MS};
-use super::socket::read_bounded_line;
+use crate::platform::ipc::read_bounded_line;
 use webhook::{Destination, SendError};
 
 pub const EVENT_NAME: &str = "wx.requested";

@@ -196,6 +196,11 @@ pub fn high_risk(text: &str) -> bool {
     false
 }
 
+/// True if `reply` would mask any word as a path, ID or secret.
+pub fn needs_masking(text: &str) -> bool {
+    text.split_whitespace().any(|word| redact(word) != word)
+}
+
 /// Sanitizes any text before it is sent to WeChat.
 pub fn reply(text: &str) -> String {
     let cleaned: String = text.chars().filter(|c| !is_invisible(*c)).collect();

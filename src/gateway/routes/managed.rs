@@ -11,21 +11,21 @@ use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEO
 use crate::gateway::config::RouteMode;
 use crate::platform::{self, lock};
 
-use super::runtime::stopping;
-use super::timing::{Follow, Seen, Step};
-use super::{ActiveTurn, Gateway, ManagedSession, RouteSlot, WorkGuard};
+use crate::gateway::runtime::stopping;
+use crate::gateway::timing::{Follow, Seen, Step};
+use crate::gateway::{ActiveTurn, Gateway, ManagedSession, RouteSlot, WorkGuard};
 
 const EVENT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ControlError {
+pub(in crate::gateway) enum ControlError {
     NotManaged,
     NoActiveTurn,
     WrongCode,
 }
 
 /// Controls apply only to the in-flight turn of a managed route with a matching code.
-pub(super) fn check_control<'a>(
+pub(in crate::gateway) fn check_control<'a>(
     mode: RouteMode,
     active: Option<&'a ActiveTurn>,
     code: &str,
@@ -119,7 +119,7 @@ impl Gateway {
         Ok((session, note))
     }
 
-    pub(super) fn run_managed(
+    pub(in crate::gateway) fn run_managed(
         &self,
         slot: &RouteSlot,
         text: &str,
@@ -178,14 +178,15 @@ impl Gateway {
         });
         println!("MANAGED_TURN_STARTED");
         let started = match self.lang {
-            super::PhoneLanguage::Chinese => format!("[{alias}] {note}已开始处理，代码 {code}。可发送 /steer {alias} {code} 内容 调整，或 /stop {alias} {code} 停止。"),
-            super::PhoneLanguage::English => format!("[{alias}] {note}Turn started, code {code}. Use /steer {alias} {code} TEXT or /stop {alias} {code}."),
+            crate::gateway::PhoneLanguage::Chinese => format!("[{alias}] {note}已开始处理，代码 {code}。可发送 /steer {alias} {code} 内容 调整，或 /stop {alias} {code} 停止。"),
+            crate::gateway::PhoneLanguage::English => format!("[{alias}] {note}Turn started, code {code}. Use /steer {alias} {code} TEXT or /stop {alias} {code}."),
         };
         self.say(context, &started);
         let mut tracker = TurnTracker::new(&session.thread_id, &turn_id);
         // The session is our own child process: while it is alive and the
-        // turn has not ended, the turn is known to be running. No fixed
-        // deadline closes it; only a 24-hour bound does.
+        // turn has not ended, the turn is known to be running. No deadline
+        // closes it; it ends on a final event, /stop, a closed session or
+        // worker shutdown.
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
         loop {
             if stopping() {
@@ -252,7 +253,7 @@ impl Gateway {
         }
     }
 
-    pub(super) fn control(
+    pub(in crate::gateway) fn control(
         self: &Arc<Self>,
         alias: &str,
         code: &str,

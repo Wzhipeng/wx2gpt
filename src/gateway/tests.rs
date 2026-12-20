@@ -1,6 +1,6 @@
 use super::config::RouteMode;
-use super::managed::{check_control, ControlError};
 use super::polling::{next_backoff, MAX_OFFLINE_BACKOFF, POLL_BACKOFF};
+use super::routes::{check_control, ControlError};
 use std::time::Duration;
 
 use super::*;

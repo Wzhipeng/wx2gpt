@@ -15,7 +15,9 @@ const USAGE: &str = "usage:
   wx2gpt run DIR --live    run the gateway in the foreground (polls WeChat)
   wx2gpt share --desktop|--legacy --live FILE...   offer private files to your own WeChat
   wx2gpt dot-mcp DIR       stdio MCP server for a local Dot agent (gateway must run)
-  wx2gpt dot-events        stdio MCP server with wx.requested events for the Mac app (opt-in)";
+  wx2gpt dot-events        stdio MCP server with wx.requested events for the Mac app (opt-in)
+  wx2gpt notify --stdin [--source LABEL] [--dry-run] | --check
+                           send one filtered text from stdin to your own WeChat (opt-in)";
 
 fn init(dir: &Path) -> Result<(), String> {
     private_fs::create_private_dir_new(dir).map_err(str::to_owned)?;
@@ -55,6 +57,8 @@ pub fn run() -> ExitCode {
         ["dot-events"] => crate::desktop::ProfileStore::open()
             .map_err(str::to_owned)
             .and_then(|store| dot::events::mcp::main_in(store.dir())),
+        #[cfg(target_os = "macos")]
+        ["notify", rest @ ..] => return crate::notify::cli::main(rest),
         [worker::WORKER_ARG] => {
             let r = worker::worker_main();
             if let Err(error) = &r {

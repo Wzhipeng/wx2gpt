@@ -6,7 +6,7 @@ This command is independent of Codex, Dot and the normal chat loop.
 
 ## Send a batch
 
-1. Quit the wx2gpt menu bar app and stop any other consumer of the same
+1. Quit the wx2gpt app (⌘Q) and stop any other consumer of the same
    WeChat binding. Do not send unrelated requests while a transfer is pending.
 2. Review the exact files you want to send. Each must be a regular file
    owned by you with no group or other permissions and only one hard link.
@@ -26,7 +26,7 @@ and does not run OpenClaw. From a source build use `target/release/wx2gpt`.
 4. Copy the newly printed `/receive CODE` line into the paired bot's chat
    within five minutes. Send it once as plain text without quoting.
 5. Check the actual items on your phone, including playback. Restart the
-   menu bar app or foreground gateway if you need normal chat again.
+   Mac app or foreground gateway if you need normal chat again.
 
 A confirmation works only for that running process. A stopped or expired
 offer cannot be resumed. Use Ctrl-C to cancel before confirming. Commands

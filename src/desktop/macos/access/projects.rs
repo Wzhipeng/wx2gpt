@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use objc2::rc::Retained;
-use objc2::{sel, DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSAlert, NSButton, NSPopUpButton, NSSearchField, NSTextField, NSView};
-use objc2_foundation::NSString;
+use objc2::{DefinedClass, MainThreadOnly};
+use objc2_app_kit::{NSAccessibility, NSAlert, NSButton, NSTextField, NSView};
 use serde_json::Value;
 
 use crate::codex::{self, Connection};
@@ -16,14 +15,16 @@ use crate::gateway::config;
 use crate::platform::{self, lock};
 use crate::redaction;
 
-use super::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
+use super::search::Entry;
+
+use crate::desktop::macos::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
 
 const MAX_CONVERSATIONS: usize = 2000;
 /// Revoke buttons and menu items for project grants use tags from here.
-pub(super) const PROJECT_TAG: isize = 1000;
+pub(in crate::desktop::macos) const PROJECT_TAG: isize = 1000;
 
 #[derive(Clone)]
-pub(super) struct Conversation {
+pub(in crate::desktop::macos) struct Conversation {
     id: String,
     cwd: String,
     label: String,
@@ -32,7 +33,7 @@ pub(super) struct Conversation {
 
 type InventoryResult = Result<Vec<Conversation>, &'static str>;
 
-pub(super) struct InventorySlot {
+pub(in crate::desktop::macos) struct InventorySlot {
     profile: desktop::Profile,
     result: Arc<Mutex<Option<InventoryResult>>>,
 }
@@ -81,71 +82,8 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
     Ok(out)
 }
 
-/// Prefer a contiguous title or folder match. Fall back to separate keywords
-/// only if there is no phrase match anywhere in the current inventory.
-fn matching_indices(list: &[Conversation], query: &str) -> Vec<usize> {
-    let phrase = query.trim().to_lowercase();
-    let mut exact = Vec::new();
-    let mut keywords = Vec::new();
-    for (index, conversation) in list.iter().enumerate() {
-        let label = conversation.label.to_lowercase();
-        let folder = conversation.cwd.to_lowercase();
-        if label.contains(&phrase) || folder.contains(&phrase) {
-            exact.push(index);
-        } else if exact.is_empty()
-            && phrase
-                .split_whitespace()
-                .all(|word| label.contains(word) || folder.contains(word))
-        {
-            keywords.push(index);
-        }
-    }
-    if exact.is_empty() {
-        keywords
-    } else {
-        exact
-    }
-}
-
-// The indices refer to a fixed snapshot, never to the next inventory refresh.
-pub(super) struct Picker {
-    list: Vec<Conversation>,
-    visible: Vec<usize>,
-    query: String,
-    popup: Retained<NSPopUpButton>,
-    search: Retained<NSSearchField>,
-    review: Retained<NSButton>,
-}
-
-impl Picker {
-    pub(super) fn update(&mut self) {
-        self.query = self.search.stringValue().to_string();
-        self.visible = matching_indices(&self.list, &self.query);
-        self.popup.removeAllItems();
-        for &index in &self.visible {
-            self.popup
-                .addItemWithTitle(&NSString::from_str(&self.list[index].label));
-        }
-        let found = !self.visible.is_empty();
-        if !found {
-            self.popup
-                .addItemWithTitle(&ns("No matching conversations"));
-        }
-        self.popup.setEnabled(found);
-        self.review.setEnabled(found);
-    }
-
-    fn selected(&self) -> Option<&Conversation> {
-        let index = usize::try_from(self.popup.indexOfSelectedItem()).ok()?;
-        if self.search.stringValue().to_string() != self.query {
-            return None;
-        }
-        self.list.get(*self.visible.get(index)?)
-    }
-}
-
 impl Controller {
-    pub(super) fn begin_grant(&self) {
+    pub(in crate::desktop::macos) fn begin_grant(&self) {
         let profile = self.meta();
         if profile.binding.is_none()
             || self.core().inventory.is_some()
@@ -173,7 +111,7 @@ impl Controller {
         self.refresh_menu(true);
     }
 
-    pub(super) fn poll_inventory(&self) {
+    pub(in crate::desktop::macos) fn poll_inventory(&self) {
         let Some(result) = self
             .core()
             .inventory
@@ -208,59 +146,42 @@ impl Controller {
 
     fn grant_dialog(&self, list: Vec<Conversation>, before: &desktop::Profile) {
         let mtm = self.mtm();
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 148.));
-        let search = NSSearchField::initWithFrame(mtm.alloc(), rect(0., 119., 460., 26.));
-        search.setPlaceholderString(Some(&ns("Search by project, conversation or folder")));
-        search.setSendsWholeSearchString(false);
-        search.setSendsSearchStringImmediately(true);
-        unsafe {
-            search.setTarget(Some(self.target()));
-            search.setAction(Some(sel!(filterConversations:)));
-        }
-        let popup =
-            NSPopUpButton::initWithFrame_pullsDown(mtm.alloc(), rect(-3., 80., 466., 30.), false);
-        let alias = NSTextField::new(mtm);
-        alias.setFrame(rect(0., 44., 460., 25.));
-        alias.setPlaceholderString(Some(&ns("WeChat alias, e.g. web (optional)")));
-        let text_replies = unsafe {
-            NSButton::checkboxWithTitle_target_action(
-                &ns("Send filtered text replies to WeChat"),
-                None,
-                None,
-                mtm,
-            )
-        };
-        text_replies.setFrame(rect(0., 8., 460., 22.));
-        view.addSubview(&search);
-        view.addSubview(&popup);
-        view.addSubview(&alias);
-        view.addSubview(&text_replies);
+        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 166.));
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&ns("Add a Codex conversation"));
         alert.setInformativeText(&ns(
             "Choose one conversation. An alias starts with a lowercase letter and uses up to 16 lowercase letters, numbers, hyphens or underscores. By default WeChat receives status only."
         ));
         let review = alert.addButtonWithTitle(&ns("Review"));
-        alert.addButtonWithTitle(&ns("Cancel"));
-        alert.setAccessoryView(Some(&view));
-        let mut picker = Picker {
-            list,
-            visible: Vec::new(),
-            query: String::new(),
-            popup,
-            search,
+        alert
+            .addButtonWithTitle(&ns("Cancel"))
+            .setKeyEquivalent(&ns("\u{1b}"));
+        // Search the project and title. The full path is never shown here.
+        let entries = list
+            .iter()
+            .map(|c| Entry {
+                label: c.label.clone(),
+                haystack: format!("{} {}", c.label, c.cwd),
+            })
+            .collect();
+        let below = self.install_picker(
+            &view,
+            166.,
+            entries,
+            "Search by project, conversation or folder",
             review,
-        };
-        picker.update();
-        *self.ivars().picker.borrow_mut() = Some(picker);
+        );
+        let alias = alias_field(mtm, below - 26.);
+        let text_replies = replies_checkbox(mtm, below - 58.);
+        view.addSubview(&alias);
+        view.addSubview(&text_replies);
+        alert.setAccessoryView(Some(&view));
         let action = self.run_modal(&alert);
-        let Some(picker) = self.ivars().picker.borrow_mut().take() else {
-            return;
-        };
+        let choice = self.take_picker_choice();
         if action != FIRST_BUTTON {
             return;
         }
-        let Some(conv) = picker.selected() else {
+        let Some(conv) = choice.and_then(|i| list.get(i)) else {
             return;
         };
         let typed = alias.stringValue().to_string().trim().to_owned();
@@ -296,7 +217,7 @@ impl Controller {
     /// Tags from `PROJECT_TAG` up address project grants. Tags are resolved
     /// through the aliases of the view the user clicked, never through the
     /// current list, so a stale view cannot revoke a different grant.
-    pub(super) fn revoke(&self, index: isize) {
+    pub(in crate::desktop::macos) fn revoke(&self, index: isize) {
         let rendered = self.ivars().rendered.borrow().clone();
         let alias = match index.checked_sub(PROJECT_TAG) {
             Some(i) => usize::try_from(i)
@@ -369,7 +290,7 @@ impl Controller {
 
     // Leave the current worker untouched while searching or cancelling. Only
     // reconnect if it was running and its permissions still match the review.
-    pub(super) fn change_access(
+    pub(in crate::desktop::macos) fn change_access(
         &self,
         before: &desktop::Profile,
         title: &str,
@@ -429,7 +350,7 @@ impl Controller {
 }
 
 /// Everything that stays reachable after removing one grant.
-pub(super) fn remaining_access(
+pub(in crate::desktop::macos) fn remaining_access(
     profile: &desktop::Profile,
     removed_grant: Option<&str>,
     removed_project: Option<&str>,
@@ -468,32 +389,31 @@ pub(super) fn remaining_access(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn filter_combines_terms_and_respects_the_folder() {
-        let c = Conversation {
-            id: String::new(),
-            cwd: "/work/sample/app".into(),
-            label: "app · Review usage".into(),
-            project: "app".into(),
-        };
-        let list = vec![c];
-        assert_eq!(matching_indices(&list, "SAMPLE review"), [0]);
-        assert!(matching_indices(&list, "review billing").is_empty());
-        assert_eq!(matching_indices(&list, ""), [0]);
-    }
+/// The optional alias field shared by both grant dialogs.
+pub(in crate::desktop::macos) fn alias_field(
+    mtm: objc2::MainThreadMarker,
+    y: f64,
+) -> Retained<NSTextField> {
+    let alias = NSTextField::new(mtm);
+    alias.setFrame(rect(0., y, 460., 24.));
+    alias.setPlaceholderString(Some(&ns("WeChat alias, e.g. web (optional)")));
+    alias.setAccessibilityLabel(Some(&ns("WeChat alias, e.g. web (optional)")));
+    alias
+}
 
-    #[test]
-    fn a_letter_in_a_path_cannot_override_a_matching_title() {
-        let list = ["B", "A"].map(|letter| Conversation {
-            id: String::new(),
-            cwd: "/work/sample/app".into(),
-            label: format!("app · Test {letter}"),
-            project: "app".into(),
-        });
-        assert_eq!(matching_indices(&list, "test A"), [1]);
-        assert_eq!(matching_indices(&list, "TEST"), [0, 1]);
-    }
+/// Off by default: WeChat receives status only.
+pub(in crate::desktop::macos) fn replies_checkbox(
+    mtm: objc2::MainThreadMarker,
+    y: f64,
+) -> Retained<NSButton> {
+    let check = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &ns("Send filtered text replies to WeChat"),
+            None,
+            None,
+            mtm,
+        )
+    };
+    check.setFrame(rect(0., y, 460., 22.));
+    check
 }

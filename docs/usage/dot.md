@@ -2,13 +2,13 @@
 
 ## Desktop: Dot through MCP Events (opt-in, experimental)
 
-The **Dot** tab lets Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that **you** configure. You need a workspace that is eligible for these features. Turning this on does not connect an existing Dot conversation.
+The **Dot** page lets Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that **you** configure. You need a workspace that is eligible for these features. Turning this on does not connect an existing Dot conversation.
 
 **Experimental:** this has been tested offline against a local signed receiver, not end to end with the live service. It is off by default and never turned on by an update. wx2gpt never sets up anything in the cloud, does not log in to any other service and reuses no tokens.
 
 ### Set up
 
-1. Pair WeChat. In the **Dot** tab choose **Turn On Dot…** and confirm. Choose **Start**.
+1. Pair WeChat. On the **Dot** page choose **Turn On Dot…** and confirm. Choose **Start**.
 2. In your OpenAI Tunnel, add a stdio MCP server that runs
 
    ```sh
@@ -19,7 +19,7 @@ The **Dot** tab lets Dot answer text you send with `/dot TEXT` or **menu → Dot
 3. Choose **Show Activation Code…**. Subscribe to the event `wx.requested` with webhook delivery and `{"activation_code": "<code>"}` as arguments. The code works once, within 10 minutes. Any wrong attempt uses it up. Showing a new code cancels the old one.
 4. Send `/dot Reply with READY` in WeChat. Dot gets the event and answers with the tool `wx_reply`.
 
-The tab shows three separate indicators, each only from what this Mac observed:
+Once Dot is on, the page shows three separate indicators, each only from what this Mac observed:
 
 - **Local event service**: the gateway runs with Dot on.
 - **Event subscription**: verified once the callback answered a signed challenge with the exact value. It expires after 24 hours unless refreshed.

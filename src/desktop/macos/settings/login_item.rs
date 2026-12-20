@@ -11,14 +11,14 @@ fn login_service() -> Option<Retained<AnyObject>> {
     unsafe { msg_send![cls, mainAppService] }
 }
 
-pub(super) fn login_enabled() -> bool {
+pub(in crate::desktop::macos) fn login_enabled() -> bool {
     login_service().is_some_and(|svc| {
         let status: isize = unsafe { msg_send![&*svc, status] };
         status == 1
     })
 }
 
-pub(super) fn set_login(enabled: bool) -> bool {
+pub(in crate::desktop::macos) fn set_login(enabled: bool) -> bool {
     let Some(svc) = login_service() else {
         return false;
     };

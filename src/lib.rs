@@ -5,6 +5,7 @@ pub mod codex;
 mod desktop;
 mod dot;
 mod gateway;
+mod notify;
 pub mod platform;
 mod redaction;
 mod share;

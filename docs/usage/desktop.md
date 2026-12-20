@@ -1,20 +1,35 @@
 # Desktop app (macOS)
 
-Run `wx2gpt` with no arguments, or open the packaged `wx2gpt.app`
-(`LSUIElement`, bundle id `org.wx2gpt.desktop`). It adds a menu bar item. Only
-one instance can run at a time. Close the window to keep the gateway running.
-Use **WX > Open wx2gpt…** to return. The interface starts in Simplified Chinese.
-Choose **English** in the window or WX menu. This preference is saved in macOS
-user defaults and never changes your pairing or grants.
+Run `wx2gpt` with no arguments, or open the packaged `wx2gpt.app` (bundle id
+`org.wx2gpt.desktop`). It is a regular app with a Dock icon, an app menu and
+one compact menu bar item (a chat-bubble symbol). Only one instance can run at
+a time.
+
+- **Closing the window keeps wx2gpt running.** The red close button and ⌘W
+  only hide the window. Click the Dock icon, open the app again, choose
+  **Open wx2gpt** in the menu bar item or the **Window** menu to bring the same
+  window back, also when it was minimized.
+- **Quit** (⌘Q, the app menu, the Dock menu or the menu bar item) stops the
+  gateway worker and the app.
+- The window can be resized from any edge or corner and zoomed with the green
+  button (default about 820 × 590 pt, minimum 660 × 510 pt). Its size and
+  position are restored on the next launch and moved back on screen if a
+  display was removed. Lists show more rows and longer names when there is
+  room.
+- The interface starts in Simplified Chinese. Use the language button at the
+  bottom of the sidebar (**English** / **简体中文**). This preference is saved in
+  macOS user defaults and never changes your pairing or grants.
 
 ## First launch
 
-Use the [source installer](../../README.md#install) or a trusted signed release. The **Conversations** tab checks the bundled Codex CLI and account without sending a model prompt. Sign in to Codex in ChatGPT and click **Check again** if needed. This check alone cannot verify model access.
+Use the [source installer](../../README.md#install) or a trusted signed release. Before pairing, the **Conversations** page shows a two-step welcome: it checks the bundled Codex CLI and account without sending a model prompt, then offers **Pair WeChat…**. Sign in to Codex in ChatGPT and click **Check again** if needed. This check alone cannot verify model access.
 
-- **Conversations** shows paired routes and lets you share or revoke an individual chat or a whole project. Click a command to copy it and send it in WeChat.
-- **Settings** holds four independent switches. Login, automatic connection and keep awake start off. Enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation Timing…** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
+The sidebar shows the connection status as an icon and text, a **Start** / **Stop** button and four pages:
+
+- **Conversations** lists the read-only safe chat, shared conversations and shared projects. Each row names its reply mode (**Status only** or **Filtered replies**) and its kind in text. Click a command to copy it and send it in WeChat; **Revoke…** removes a grant after a review. **Add Chat…** and **Share Project…** open searchable pickers.
 - **Dot** is the opt-in setup for Dot through MCP Events. See [Dot](dot.md).
-- **Quick guide** lets you repeat the Codex check. Send `菜单` (or `/menu` in English) to check WeChat, then `/ask safe Reply OK` to test a model response. Wait for the final answer.
+- **Settings** is grouped. **This Mac**: open at login, connect automatically and keep the Mac awake, all off by default; enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat**: reply language, conversation timing and [local notifications](notifications.md) (off by default). **Pairing**: **Forget Pairing…**, kept apart at the end. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation timing → Change…** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
+- **Guide** starts with what to type in WeChat: `菜单` (or `/menu` in English), a number to choose, `/ask safe Reply OK`, `/status` and `/leave`. Below that it repeats the Codex check for this Mac. Wait for the final answer.
 
 ## Pairing
 
@@ -50,10 +65,13 @@ Forgetting a pairing does not remove those original files.
   session with no tools. Its working directory is the empty private folder
   `~/.wx2gpt/desktop/chat`. Plain text you send from WeChat goes here, and
   the filtered answer is sent back.
-- **Projects** (opt-in): **Add Conversation…** lets you search your
+- **Projects** (opt-in): **Add Chat…** lets you search your
   local, non-archived Codex conversations for the current account. Each
-  entry shows its name and project folder. Pick one, set an alias or leave
-  it blank, choose **Review** and confirm the warning. **A granted
+  entry shows its number, project folder name and title. Typing filters the
+  list case-insensitively (phrase first, then separate words) without
+  contacting Codex again; the choice is kept while it still matches, and a
+  count line says how many match or how to clear the search. Pick one, set
+  an alias or leave it blank, choose **Review** and confirm the warning. **A granted
   conversation keeps its ORIGINAL Codex
   permissions, including tool use and file writes.** Grants are status-only
   unless you tick text replies. The app lists up to
@@ -63,7 +81,8 @@ Forgetting a pairing does not remove those original files.
   gateway stays stopped. Cancelling a review leaves the connection untouched.
   Grants belong to the paired account, so they
   stop applying if a different account pairs.
-- **Shared projects** (opt-in): **Share Project…** lists Codex projects
+- **Shared projects** (opt-in): **Share Project…** has the same search and
+  lists Codex projects
   for the current Codex account that have exactly one local folder, which
   still exists and does not overlap another project. The review shows the
   name, the exact folder, the current conversation count and that **future
@@ -77,32 +96,50 @@ Forgetting a pairing does not remove those original files.
   From the phone you can open, continue, start (`new`) and rename (`rename`,
   then `confirm`) conversations in a shared project. New conversations use a
   read-only sandbox with no approvals. Nothing can be deleted or approved
-  remotely. Revoking a project lists any access that remains.
+  remotely. Revoking a project lists any access that remains. Projects with
+  the same name also show their folder name and an ID suffix, in the list and
+  in the review.
 
-## WX menu
+## Menus
+
+The menu bar item has a short menu. Its tooltip and VoiceOver label read
+"wx2gpt" plus the status.
 
 | Item | What it does |
 | --- | --- |
 | Status line | Not paired, Stopped, Starting, Online, Offline (retrying), binding revoked, or stopped after an error. |
-| Start / Stop | Runs or stops the gateway worker. |
-| Projects | Grant or revoke conversations and shared projects. |
-| Conversation Timing… | Idle, menu, page size and notice preferences. Applies without a restart. |
-| WeChat Replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
-| Start Automatically at Launch | Opt-in. Starts the gateway when the app launches, if paired. |
-| Open at Login | Opt-in. Registers the app with `SMAppService` (main app). Requires the packaged app. |
-| Keep Mac Awake on Power Adapter | Opt-in. While the gateway runs, `/usr/bin/caffeinate -s -w PID` prevents idle system sleep on AC power only. Display sleep and screen lock still work. |
-| Forget Pairing... | After confirmation, removes the token, grants, the Dot subscription and state. |
-| Quit | Stops the gateway and quits. |
+| Open wx2gpt | Shows the window, also when it is hidden or minimized. |
+| Start / Stop, or Pair WeChat… | Runs or stops the gateway worker, or starts pairing. |
+| Settings… | Opens the Settings page. |
+| Quit wx2gpt | Stops the gateway and quits. |
+
+The app menu has **Open wx2gpt**, **Settings…** (⌘,), **Hide** (⌘H) and
+**Quit** (⌘Q). **Edit** keeps cut, copy, paste and select all for search fields
+and dialogs. **Window** has **Close** (⌘W, hides), **Minimize** (⌘M), **Zoom**
+and **Open wx2gpt**. All menus follow the interface language.
+
+Settings in detail:
+
+| Setting | What it does |
+| --- | --- |
+| Open wx2gpt at login | Opt-in. Registers the app with `SMAppService` (main app). Requires the packaged app. |
+| Connect automatically when wx2gpt opens | Opt-in. Starts the gateway when the app launches, if paired. |
+| Keep Mac awake on power adapter | Opt-in. While the gateway runs, `/usr/bin/caffeinate -s -w PID` prevents idle system sleep on AC power only. Display sleep and screen lock still work. |
+| WeChat replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
+| Conversation timing | Idle, menu, page size and notice preferences. Applies without a restart. |
+| Local notifications | Opt-in, off by default and after every new pairing. See [notifications](notifications.md). Takes effect immediately without a restart. |
+| Forget Pairing… | After confirmation, removes the token, grants, the Dot subscription and state. |
 
 The gateway runs as a child process (`wx2gpt desktop-worker`, internal). It
 reads its fixed configuration from `~/.wx2gpt/desktop` and the token from the
 Keychain. Nothing sensitive passes through its arguments or environment. It
 exits when the app quits or crashes, because its stdin closes. If polling
 fails, the gateway retries with backoff capped at 60 s. A revoked binding
-stops it, and the menu shows the reason. The menu app restarts a worker
+stops it, and the menu shows the reason. The app restarts a worker
 that crashes once. It stops on a second crash within one minute, explicit
-stop, revoked binding or configuration error. Quitting the menu app ends
-supervision. Neither messages nor partially completed tasks are replayed.
+stop, revoked binding or configuration error. Quitting the app ends
+supervision. The worker reads its settings once, reads the token, then
+checks the settings again and refuses to start if access changed meanwhile. Neither messages nor partially completed tasks are replayed.
 
 ## Files
 
@@ -113,11 +150,13 @@ supervision. Neither messages nor partially completed tasks are replayed.
   refresh time. The callback URL and signing secret are in the Keychain
   (service `org.wx2gpt.desktop.dot`). `dot-events.sock` is the owner-only
   socket used by `wx2gpt dot-events`.
+- `notify.sock` (only while the worker runs): the owner-only socket used by
+  `wx2gpt notify`. It refuses requests while notifications are off.
 - `state.json`: cursor and message-claim hashes.
 - `chat/`: the safe route's empty working directory.
 - `app.lock` and `gateway.lock` prevent duplicate apps and workers.
 
-When the menu app detects missing settings or changed access, it stops
+When the app detects missing settings or changed access, it stops
 the old worker. Review the pairing and grants before restarting. Changes
 to login, auto-start or power settings do not revoke access. See the
 [checkpoint upgrade notes](../security.md#gateway-delivery-semantics-at-most-once).

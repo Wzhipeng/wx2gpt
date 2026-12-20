@@ -87,6 +87,10 @@ pub struct Profile {
     /// them never restarts or stops the worker.
     #[serde(default)]
     pub timing: Timing,
+    /// Opt-in local notifications (`wx2gpt notify --stdin`). Off by default,
+    /// for existing profiles and after every new pairing.
+    #[serde(default)]
+    pub notifications: bool,
 }
 
 impl Default for Profile {
@@ -101,6 +105,7 @@ impl Default for Profile {
             phone_english: false,
             dot_events: false,
             timing: Timing::default(),
+            notifications: false,
         }
     }
 }
@@ -126,6 +131,7 @@ impl Profile {
                 None => {
                     !self.auto_start
                         && !self.dot_events
+                        && !self.notifications
                         && self.grants.is_empty()
                         && self.project_grants.is_empty()
                 }
@@ -133,8 +139,23 @@ impl Profile {
     }
 }
 
+#[derive(Clone)]
 pub struct ProfileStore {
     dir: PathBuf,
+}
+
+/// Rechecks desktop.json before each notification, so turning the switch
+/// off, forgetting or re-pairing takes effect immediately.
+pub struct NotifyGate {
+    pub store: ProfileStore,
+    pub bot: String,
+    pub owner: String,
+}
+
+impl crate::notify::Gate for NotifyGate {
+    fn allowed(&self) -> bool {
+        self.store.notifications_allowed(&self.bot, &self.owner)
+    }
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), &'static str> {
@@ -222,6 +243,7 @@ impl ProfileStore {
         meta.project_grants.clear();
         meta.auto_start = false;
         meta.dot_events = false;
+        meta.notifications = false;
         if let Err(e) = self.save(&meta) {
             let _ = secrets.delete(&c.bot);
             return Err(e);
@@ -255,6 +277,27 @@ impl ProfileStore {
         let mut meta = self.load()?;
         meta.dot_events = enabled && meta.binding.is_some();
         self.save(&meta)
+    }
+
+    /// Notifications stay off unless paired. The worker rechecks this before
+    /// every notification, so changing it needs no restart and never
+    /// interrupts phone work.
+    pub fn set_notifications(&self, enabled: bool) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        meta.notifications = enabled && meta.binding.is_some();
+        self.save(&meta)
+    }
+
+    /// True only while notifications are on for exactly this bot and owner.
+    /// The worker rechecks this before every notification.
+    pub fn notifications_allowed(&self, bot: &str, owner: &str) -> bool {
+        self.load().is_ok_and(|meta| {
+            meta.notifications
+                && meta
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.bot == bot && b.owner == owner)
+        })
     }
 
     /// Saves validated preferences atomically. Access is unchanged.
@@ -292,6 +335,23 @@ impl ProfileStore {
     /// owner's grants, all re-validated. Fails closed on any problem.
     pub fn worker_setup(&self, secrets: &dyn Secrets) -> Result<GatewaySetup, String> {
         let meta = self.load().map_err(str::to_owned)?;
+        self.setup_from(&meta, secrets)
+    }
+
+    /// One settings snapshot for the whole worker start. Reading the token
+    /// can wait on a Keychain prompt, so access is checked again afterwards
+    /// and the start fails if the binding or permissions changed meanwhile.
+    pub fn worker_start(&self, secrets: &dyn Secrets) -> Result<(Profile, GatewaySetup), String> {
+        let meta = self.load().map_err(str::to_owned)?;
+        let setup = self.setup_from(&meta, secrets)?;
+        let now = self.load().map_err(str::to_owned)?;
+        if !meta.same_access(&now) {
+            return Err("settings changed while starting".into());
+        }
+        Ok((meta, setup))
+    }
+
+    fn setup_from(&self, meta: &Profile, secrets: &dyn Secrets) -> Result<GatewaySetup, String> {
         let b = meta.binding.clone().ok_or("not paired")?;
         let token = secrets.get(&b.bot).map_err(str::to_owned)?;
         let account = Account::new(b.bot.clone(), b.owner.clone(), token, String::new())
@@ -342,6 +402,7 @@ impl ProfileStore {
             },
             dot_enabled: false,
             dot_events: None,
+            notify: None,
             default_alias: Some(SAFE_ALIAS.to_owned()),
             account,
             state_dir: self.dir.clone(),
