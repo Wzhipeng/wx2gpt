@@ -9,4 +9,4 @@ pub mod worker;
 pub use keychain::Keychain;
 #[cfg(target_os = "macos")]
 pub use macos::run;
-pub use profile::{suggest_alias, Profile, ProfileStore};
+pub use profile::{Profile, ProfileStore, MAX_GRANTS, SAFE_ALIAS};

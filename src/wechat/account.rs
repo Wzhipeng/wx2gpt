@@ -15,6 +15,16 @@ pub struct Account {
 }
 
 impl Account {
+    /// Transfer an explicitly selected local account directly to Keychain pairing.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn into_pairing(self) -> super::pairing::Confirmed {
+        super::pairing::Confirmed {
+            bot: self.bot,
+            owner: self.owner,
+            token: self.token,
+        }
+    }
+
     pub(super) fn authorization(&self) -> Result<HeaderValue, reqwest::header::InvalidHeaderValue> {
         let mut value = HeaderValue::from_str(&format!("Bearer {}", self.token))?;
         value.set_sensitive(true);

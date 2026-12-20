@@ -8,8 +8,9 @@ pub const HELP: &str = "wx2gpt commands:\n\
 /use ALIAS - send plain text to ALIAS for 15 minutes\n\
 /leave - stop sending plain text to the selected route\n\
 /steer ALIAS CODE TEXT - guide a running managed turn\n\
-/stop ALIAS CODE - interrupt a running managed turn\n\
-/dot TEXT - hand TEXT to the local Dot agent (if enabled)";
+/stop ALIAS CODE - interrupt a running managed turn";
+
+pub const DOT_HELP: &str = "/dot TEXT - hand TEXT to the local Dot agent";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {

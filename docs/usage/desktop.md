@@ -2,11 +2,14 @@
 
 Run `wx2gpt` with no arguments, or open the packaged `wx2gpt.app`
 (`LSUIElement`, bundle id `org.wx2gpt.desktop`). It adds a menu bar item. Only
-one instance can run at a time.
+one instance can run at a time. Close the window to keep the gateway running.
+Use **WX > Open wx2gpt…** to return. The interface starts in Simplified Chinese.
+Choose **English** in the window or WX menu. This preference is saved in macOS
+user defaults and never changes your pairing or grants.
 
 ## Pairing
 
-On first launch, or from **Pair WeChat...**, a window shows a QR code. Scan it
+Choose **Pair WeChat…** in the window to show a QR code. Scan it
 with WeChat on your phone and confirm there. If WeChat asks for a
 verification code, enter it in the secure prompt. Before anything is saved,
 wx2gpt asks for a final local confirmation with a safety warning. Choosing
@@ -24,20 +27,30 @@ wx2gpt asks for a final local confirmation with a safety warning. Choosing
 - WeChat is polled only while the gateway is started. Nothing polls while
   the app is unpaired, except the QR status during pairing.
 
+If a local OpenClaw account index exists, **Use Existing Bot…** offers a one-time
+import. Stop other consumers first. After local confirmation the app validates
+the single account, locks the binding and saves the token to Keychain. It leaves
+the original files alone. It never imports a project grant or CLI checkpoint.
+Forgetting a pairing does not remove those original files.
+
 ## Routes
 
 - **safe** (always present, the default): a managed, read-only Codex
   session with no tools. Its working directory is the empty private folder
   `~/.wx2gpt/desktop/chat`. Plain text you send from WeChat goes here, and
   the filtered answer is sent back.
-- **Projects** (opt-in): **Projects > Grant a Conversation...** lists your
+- **Projects** (opt-in): **Add Conversation…** lets you search your
   local, non-archived Codex conversations for the current account. Each
-  entry shows its name and project folder. Pick one, set an alias, and
-  confirm the warning. **A granted conversation keeps its ORIGINAL Codex
+  entry shows its name and project folder. Pick one, set an alias or leave
+  it blank, choose **Review** and confirm the warning. **A granted
+  conversation keeps its ORIGINAL Codex
   permissions, including tool use and file writes.** Grants are status-only
   unless you tick text replies. The app lists up to
-  2,000 indexed conversations and allows 16 grants at a time. Grants and
-  revocations are possible only while the gateway is stopped. Grants belong to the paired account, so they
+  2,000 indexed conversations and allows 16 grants at a time. Confirming a
+  change stops and restarts an active worker,
+  clears the phone selection and may interrupt pending replies. A stopped
+  gateway stays stopped. Cancelling a review leaves the connection untouched.
+  Grants belong to the paired account, so they
   stop applying if a different account pairs.
 
 ## Menu

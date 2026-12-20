@@ -1,3 +1,4 @@
+use super::grants::suggest_alias;
 use super::*;
 use crate::platform::lock;
 use crate::platform::private_fs::testdir::TempDir;
@@ -79,6 +80,8 @@ fn pairing_isolation_and_forget() {
     assert_eq!(setup.default_alias.as_deref(), Some(SAFE_ALIAS));
     let aliases: Vec<&str> = setup.routes.iter().map(|r| r.alias.as_str()).collect();
     assert_eq!(aliases, ["safe", "web"]);
+    assert_eq!(d.load().unwrap().available_alias("Web"), "web-2");
+    assert_eq!(d.load().unwrap().available_alias("Safe"), "project");
     assert!(setup.routes[0].allow_text_reply && setup.routes[0].mode == RouteMode::Managed);
     assert!(!setup.dot_enabled);
 

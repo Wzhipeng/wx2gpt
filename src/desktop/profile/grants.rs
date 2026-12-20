@@ -6,9 +6,24 @@ use crate::wechat::checkpoint;
 
 use super::{Grant, Profile, ProfileStore, SAFE_ALIAS};
 
-pub(super) const MAX_GRANTS: usize = 16;
+pub const MAX_GRANTS: usize = 16;
 
 impl Profile {
+    /// Disambiguate conversations in the same folder while staying within the alias limit.
+    pub fn available_alias(&self, project: &str) -> String {
+        let base = suggest_alias(project);
+        let grants = self.active_grants();
+        let mut alias = base.clone();
+        for n in 2..=grants.len() + 1 {
+            if grants.iter().all(|g| g.alias != alias) {
+                break;
+            }
+            let suffix = format!("-{n}");
+            alias = format!("{}{suffix}", &base[..base.len().min(16 - suffix.len())]);
+        }
+        alias
+    }
+
     /// Grants that belong to the current binding's owner (others are inert).
     pub fn active_grants(&self) -> Vec<&Grant> {
         let Some(b) = &self.binding else {

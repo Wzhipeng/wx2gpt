@@ -4,9 +4,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use objc2::MainThreadOnly;
-use objc2_app_kit::{NSAlert, NSAlertStyle, NSButton, NSPopUpButton, NSTextField, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2::rc::Retained;
+use objc2::{sel, DefinedClass, MainThreadOnly};
+use objc2_app_kit::{NSAlert, NSButton, NSPopUpButton, NSSearchField, NSTextField, NSView};
+use objc2_foundation::NSString;
 use serde_json::Value;
 
 use crate::codex::{self, Connection};
@@ -15,13 +16,9 @@ use crate::gateway::config;
 use crate::platform::{self, lock};
 use crate::redaction;
 
-use super::{Controller, FIRST_BUTTON, STATE_ON};
+use super::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
 
 const MAX_CONVERSATIONS: usize = 2000;
-
-const GRANT_WARNING: &str = "This conversation keeps its ORIGINAL Codex permissions, including any tool use and file writes it was allowed. \
-Anything sent from WeChat with /ask or /use runs there with those permissions.\n\n\
-Replies are status-only unless you enable filtered text replies below.";
 
 #[derive(Clone)]
 pub(super) struct Conversation {
@@ -31,7 +28,12 @@ pub(super) struct Conversation {
     project: String,
 }
 
-pub(super) type InventorySlot = Arc<Mutex<Option<Result<Vec<Conversation>, &'static str>>>>;
+type InventoryResult = Result<Vec<Conversation>, &'static str>;
+
+pub(super) struct InventorySlot {
+    profile: desktop::Profile,
+    result: Arc<Mutex<Option<InventoryResult>>>,
+}
 
 fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
     let conn = Connection::spawn(false).map_err(|_| "Codex is unavailable")?;
@@ -52,7 +54,7 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
                             .filter(|s| !s.trim().is_empty())
                     })
                     .map(|s| redaction::terminal_safe(s, 60))
-                    .unwrap_or_else(|| "(untitled)".to_owned());
+                    .unwrap_or_else(|| tr("(untitled)").to_owned());
                 let project = Path::new(cwd)
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -77,152 +79,319 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
     Ok(out)
 }
 
+/// Prefer a contiguous title or folder match. Fall back to separate keywords
+/// only if there is no phrase match anywhere in the current inventory.
+fn matching_indices(list: &[Conversation], query: &str) -> Vec<usize> {
+    let phrase = query.trim().to_lowercase();
+    let mut exact = Vec::new();
+    let mut keywords = Vec::new();
+    for (index, conversation) in list.iter().enumerate() {
+        let label = conversation.label.to_lowercase();
+        let folder = conversation.cwd.to_lowercase();
+        if label.contains(&phrase) || folder.contains(&phrase) {
+            exact.push(index);
+        } else if exact.is_empty()
+            && phrase
+                .split_whitespace()
+                .all(|word| label.contains(word) || folder.contains(word))
+        {
+            keywords.push(index);
+        }
+    }
+    if exact.is_empty() {
+        keywords
+    } else {
+        exact
+    }
+}
+
+// The indices refer to a fixed snapshot, never to the next inventory refresh.
+pub(super) struct Picker {
+    list: Vec<Conversation>,
+    visible: Vec<usize>,
+    query: String,
+    popup: Retained<NSPopUpButton>,
+    search: Retained<NSSearchField>,
+    review: Retained<NSButton>,
+}
+
+impl Picker {
+    pub(super) fn update(&mut self) {
+        self.query = self.search.stringValue().to_string();
+        self.visible = matching_indices(&self.list, &self.query);
+        self.popup.removeAllItems();
+        for &index in &self.visible {
+            self.popup
+                .addItemWithTitle(&NSString::from_str(&self.list[index].label));
+        }
+        let found = !self.visible.is_empty();
+        if !found {
+            self.popup
+                .addItemWithTitle(&ns("No matching conversations"));
+        }
+        self.popup.setEnabled(found);
+        self.review.setEnabled(found);
+    }
+
+    fn selected(&self) -> Option<&Conversation> {
+        let index = usize::try_from(self.popup.indexOfSelectedItem()).ok()?;
+        if self.search.stringValue().to_string() != self.query {
+            return None;
+        }
+        self.list.get(*self.visible.get(index)?)
+    }
+}
+
 impl Controller {
     pub(super) fn begin_grant(&self) {
-        if self.worker_running() {
+        let profile = self.meta();
+        if profile.binding.is_none()
+            || self.core().inventory.is_some()
+            || self.ivars().in_modal.get()
+        {
+            return;
+        }
+        if profile.active_grants().len() >= desktop::MAX_GRANTS {
             self.alert(
-                "Stop wx2gpt first",
-                "Project grants can only change while wx2gpt is stopped.",
+                "Conversation limit reached",
+                "Revoke one of the 16 conversations to add another.",
                 false,
             );
             return;
         }
-        if self.core().inventory.is_some() {
-            return;
-        }
-        let slot: InventorySlot = Arc::new(Mutex::new(None));
-        self.core_mut().inventory = Some(slot.clone());
+        let result = Arc::new(Mutex::new(None));
+        self.core_mut().inventory = Some(InventorySlot {
+            profile,
+            result: result.clone(),
+        });
         thread::spawn(move || {
-            let r = load_conversations();
-            *lock(&slot) = Some(r);
+            let list = load_conversations();
+            *lock(&result) = Some(list);
         });
         self.refresh_menu(true);
     }
 
     pub(super) fn poll_inventory(&self) {
-        let Some(slot) = self.core().inventory.clone() else {
+        let Some(result) = self
+            .core()
+            .inventory
+            .as_ref()
+            .and_then(|slot| lock(&slot.result).take())
+        else {
             return;
         };
-        let Some(result) = lock(&slot).take() else {
+        let Some(slot) = self.core_mut().inventory.take() else {
             return;
         };
-        self.core_mut().inventory = None;
         self.refresh_menu(true);
-        match result {
+        let before = slot.profile;
+        if !before.same_access(&self.meta()) {
+            return;
+        }
+        let mut list = match result {
+            Ok(list) => list,
             Err(e) => {
                 self.alert("Could not load conversations", e, false);
+                return;
             }
-            Ok(list) if list.is_empty() => {
-                self.alert("No conversations", "No local, non-archived Codex conversations with an existing folder were found.", false);
-            }
-            Ok(list) => self.grant_dialog(&list),
-        }
-    }
-
-    fn grant_dialog(&self, list: &[Conversation]) {
-        if self.worker_running() {
+        };
+        let grants = before.active_grants();
+        list.retain(|c| !grants.iter().any(|g| g.thread_id == c.id));
+        if list.is_empty() {
+            self.alert("No conversations to add", "Open a local, non-archived conversation in Codex. Already granted conversations are hidden.", false);
             return;
         }
+        self.grant_dialog(list, &before);
+    }
+
+    fn grant_dialog(&self, list: Vec<Conversation>, before: &desktop::Profile) {
         let mtm = self.mtm();
-        let view = NSView::initWithFrame(
-            mtm.alloc(),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(380.0, 96.0)),
-        );
-        let popup = NSPopUpButton::initWithFrame_pullsDown(
-            mtm.alloc(),
-            NSRect::new(NSPoint::new(0.0, 64.0), NSSize::new(380.0, 28.0)),
-            false,
-        );
-        for c in list {
-            popup.addItemWithTitle(&NSString::from_str(&c.label));
+        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 148.));
+        let search = NSSearchField::initWithFrame(mtm.alloc(), rect(0., 119., 460., 26.));
+        search.setPlaceholderString(Some(&ns("Search by project, conversation or folder")));
+        search.setSendsWholeSearchString(false);
+        search.setSendsSearchStringImmediately(true);
+        unsafe {
+            search.setTarget(Some(self.target()));
+            search.setAction(Some(sel!(filterConversations:)));
         }
+        let popup =
+            NSPopUpButton::initWithFrame_pullsDown(mtm.alloc(), rect(-3., 80., 466., 30.), false);
         let alias = NSTextField::new(mtm);
-        alias.setFrame(NSRect::new(
-            NSPoint::new(0.0, 34.0),
-            NSSize::new(200.0, 24.0),
-        ));
-        alias.setPlaceholderString(Some(&NSString::from_str("alias, e.g. web")));
+        alias.setFrame(rect(0., 44., 460., 25.));
+        alias.setPlaceholderString(Some(&ns("WeChat alias, e.g. web (optional)")));
         let text_replies = unsafe {
             NSButton::checkboxWithTitle_target_action(
-                &NSString::from_str("Send filtered text replies (default: status only)"),
+                &ns("Send filtered text replies to WeChat"),
                 None,
                 None,
                 mtm,
             )
         };
-        text_replies.setFrame(NSRect::new(
-            NSPoint::new(0.0, 4.0),
-            NSSize::new(380.0, 22.0),
-        ));
+        text_replies.setFrame(rect(0., 8., 460., 22.));
+        view.addSubview(&search);
         view.addSubview(&popup);
         view.addSubview(&alias);
         view.addSubview(&text_replies);
-
-        let a = NSAlert::new(mtm);
-        a.setAlertStyle(NSAlertStyle::Critical);
-        a.setMessageText(&NSString::from_str("Grant a Codex conversation"));
-        a.setInformativeText(&NSString::from_str(GRANT_WARNING));
-        a.addButtonWithTitle(&NSString::from_str("Grant"));
-        a.addButtonWithTitle(&NSString::from_str("Cancel"));
-        a.setAccessoryView(Some(&view));
-        if self.run_modal(&a) != FIRST_BUTTON {
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&ns("Add a Codex conversation"));
+        alert.setInformativeText(&ns(
+            "Choose one conversation. An alias starts with a lowercase letter and uses up to 16 lowercase letters, numbers, hyphens or underscores. By default WeChat receives status only."
+        ));
+        let review = alert.addButtonWithTitle(&ns("Review"));
+        alert.addButtonWithTitle(&ns("Cancel"));
+        alert.setAccessoryView(Some(&view));
+        let mut picker = Picker {
+            list,
+            visible: Vec::new(),
+            query: String::new(),
+            popup,
+            search,
+            review,
+        };
+        picker.update();
+        *self.ivars().picker.borrow_mut() = Some(picker);
+        let action = self.run_modal(&alert);
+        let Some(picker) = self.ivars().picker.borrow_mut().take() else {
+            return;
+        };
+        if action != FIRST_BUTTON {
             return;
         }
-        let idx = popup.indexOfSelectedItem();
-        let Some(conv) = usize::try_from(idx).ok().and_then(|i| list.get(i)) else {
+        let Some(conv) = picker.selected() else {
             return;
         };
         let typed = alias.stringValue().to_string().trim().to_owned();
-        let alias_name = if typed.is_empty() {
-            desktop::suggest_alias(&conv.project)
+        let name = if typed.is_empty() {
+            before.available_alias(&conv.project)
         } else {
             typed
         };
-        let r = self.core().desktop.add_grant(
-            &alias_name,
-            &conv.id,
-            &conv.cwd,
-            text_replies.state() == STATE_ON,
-        );
-        match r {
-            Ok(()) => {
-                self.alert(
-                    "Granted",
-                    &format!("Use /ask {alias_name} TEXT or /use {alias_name} in WeChat after you start wx2gpt."),
-                    false,
-                );
-            }
-            Err(e) => {
-                self.alert("Not granted", e, false);
-            }
+        if !config::valid_alias(&name)
+            || name == desktop::SAFE_ALIAS
+            || before.active_grants().iter().any(|g| g.alias == name)
+        {
+            self.alert("Choose another alias", "Use a unique alias starting with a lowercase letter. Leave it empty for an automatic suggestion.", false);
+            return;
         }
-        self.refresh_menu(true);
+        let text = text_replies.state() == STATE_ON;
+        let mode = if text {
+            "Filtered text replies"
+        } else {
+            "Status only"
+        };
+        let folder = redaction::terminal_safe(&conv.cwd, 260);
+        let description = format!(
+            "{}\n{}\n\n/use {name}  ·  {}\n\n{}",
+            conv.label, folder, tr(mode),
+            tr("Messages from your WeChat account will run with this conversation’s full Codex permissions, including any tools and file writes. Status-only mode still runs the task.")
+        );
+        self.change_access(before, "Grant this conversation?", &description, |store| {
+            store.add_grant(&name, &conv.id, &conv.cwd, text)
+        });
     }
 
     pub(super) fn revoke(&self, index: isize) {
-        if self.worker_running() {
+        let before = self.meta();
+        let Some(alias) = usize::try_from(index)
+            .ok()
+            .and_then(|i| before.active_grants().get(i).map(|g| g.alias.clone()))
+        else {
+            return;
+        };
+        let details = format!(
+            "/use {alias}\n\n{}",
+            tr("WeChat will lose access. Tasks already submitted to Codex can still run.")
+        );
+        self.change_access(&before, "Revoke access?", &details, |store| {
+            store.revoke_grant(&alias)
+        });
+    }
+
+    // Leave the current worker untouched while searching or cancelling. Only
+    // reconnect if it was running and its permissions still match the review.
+    fn change_access(
+        &self,
+        before: &desktop::Profile,
+        title: &str,
+        details: &str,
+        change: impl FnOnce(&desktop::ProfileStore) -> Result<(), &'static str>,
+    ) {
+        let running = self.worker_running();
+        let mut info = details.to_owned();
+        if running {
+            info.push_str("\n\n");
+            info.push_str(tr(
+                "Continuing reconnects WeChat, clears /use and may interrupt pending replies.",
+            ));
+        }
+        if !self.alert(title, &info, true) {
+            return;
+        }
+        let restart = running && self.worker_running();
+        if !before.same_access(&self.meta())
+            || (restart
+                && self
+                    .core()
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| !before.same_access(&w.started_with)))
+        {
+            self.refresh_menu(true);
             self.alert(
-                "Stop wx2gpt first",
-                "Project grants can only change while wx2gpt is stopped.",
+                "Access changed",
+                "Review the current settings and try again.",
                 false,
             );
             return;
         }
-        let meta = self.meta();
-        let Some(g) = usize::try_from(index)
-            .ok()
-            .and_then(|i| meta.active_grants().get(i).map(|g| g.alias.clone()))
-        else {
+        if restart {
+            self.stop_worker();
+        }
+        if !before.same_access(&self.meta()) {
+            self.alert(
+                "Access changed",
+                "Review the current settings before starting.",
+                false,
+            );
             return;
-        };
-        if self.alert(
-            "Revoke access?",
-            &format!("WeChat will no longer reach the conversation granted as \"{g}\"."),
-            true,
-        ) {
-            let r = self.core().desktop.revoke_grant(&g);
-            self.report(r);
+        }
+        let result = change(&self.core().desktop);
+        if let Err(e) = result {
+            self.alert("Could not update access", e, false);
+        } else if restart {
+            self.start_worker();
         }
         self.refresh_menu(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filter_combines_terms_and_respects_the_folder() {
+        let c = Conversation {
+            id: String::new(),
+            cwd: "/work/sample/app".into(),
+            label: "app · Review usage".into(),
+            project: "app".into(),
+        };
+        let list = vec![c];
+        assert_eq!(matching_indices(&list, "SAMPLE review"), [0]);
+        assert!(matching_indices(&list, "review billing").is_empty());
+        assert_eq!(matching_indices(&list, ""), [0]);
+    }
+
+    #[test]
+    fn a_letter_in_a_path_cannot_override_a_matching_title() {
+        let list = ["B", "A"].map(|letter| Conversation {
+            id: String::new(),
+            cwd: "/work/sample/app".into(),
+            label: format!("app · Test {letter}"),
+            project: "app".into(),
+        });
+        assert_eq!(matching_indices(&list, "test A"), [1]);
+        assert_eq!(matching_indices(&list, "TEST"), [0, 1]);
     }
 }

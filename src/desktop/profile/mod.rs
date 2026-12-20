@@ -8,7 +8,7 @@
 //! - `chat/`: empty private working directory for the managed "safe" route.
 
 mod grants;
-pub use grants::suggest_alias;
+pub use grants::MAX_GRANTS;
 
 use std::fs;
 use std::io::ErrorKind;

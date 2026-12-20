@@ -4,11 +4,14 @@
 //! background threads and are picked up by a 0.5 s timer. The gateway runs
 //! in a separate worker process that stops when this app quits or crashes.
 
+mod language;
 mod login_item;
+use language::{ns, tr};
 mod menu;
 mod pairing_window;
 mod projects;
 mod qr_image;
+mod window;
 
 use login_item::{login_enabled, set_login};
 use pairing_window::PairingState;
@@ -20,11 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSImageView, NSMenuItem,
-    NSStatusBar, NSStatusItem, NSTextField, NSWindow,
+    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSButton, NSImageView, NSMenuItem, NSStatusBar, NSStatusItem, NSTextField, NSWindow,
 };
 use objc2_foundation::{
     NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
@@ -50,6 +53,8 @@ struct AppState {
 pub struct Ivars {
     core: RefCell<AppState>,
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
+    window: RefCell<Option<Retained<NSWindow>>>,
+    picker: RefCell<Option<projects::Picker>>,
     pair_window: RefCell<Option<Retained<NSWindow>>>,
     pair_image: RefCell<Option<Retained<NSImageView>>>,
     pair_label: RefCell<Option<Retained<NSTextField>>>,
@@ -67,7 +72,45 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Controller {}
 
+    unsafe impl NSApplicationDelegate for Controller {
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        #[allow(non_snake_case)]
+        fn applicationShouldHandleReopen_hasVisibleWindows(&self, _app: &NSApplication, _visible: bool) -> bool {
+            self.show_window();
+            false
+        }
+    }
+
     impl Controller {
+        #[unsafe(method(toggleLanguage:))]
+        fn toggle_language_action(&self, _sender: Option<&AnyObject>) {
+            language::toggle();
+            self.install_shortcuts();
+            self.refresh_menu(true);
+        }
+
+        #[unsafe(method(showWindow:))]
+        fn show_window_action(&self, _sender: Option<&AnyObject>) {
+            self.show_window();
+        }
+
+        #[unsafe(method(importBinding:))]
+        fn import_action(&self, _sender: Option<&AnyObject>) {
+            self.import_binding();
+        }
+
+        #[unsafe(method(filterConversations:))]
+        fn filter_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(picker) = self.ivars().picker.borrow_mut().as_mut() {
+                picker.update();
+            }
+        }
+
+        #[unsafe(method(removeGrant:))]
+        fn remove_grant_action(&self, sender: &NSButton) {
+            self.revoke(sender.tag());
+        }
+
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.on_tick();
@@ -155,6 +198,8 @@ impl Controller {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             core: RefCell::new(core),
             status_item: RefCell::new(None),
+            window: RefCell::new(None),
+            picker: RefCell::new(None),
             pair_window: RefCell::new(None),
             pair_image: RefCell::new(None),
             pair_label: RefCell::new(None),
@@ -192,12 +237,12 @@ impl Controller {
     fn alert(&self, title: &str, text: &str, confirm: bool) -> bool {
         let mtm = self.mtm();
         let a = NSAlert::new(mtm);
-        a.setMessageText(&NSString::from_str(title));
-        a.setInformativeText(&NSString::from_str(text));
+        a.setMessageText(&ns(title));
+        a.setInformativeText(&ns(text));
         if confirm {
             a.setAlertStyle(NSAlertStyle::Critical);
-            a.addButtonWithTitle(&NSString::from_str("Continue"));
-            a.addButtonWithTitle(&NSString::from_str("Cancel"));
+            a.addButtonWithTitle(&ns("Continue"));
+            a.addButtonWithTitle(&ns("Cancel"));
         }
         self.run_modal(&a) == FIRST_BUTTON
     }
@@ -314,6 +359,8 @@ pub fn run() -> Result<(), String> {
         },
     );
 
+    app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
+    controller.install_shortcuts();
     let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
     if let Some(button) = status_item.button(mtm) {
         button.setTitle(&NSString::from_str("WX"));
@@ -335,8 +382,9 @@ pub fn run() -> Result<(), String> {
     // Auto-start only for a confirmed pairing with the persistent opt-in.
     if meta.binding.is_some() && meta.auto_start {
         controller.start_worker();
-    } else if meta.binding.is_none() {
-        controller.begin_pairing();
+    }
+    if !meta.auto_start || !login_enabled() {
+        controller.show_window();
     }
 
     app.run();

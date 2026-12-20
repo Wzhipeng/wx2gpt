@@ -105,6 +105,10 @@ impl Gateway {
             }
             Command::Unknown => self.say(&context, "Unknown command. Send /help."),
             Command::Usage(u) => self.say(&context, u),
+            Command::Help if self.dot.is_some() => self.say(
+                &context,
+                &format!("{}\n{}", commands::HELP, commands::DOT_HELP),
+            ),
             Command::Help => self.say(&context, commands::HELP),
             Command::Routes => self.say(&context, &self.routes_text()),
             Command::Status(None) => {
@@ -140,6 +144,15 @@ impl Gateway {
             return "No routes configured.".into();
         }
         let mut out = String::from("Routes:");
+        if let Some(default) = self.default_alias.as_deref() {
+            let active = plain_target(&mut lock(&self.selection), Some(default), SystemTime::now());
+            if let Some(alias) = active {
+                out.push_str(&format!(
+                    "\nPlain text goes to [{alias}]. /leave returns to [{default}]."
+                ));
+            }
+            out.push_str("\nSend /use ALIAS to select a conversation for 15 minutes.");
+        }
         for s in &self.routes {
             let kind = match s.config.mode {
                 RouteMode::Managed => "managed, read-only",
@@ -187,7 +200,7 @@ impl Gateway {
 
     fn dot_enqueue(&self, text: String, context: String) {
         let Some(hub) = &self.dot else {
-            self.say(&context, "[dot] disabled.");
+            self.say(&context, "[dot] No local agent connected. Cloud Dot is not connected through wx2gpt. Send /projects for available conversations.");
             return;
         };
         match hub.enqueue(text, context.clone(), platform::now_ms()) {

@@ -1,20 +1,54 @@
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{sel, DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
 use objc2_foundation::NSString;
 
 use crate::desktop::worker::Health;
 
-use super::{login_item::login_enabled, Controller, STATE_OFF, STATE_ON};
+use super::{language, login_item::login_enabled, tr, Controller, STATE_OFF, STATE_ON};
 
 impl Controller {
+    // An accessory app has no default Edit menu. Route standard key equivalents
+    // through the responder chain so users can paste a search term or alias.
+    pub(super) fn install_shortcuts(&self) {
+        let mtm = self.mtm();
+        let main = NSMenu::new(mtm);
+        let root = self.item("wx2gpt", None, true);
+        let app = NSMenu::new(mtm);
+        let quit = self.item("Quit wx2gpt", Some(sel!(quit:)), true);
+        quit.setKeyEquivalent(&NSString::from_str("q"));
+        app.addItem(&quit);
+        root.setSubmenu(Some(&app));
+        main.addItem(&root);
+        let edit = self.item("Edit", None, true);
+        let items = NSMenu::new(mtm);
+        for (title, action, key) in [
+            ("Cut", sel!(cut:), "x"),
+            ("Copy", sel!(copy:), "c"),
+            ("Paste", sel!(paste:), "v"),
+            ("Select All", sel!(selectAll:), "a"),
+            ("Close", sel!(performClose:), "w"),
+        ] {
+            unsafe {
+                items.addItemWithTitle_action_keyEquivalent(
+                    &super::ns(title),
+                    Some(action),
+                    &NSString::from_str(key),
+                );
+            }
+        }
+        edit.setSubmenu(Some(&items));
+        main.addItem(&edit);
+        NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
+    }
+
     fn item(&self, title: &str, action: Option<Sel>, enabled: bool) -> Retained<NSMenuItem> {
         let mtm = self.mtm();
         let it = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 mtm.alloc(),
-                &NSString::from_str(title),
+                &NSString::from_str(tr(title)),
                 action,
                 &NSString::from_str(""),
             )
@@ -71,7 +105,9 @@ impl Controller {
                 _ => "Stopped".to_owned(),
             }
         };
-        menu.addItem(&self.item(&format!("wx2gpt: {status}"), None, false));
+        self.refresh_window(&meta, &status, login, running, unavailable);
+        menu.addItem(&self.item(&format!("wx2gpt · {}", tr(&status)), None, false));
+        menu.addItem(&self.item("Open wx2gpt…", Some(sel!(showWindow:)), true));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         if paired {
             if running {
@@ -99,9 +135,9 @@ impl Controller {
             for (i, (alias, text)) in grants.iter().enumerate() {
                 let kind = if *text { "text replies" } else { "status only" };
                 let it = self.item(
-                    &format!("Revoke \"{alias}\" ({kind})..."),
+                    &format!("{} \"{alias}\" ({})…", tr("Revoke"), tr(kind)),
                     Some(sel!(revoke:)),
-                    !running,
+                    !loading,
                 );
                 it.setTag(i as isize);
                 sub.addItem(&it);
@@ -109,17 +145,20 @@ impl Controller {
             sub.addItem(&NSMenuItem::separatorItem(mtm));
             let grant_title = if loading {
                 "Loading conversations..."
-            } else if running {
-                "Grant a Conversation... (stop first)"
             } else {
                 "Grant a Conversation..."
             };
-            sub.addItem(&self.item(grant_title, Some(sel!(grant:)), !running && !loading));
+            sub.addItem(&self.item(grant_title, Some(sel!(grant:)), !loading));
             projects.setSubmenu(Some(&sub));
             menu.addItem(&projects);
         }
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&self.item(
+            language::switch_title(),
+            Some(sel!(toggleLanguage:)),
+            !pairing,
+        ));
         let auto = self.item(
             "Start Automatically at Launch",
             Some(sel!(toggleAutoStart:)),

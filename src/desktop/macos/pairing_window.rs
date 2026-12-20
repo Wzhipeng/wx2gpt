@@ -11,16 +11,16 @@ use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSButton, NSImage, NSImageScaling,
     NSImageView, NSSecureTextField, NSTextField, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
 
 use crate::codex;
 use crate::desktop::Keychain;
 use crate::platform::{self, lock};
 use crate::wechat::pairing::{self, Confirmed, Pairing, Status};
 
-use super::{qr_image, Controller, FIRST_BUTTON};
+use super::{ns, qr_image, Controller, FIRST_BUTTON};
 
-const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
+pub(super) const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
 By default it can only talk to a new read-only \"safe\" assistant that has no tools. \
 Existing Codex conversations are reachable only after you grant them here, one by one.\n\n\
 Only pair your own WeChat account. You can forget the pairing at any time from the menu.";
@@ -114,6 +114,41 @@ fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
 }
 
 impl Controller {
+    pub(super) fn import_binding(&self) {
+        if self.meta().binding.is_some() || self.core().pairing.is_some() {
+            return;
+        }
+        if !Path::new(codex::CODEX_BIN).is_file() {
+            self.alert(
+                "Codex is missing",
+                "Install ChatGPT in Applications and sign in to Codex before connecting.",
+                false,
+            );
+            return;
+        }
+        if !self.alert(
+            "Use your existing WeChat bot?",
+            "Stop the old gateway first. This copies the single local OpenClaw bot token into macOS Keychain. The original files stay on this Mac. No project permissions are copied. Only continue if this is your own account.",
+            true,
+        ) {
+            return;
+        }
+        let result = crate::wechat::load_account().and_then(|account| {
+            let tag = crate::wechat::checkpoint::account_tag(&account.bot);
+            let _lock = crate::platform::private_fs::BindingLock::acquire(&tag)?;
+            self.core()
+                .desktop
+                .save_binding(&Keychain, &account.into_pairing(), platform::now_ms())
+        });
+        match result {
+            Ok(()) => self.start_worker(),
+            Err(e) => {
+                self.alert("Could not use this bot", e, false);
+            }
+        }
+        self.refresh_menu(true);
+    }
+
     pub(super) fn begin_pairing(&self) {
         if self.meta().binding.is_some() || self.core().pairing.is_some() {
             return;
@@ -146,22 +181,21 @@ impl Controller {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("wx2gpt · Pair WeChat"));
+        window.setTitle(&ns("wx2gpt · Pair WeChat"));
         let image = NSImageView::new(mtm);
         image.setFrame(NSRect::new(
             NSPoint::new(40.0, 150.0),
             NSSize::new(280.0, 280.0),
         ));
         image.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-        let label =
-            NSTextField::wrappingLabelWithString(&NSString::from_str("Contacting WeChat..."), mtm);
+        let label = NSTextField::wrappingLabelWithString(&ns("Contacting WeChat..."), mtm);
         label.setFrame(NSRect::new(
             NSPoint::new(20.0, 56.0),
             NSSize::new(320.0, 84.0),
         ));
         let cancel = unsafe {
             NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Cancel"),
+                &ns("Cancel"),
                 Some(self.target()),
                 Some(sel!(cancelPairing:)),
                 mtm,
@@ -201,7 +235,7 @@ impl Controller {
 
     fn set_pair_label(&self, text: &str) {
         if let Some(l) = self.ivars().pair_label.borrow().as_ref() {
-            l.setStringValue(&NSString::from_str(text));
+            l.setStringValue(&ns(text));
         }
     }
 
@@ -277,12 +311,12 @@ impl Controller {
         let mtm = self.mtm();
         loop {
             let a = NSAlert::new(mtm);
-            a.setMessageText(&NSString::from_str("Verification code"));
-            a.setInformativeText(&NSString::from_str(
+            a.setMessageText(&ns("Verification code"));
+            a.setInformativeText(&ns(
                 "Enter the verification code shown in WeChat on your phone.",
             ));
-            a.addButtonWithTitle(&NSString::from_str("Continue"));
-            a.addButtonWithTitle(&NSString::from_str("Cancel"));
+            a.addButtonWithTitle(&ns("Continue"));
+            a.addButtonWithTitle(&ns("Cancel"));
             let field = NSSecureTextField::new(mtm);
             field.setFrame(NSRect::new(
                 NSPoint::new(0.0, 0.0),
@@ -308,10 +342,10 @@ impl Controller {
         let mtm = self.mtm();
         let a = NSAlert::new(mtm);
         a.setAlertStyle(NSAlertStyle::Critical);
-        a.setMessageText(&NSString::from_str("Pair this WeChat account with wx2gpt?"));
-        a.setInformativeText(&NSString::from_str(PAIR_WARNING));
-        a.addButtonWithTitle(&NSString::from_str("Pair"));
-        a.addButtonWithTitle(&NSString::from_str("Discard"));
+        a.setMessageText(&ns("Pair this WeChat account with wx2gpt?"));
+        a.setInformativeText(&ns(PAIR_WARNING));
+        a.addButtonWithTitle(&ns("Pair"));
+        a.addButtonWithTitle(&ns("Discard"));
         if self.run_modal(&a) != FIRST_BUTTON {
             return;
         }
@@ -324,14 +358,13 @@ impl Controller {
             Ok(()) => {
                 self.start_worker();
                 let welcome = NSAlert::new(mtm);
-                welcome.setMessageText(&NSString::from_str("WeChat paired"));
-                welcome.setInformativeText(&NSString::from_str(
-                    "Check the WX menu for connection status. Once online, send a message to ClawBot to chat in read-only mode.\n\nTo add a Codex conversation, stop the connection first. You can manage access later in WX → Projects."
+                welcome.setMessageText(&ns("WeChat paired"));
+                welcome.setInformativeText(&ns(
+                    "Once online, send a message to ClawBot for read-only chat. You can add a conversation now or later in the wx2gpt window."
                 ));
-                welcome.addButtonWithTitle(&NSString::from_str("Done"));
-                welcome.addButtonWithTitle(&NSString::from_str("Stop and Choose Project"));
+                welcome.addButtonWithTitle(&ns("Done"));
+                welcome.addButtonWithTitle(&ns("Add Conversation"));
                 if self.run_modal(&welcome) == FIRST_BUTTON + 1 {
-                    self.stop_worker();
                     self.begin_grant();
                 }
             }
