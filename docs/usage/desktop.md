@@ -11,9 +11,10 @@ user defaults and never changes your pairing or grants.
 
 Use the [source installer](../../README.md#install) or a trusted signed release. The **Conversations** tab checks the bundled Codex CLI and account without sending a model prompt. Sign in to Codex in ChatGPT and click **Check again** if needed. This check alone cannot verify model access.
 
-- **Conversations** shows paired routes and lets you add or revoke an individual chat. Click a command to copy it and send it in WeChat.
-- **Settings** holds three independent switches, all off initially. Enable both login and automatic connection to reconnect after signing in to your Mac.
-- **Quick guide** lets you repeat the Codex check. Use `/projects` to check WeChat, then `/ask safe Reply OK` to test a model response. Wait for the final answer.
+- **Conversations** shows paired routes and lets you share or revoke an individual chat or a whole project. Click a command to copy it and send it in WeChat.
+- **Settings** holds four independent switches. Login, automatic connection and keep awake start off. Enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat replies in English** switches phone menus and replies from Simplified Chinese.
+- **Dot** is the opt-in setup for Dot through MCP Events. See [Dot](dot.md).
+- **Quick guide** lets you repeat the Codex check. Send `菜单` (or `/menu` in English) to check WeChat, then `/ask safe Reply OK` to test a model response. Wait for the final answer.
 
 ## Pairing
 
@@ -62,6 +63,21 @@ Forgetting a pairing does not remove those original files.
   gateway stays stopped. Cancelling a review leaves the connection untouched.
   Grants belong to the paired account, so they
   stop applying if a different account pairs.
+- **Shared projects** (opt-in): **Share Project…** lists Codex projects
+  for the current Codex account that have exactly one local folder, which
+  still exists and does not overlap another project. The review shows the
+  name, the exact folder, the current conversation count and that **future
+  conversations in this project are included**. It also lists individual
+  grants inside that folder, which keep their own reply mode. A project grant
+  pins the project id, the folder and a hash of the Codex account and
+  workspace. Before each use, wx2gpt checks again that the project still has
+  that single folder, the account still matches, and the conversation still
+  belongs to the project and folder. Archived, sub-agent, remote and other
+  project conversations are never listed. Up to 8 projects can be shared.
+  From the phone you can open, continue, start (`new`) and rename (`rename`,
+  then `confirm`) conversations in a shared project. New conversations use a
+  read-only sandbox with no approvals. Nothing can be deleted or approved
+  remotely. Revoking a project lists any access that remains.
 
 ## WX menu
 
@@ -69,11 +85,12 @@ Forgetting a pairing does not remove those original files.
 | --- | --- |
 | Status line | Not paired, Stopped, Starting, Online, Offline (retrying), binding revoked, or stopped after an error. |
 | Start / Stop | Runs or stops the gateway worker. |
-| Projects | Grant or revoke conversations. |
+| Projects | Grant or revoke conversations and shared projects. |
+| WeChat Replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
 | Start Automatically at Launch | Opt-in. Starts the gateway when the app launches, if paired. |
 | Open at Login | Opt-in. Registers the app with `SMAppService` (main app). Requires the packaged app. |
 | Keep Mac Awake on Power Adapter | Opt-in. While the gateway runs, `/usr/bin/caffeinate -s -w PID` prevents idle system sleep on AC power only. Display sleep and screen lock still work. |
-| Forget Pairing... | After confirmation, removes the token, grants and state. |
+| Forget Pairing... | After confirmation, removes the token, grants, the Dot subscription and state. |
 | Quit | Stops the gateway and quits. |
 
 The gateway runs as a child process (`wx2gpt desktop-worker`, internal). It
@@ -91,6 +108,10 @@ supervision. Neither messages nor partially completed tasks are replayed.
 `~/.wx2gpt/desktop/` is 0700. Symlinks and hard links are refused. It holds:
 
 - `desktop.json`: bot id, owner id, flags and grants. It never holds a token.
+- `dot-events.json` (only with Dot on): subscription id, owner tag and
+  refresh time. The callback URL and signing secret are in the Keychain
+  (service `org.wx2gpt.desktop.dot`). `dot-events.sock` is the owner-only
+  socket used by `wx2gpt dot-events`.
 - `state.json`: cursor and message-claim hashes.
 - `chat/`: the safe route's empty working directory.
 - `app.lock` and `gateway.lock` prevent duplicate apps and workers.

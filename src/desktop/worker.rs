@@ -69,6 +69,36 @@ pub fn parse_health(line: &str) -> Option<Health> {
     })
 }
 
+/// `DOT-ACTIVATE <sha256 hex> <expires unix ms>` from the app.
+pub fn parse_activation(line: &str) -> Option<(&str, u64)> {
+    let mut parts = line.trim_end().strip_prefix("DOT-ACTIVATE ")?.split(' ');
+    let digest = parts.next()?;
+    let expires = parts.next()?.parse().ok()?;
+    (parts.next().is_none() && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((digest, expires))
+}
+
+/// Dot event state reported by the worker as `DOT <label>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DotState {
+    #[default]
+    Off,
+    Waiting,
+    Verified,
+    Expired,
+}
+
+pub fn parse_dot(line: &str) -> Option<&'static str> {
+    Some(match line.trim_end().strip_prefix("DOT ")? {
+        "waiting" => "waiting",
+        "verified" => "verified",
+        "expired" => "expired",
+        "accepted" => "accepted",
+        "replied" => "replied",
+        _ => return None,
+    })
+}
+
 /// Only fixed labels cross the process boundary. Never forward paths or credentials.
 pub fn failure_label(error: &str) -> &'static str {
     match error {
@@ -96,9 +126,18 @@ pub fn worker_main() -> Result<(), String> {
     {
         let desktop = crate::desktop::ProfileStore::open().map_err(str::to_owned)?;
         thread::spawn(|| {
-            let mut buf = [0u8; 64];
-            let mut stdin = std::io::stdin();
-            while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+            let mut input = BufReader::new(std::io::stdin());
+            loop {
+                let mut line = String::new();
+                match (&mut input).take(MAX_HEALTH_LINE).read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Some((digest, expires)) = parse_activation(&line) {
+                            crate::dot::events::set_activation(digest, expires);
+                        }
+                    }
+                }
+            }
             // Parent quit or crashed.
             gateway::request_stop();
             thread::sleep(Duration::from_secs(10));
@@ -107,7 +146,23 @@ pub fn worker_main() -> Result<(), String> {
         // A new local signature may prompt for Keychain access. Report this
         // stage separately from the first WeChat long poll.
         println!("HEALTH reading-keychain");
-        let setup = desktop.worker_setup(&crate::desktop::Keychain)?;
+        let profile = desktop.load().map_err(str::to_owned)?;
+        let mut setup = desktop.worker_setup(&crate::desktop::Keychain)?;
+        match (&profile.binding, profile.dot_events) {
+            (Some(b), true) => {
+                setup.dot_events = Some(crate::dot::events::EventsSetup {
+                    owner_tag: crate::wechat::checkpoint::owner_tag(&b.bot, &b.owner),
+                    secrets: Arc::new(crate::desktop::DotKeychain),
+                });
+            }
+            // Off: nothing listens or sends. Also drop any earlier
+            // subscription and its secret; a Keychain hiccup must not stop
+            // the gateway, the app retries on the next start.
+            _ => {
+                let _ =
+                    crate::dot::events::purge(desktop.dir(), &crate::desktop::DotKeychain, None);
+            }
+        }
         gateway::run_setup(setup)
     }
     #[cfg(not(target_os = "macos"))]
@@ -122,7 +177,18 @@ pub struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
     health: Arc<Mutex<Health>>,
+    dot: Arc<Mutex<DotReport>>,
     awake: Option<Child>,
+}
+
+/// What the app shows on its Dot page. A reply is only counted once the
+/// gateway actually delivered a Dot answer to WeChat in this run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DotReport {
+    pub state: DotState,
+    /// Dot accepted a request that has no reply yet.
+    pub awaiting: bool,
+    pub replied: bool,
 }
 
 impl Worker {
@@ -145,6 +211,8 @@ impl Worker {
         };
         let health = Arc::new(Mutex::new(Health::Starting));
         let h = health.clone();
+        let dot = Arc::new(Mutex::new(DotReport::default()));
+        let d = dot.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -157,18 +225,38 @@ impl Worker {
                             if *last != Health::Revoked {
                                 *last = state;
                             }
+                        } else if let Some(label) = parse_dot(&line) {
+                            let mut r = lock(&d);
+                            match label {
+                                "waiting" | "expired" => {
+                                    r.awaiting = false;
+                                    r.state = if label == "waiting" {
+                                        DotState::Waiting
+                                    } else {
+                                        DotState::Expired
+                                    };
+                                }
+                                "verified" => r.state = DotState::Verified,
+                                "accepted" => r.awaiting = true,
+                                _ => {
+                                    r.awaiting = false;
+                                    r.replied = true;
+                                }
+                            }
                         }
                     }
                 }
             }
             let mut last = lock(&h);
             *last = health_on_exit(*last);
+            *lock(&d) = DotReport::default();
         });
         let mut worker = Worker {
             started_with: profile.clone(),
             child,
             stdin,
             health,
+            dot,
             awake: None,
         };
         worker.set_awake(profile.keep_awake);
@@ -212,6 +300,22 @@ impl Worker {
         *lock(&self.health)
     }
 
+    pub fn dot(&self) -> DotReport {
+        *lock(&self.dot)
+    }
+
+    /// Hands a one-time activation digest to the worker. Never the code itself.
+    pub fn send_activation(&mut self, digest: &str, expires_ms: u64) -> bool {
+        use std::io::Write;
+        let Some(stdin) = self.stdin.as_mut() else {
+            return false;
+        };
+        let line = format!("DOT-ACTIVATE {digest} {expires_ms}\n");
+        parse_activation(&line).is_some()
+            && stdin.write_all(line.as_bytes()).is_ok()
+            && stdin.flush().is_ok()
+    }
+
     pub fn is_running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -235,6 +339,7 @@ impl Worker {
         ) {
             *h = Health::Stopped;
         }
+        *lock(&self.dot) = DotReport::default();
     }
 }
 
@@ -247,6 +352,27 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_and_dot_lines() {
+        let d = "a".repeat(64);
+        assert_eq!(
+            parse_activation(&format!("DOT-ACTIVATE {d} 123\n")),
+            Some((d.as_str(), 123))
+        );
+        for bad in [
+            "DOT-ACTIVATE abc 1".to_owned(),
+            format!("DOT-ACTIVATE {d}"),
+            format!("DOT-ACTIVATE {d} 1 2"),
+            format!("DOT-ACTIVATE {} 1", "g".repeat(64)),
+            format!("HEALTH {d} 1"),
+        ] {
+            assert_eq!(parse_activation(&bad), None, "{bad}");
+        }
+        assert_eq!(parse_dot("DOT verified\n"), Some("verified"));
+        assert_eq!(parse_dot("DOT secret"), None);
+        assert_eq!(parse_health("DOT verified"), None);
+    }
 
     #[test]
     fn health_lines() {

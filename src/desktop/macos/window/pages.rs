@@ -31,6 +31,8 @@ impl Controller {
         let loading = core.inventory.is_some();
         let ready = core.check.status == Status::Ready;
         let grants = meta.active_grants();
+        let project_grants = meta.active_project_grants();
+        let loading = loading || core.project_catalog.is_some();
         text(
             view,
             tr("Codex conversations"),
@@ -52,6 +54,15 @@ impl Controller {
         if ready && !loading && status == "Online" {
             add.setKeyEquivalent(&ns("\r"));
         }
+        if ready {
+            self.button(
+                view,
+                "Share Project…",
+                sel!(grantProject:),
+                rect(300., 333., 146., 35.),
+                !loading,
+            );
+        }
         let help = match status {
             "Offline (retrying)" => "Check the network. wx2gpt will reconnect automatically.",
             "WeChat binding revoked" => {
@@ -65,12 +76,12 @@ impl Controller {
                 "Check Keychain, project folders and other bot connections. Then start again."
             }
             "Starting..." => "Waiting for WeChat. The first connection may take up to 45 seconds.",
-            "Stopped" => "Choose Start, then send /projects in WeChat.",
+            "Stopped" => "Choose Start, then send /menu in WeChat.",
             _ if !ready => core.check.status.guidance(),
             _ if grants.is_empty() => {
-                "Send /ask safe Reply OK to ClawBot. Add an existing conversation when ready."
+                "Send menu to ClawBot for the numbered menu, or /ask safe Reply OK to test."
             }
-            _ => "Click a command to copy it. Send it in WeChat to switch for 15 minutes.",
+            _ => "Send menu in WeChat to choose a chat. Click a command to copy a shortcut.",
         };
         paragraph(view, tr(help), rect(29., 291., BODY, 40.));
         card(view, rect(28., 62., BODY, 238.));
@@ -79,7 +90,7 @@ impl Controller {
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setDrawsBackground(false);
-        let height = (74. * (grants.len() + 1) as f64).max(226.);
+        let height = (74. * (grants.len() + project_grants.len() + 1) as f64).max(226.);
         let rows = NSView::initWithFrame(self.mtm().alloc(), rect(0., 0., BODY - 26., height));
         let y = height - 74.;
         tile(
@@ -102,7 +113,7 @@ impl Controller {
             rect(65., y + 14., 240., 20.),
         );
         self.command(&rows, "/use safe", y + 20.);
-        if grants.is_empty() {
+        if grants.is_empty() && project_grants.is_empty() {
             rule(&rows, rect(15., y, BODY - 57., 1.));
             text(
                 &rows,
@@ -158,6 +169,38 @@ impl Controller {
             remove.setTag(index as isize);
             remove.setAccessibilityLabel(Some(&ns(&format!("{} {}", tr("Revoke"), grant.alias))));
         }
+        for (index, grant) in project_grants.iter().enumerate() {
+            let y = height - 74. * (grants.len() + index + 2) as f64;
+            rule(&rows, rect(65., y + 74., BODY - 104., 1.));
+            tile(
+                &rows,
+                "square.stack.3d.up.fill",
+                15.,
+                y + 19.,
+                &NSColor::systemIndigoColor(),
+            );
+            let mode = if grant.allow_text_reply {
+                "Filtered replies"
+            } else {
+                "Status only"
+            };
+            text(&rows, &grant.name, rect(65., y + 37., 240., 23.), 15., 0.28);
+            caption(
+                &rows,
+                &format!("{}  ·  {}", tr("Project, incl. future chats"), tr(mode)),
+                rect(65., y + 14., 240., 20.),
+            );
+            self.command(&rows, &format!("/use {}", grant.alias), y + 20.);
+            let remove = self.button(
+                &rows,
+                "Revoke…",
+                sel!(removeGrant:),
+                rect(491., y + 20., 88., 33.),
+                !loading,
+            );
+            remove.setTag(super::super::projects::PROJECT_TAG + index as isize);
+            remove.setAccessibilityLabel(Some(&ns(&format!("{} {}", tr("Revoke"), grant.alias))));
+        }
         scroll.setDocumentView(Some(&rows));
         scroll
             .contentView()
@@ -188,7 +231,8 @@ impl Controller {
 
     pub(in crate::desktop::macos) fn copy_command(&self, button: &NSButton) {
         let command = button.title();
-        if !command.to_string().starts_with('/') {
+        let value = command.to_string();
+        if !value.starts_with('/') && value != "菜单" {
             return;
         }
         let board = NSPasteboard::generalPasteboard();
@@ -234,7 +278,7 @@ impl Controller {
             0.34,
         );
         let paired = profile.binding.is_some();
-        card(view, rect(28., 110., BODY, 208.));
+        card(view, rect(28., 82., BODY, 240.));
         for (index, (icon, title, hint, action, on, enabled)) in [
             (
                 "person.crop.circle",
@@ -260,16 +304,24 @@ impl Controller {
                 profile.keep_awake,
                 true,
             ),
+            (
+                "character.bubble",
+                "WeChat replies in English",
+                "Off: menus and replies on the phone use Simplified Chinese.",
+                sel!(togglePhoneLanguage:),
+                profile.phone_english,
+                true,
+            ),
         ]
         .into_iter()
         .enumerate()
         {
-            let y = 248. - 69. * index as f64;
+            let y = 262. - 58. * index as f64;
             tile(view, icon, 46., y + 17., &NSColor::systemTealColor());
             text(view, tr(title), rect(97., y + 34., 441., 21.), 14., 0.26);
             caption(view, tr(hint), rect(97., y + 12., 447., 19.));
             self.switch(view, y + 22., title, action, enabled, on);
-            if index < 2 {
+            if index < 3 {
                 rule(view, rect(95., y, 513., 1.));
             }
         }
@@ -277,13 +329,13 @@ impl Controller {
             caption(
                 view,
                 tr("Forgetting removes this pairing and all conversation grants."),
-                rect(29., 69., 420., 20.),
+                rect(29., 50., 420., 20.),
             );
             self.button(
                 view,
                 "Forget Pairing…",
                 sel!(forget:),
-                rect(468., 63., 167., 33.),
+                rect(468., 44., 167., 33.),
                 true,
             );
         }
@@ -308,8 +360,12 @@ impl Controller {
         card(view, rect(28., 62., BODY, 218.));
         for (i, (command, meaning)) in [
             (
-                "/projects",
-                "List available chats and the current selection.",
+                if super::super::language::english() {
+                    "/menu"
+                } else {
+                    "菜单"
+                },
+                "Open the numbered menu: projects, conversations and New. /projects is the short list.",
             ),
             ("/ask safe Reply OK", "Test a read-only answer from Codex."),
             ("/status", "Check for a pending request."),

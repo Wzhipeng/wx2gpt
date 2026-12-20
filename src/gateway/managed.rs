@@ -79,8 +79,12 @@ impl Gateway {
             }
         };
         lock(&slot.runtime).session = None;
-        let connection =
-            Connection::spawn(true).map_err(|_| "Codex is unavailable; nothing was started.")?;
+        let connection = Connection::spawn(true).map_err(|_| {
+            self.t(
+                "Codex 不可用；没有开始。",
+                "Codex is unavailable; nothing was started.",
+            )
+        })?;
         self.track(&connection);
         let r = connection
             .call(
@@ -88,9 +92,16 @@ impl Gateway {
                 codex::managed_start_params(&slot.config.cwd),
                 CALL_TIMEOUT,
             )
-            .map_err(|_| "managed session could not be started; nothing was sent.")?;
-        let thread_id = codex::verify_started(&r, &slot.config.cwd)
-            .ok_or("managed session failed verification; nothing was sent.")?;
+            .map_err(|_| {
+                self.t(
+                    "无法启动只读会话；未发送任何内容。",
+                    "managed session could not be started; nothing was sent.",
+                )
+            })?;
+        let thread_id = codex::verify_started(&r, &slot.config.cwd).ok_or(self.t(
+            "只读会话未通过校验；未发送任何内容。",
+            "managed session failed verification; nothing was sent.",
+        ))?;
         let session = ManagedSession {
             connection,
             thread_id,
@@ -98,9 +109,12 @@ impl Gateway {
         lock(&slot.runtime).session = Some(session.clone());
         println!("MANAGED_SESSION_STARTED");
         let note = if had_previous {
-            "previous managed session ended; new session. "
+            self.t(
+                "上一个会话已结束，已开始新会话。",
+                "previous managed session ended; new session. ",
+            )
         } else {
-            "new managed session. "
+            self.t("已开始新会话。", "new managed session. ")
         };
         Ok((session, note))
     }
@@ -108,14 +122,21 @@ impl Gateway {
     pub(super) fn run_managed(&self, slot: &RouteSlot, text: &str, context: &str) -> String {
         let alias = &slot.config.alias;
         let Ok(code) = platform::turn_code() else {
-            return "local error; nothing was sent.".into();
+            return self
+                .t(
+                    "本机错误；未发送任何内容。",
+                    "local error; nothing was sent.",
+                )
+                .into();
         };
         let (session, note) = match self.managed_session(slot) {
             Ok(s) => s,
             Err(msg) => return msg.into(),
         };
         if stopping() {
-            return "stopped before submission.".into();
+            return self
+                .t("已在提交前停止。", "stopped before submission.")
+                .into();
         }
         let params = json!({ "threadId": session.thread_id, "input": codex::input(text) });
         let turn_id = match session.connection.call("turn/start", params, CALL_TIMEOUT) {
@@ -123,13 +144,21 @@ impl Gateway {
                 Some(t) => t,
                 None => {
                     self.discard_session(slot);
-                    return "turn start was not confirmed; the managed session was closed. Not retried.".into();
+                    return self.t("未确认任务已开始；已关闭该会话，不会重试。", "turn start was not confirmed; the managed session was closed. Not retried.").into();
                 }
             },
-            Err(CallError::Rpc) => return "Codex rejected the turn.".into(),
+            Err(CallError::Rpc) => {
+                return self
+                    .t("Codex 拒绝了这次任务。", "Codex rejected the turn.")
+                    .into()
+            }
             Err(_) => {
                 self.discard_session(slot);
-                return "turn start status unknown; the managed session was closed. Not retried."
+                return self
+                    .t(
+                        "任务是否开始未知；已关闭该会话，不会重试。",
+                        "turn start status unknown; the managed session was closed. Not retried.",
+                    )
                     .into();
             }
         };
@@ -138,10 +167,11 @@ impl Gateway {
             code: code.clone(),
         });
         println!("MANAGED_TURN_STARTED");
-        self.say(
-            context,
-            &format!("[{alias}] {note}Turn started, code {code}. Use /steer {alias} {code} TEXT or /stop {alias} {code}."),
-        );
+        let started = match self.lang {
+            super::PhoneLanguage::Chinese => format!("[{alias}] {note}已开始处理，代码 {code}。可发送 /steer {alias} {code} 内容 调整，或 /stop {alias} {code} 停止。"),
+            super::PhoneLanguage::English => format!("[{alias}] {note}Turn started, code {code}. Use /steer {alias} {code} TEXT or /stop {alias} {code}."),
+        };
+        self.say(context, &started);
         let mut tracker = TurnTracker::new(&session.thread_id, &turn_id);
         let deadline = Instant::now() + MANAGED_WAIT;
         while Instant::now() < deadline {
@@ -153,22 +183,43 @@ impl Gateway {
                         return self.completion(slot, &answer)
                     }
                     Some(TurnEnd::Completed(None)) => {
-                        return "completed, but no final answer was reported.".into()
+                        return self
+                            .t(
+                                "已完成，但没有最终回答。",
+                                "completed, but no final answer was reported.",
+                            )
+                            .into()
                     }
                     Some(TurnEnd::Ambiguous) => {
-                        return "completed with an ambiguous final answer.".into()
+                        return self
+                            .t(
+                                "已完成，但最终回答不唯一。",
+                                "completed with an ambiguous final answer.",
+                            )
+                            .into()
                     }
-                    Some(TurnEnd::Interrupted) => return "stopped.".into(),
-                    Some(TurnEnd::Failed) => return "the turn failed.".into(),
+                    Some(TurnEnd::Interrupted) => return self.t("已停止。", "stopped.").into(),
+                    Some(TurnEnd::Failed) => {
+                        return self.t("任务失败。", "the turn failed.").into()
+                    }
                 }
             }
             if session.connection.is_closed() {
                 lock(&slot.runtime).session = None;
-                return "Codex session closed; result unknown.".into();
+                return self
+                    .t(
+                        "Codex 会话已关闭，结果未知。",
+                        "Codex session closed; result unknown.",
+                    )
+                    .into();
             }
         }
         self.discard_session(slot);
-        "still running or unknown after 15 minutes; the managed session was closed.".into()
+        self.t(
+            "15 分钟后仍在运行或结果未知；已关闭该会话。",
+            "still running or unknown after 15 minutes; the managed session was closed.",
+        )
+        .into()
     }
 
     /// Closes a managed session whose state is untracked, so a later /ask can

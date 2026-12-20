@@ -415,14 +415,16 @@ impl Controller {
     pub(super) fn forget(&self) {
         if !self.alert(
             "Forget the WeChat pairing?",
-            "This stops wx2gpt, deletes the bot token from the Keychain, and removes all project grants and message state. You will need to scan again to use wx2gpt.",
+            "This stops wx2gpt, deletes the bot token from the Keychain, and removes all grants, the Dot subscription and message state. You will need to scan again to use wx2gpt.",
             true,
         ) {
             return;
         }
         self.stop_worker();
         self.core_mut().inventory = None;
-        let r = self.core().desktop.forget(&Keychain);
+        let dir = self.core().desktop.dir().to_owned();
+        let r = crate::dot::events::purge(&dir, &crate::desktop::DotKeychain, None)
+            .and_then(|()| self.core().desktop.forget(&Keychain));
         if r.is_ok() {
             self.ivars().page.set(0);
         }

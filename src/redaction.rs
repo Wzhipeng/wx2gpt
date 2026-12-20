@@ -224,6 +224,38 @@ fn cap(s: &str) -> String {
     }
 }
 
+/// A short phone label (title or project name). The full raw text is
+/// checked for credentials before anything is cut, then control and bidi
+/// characters are removed and paths, IDs and secrets are masked.
+pub fn display_label(raw: &str, max: usize) -> Option<String> {
+    if high_risk(raw) {
+        return None;
+    }
+    let one_line: String = raw
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !is_invisible(*c))
+        .collect();
+    let masked: Vec<String> = one_line
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .map(|w| redact(w).into_owned())
+        .collect();
+    let joined = masked.join(" ");
+    if joined.is_empty() || high_risk(&joined) {
+        return None;
+    }
+    Some(match joined.char_indices().nth(max) {
+        None => joined,
+        Some((i, _)) => format!("{}…", &joined[..i]),
+    })
+}
+
+/// True if a phone-supplied label would pass through unchanged.
+pub fn label_is_clean(text: &str) -> bool {
+    display_label(text, usize::MAX).as_deref() == Some(text)
+}
+
 /// Single-line, control-free text for the operator terminal.
 pub fn terminal_safe(s: &str, max: usize) -> String {
     let one_line: String = s
@@ -240,6 +272,24 @@ pub fn terminal_safe(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_check_the_whole_title_before_cutting() {
+        let title = format!("{} token: abcdef", "x".repeat(38));
+        assert_eq!(display_label(&title, 40), None);
+        assert_eq!(
+            display_label("Fix /Users/me/app\u{202e} now", 40).as_deref(),
+            Some("Fix [path] now")
+        );
+        assert_eq!(
+            display_label("Run 11111111-1111-4111-8111-111111111111", 40).as_deref(),
+            Some("Run [id]")
+        );
+        assert_eq!(display_label("abcdef", 3).as_deref(), Some("abc…"));
+        assert_eq!(display_label(" \n ", 10), None);
+        assert!(label_is_clean("Release notes"));
+        assert!(!label_is_clean("see /Users/me/x"));
+    }
 
     #[test]
     fn withholds_high_risk_bodies() {

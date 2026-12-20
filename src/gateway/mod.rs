@@ -10,16 +10,21 @@ pub mod config;
 mod dispatch;
 mod existing;
 mod managed;
+mod menu;
+mod phone;
 mod polling;
+mod project;
 mod runtime;
 #[cfg(test)]
 mod tests;
 
+pub use phone::PhoneLanguage;
 pub use runtime::{request_stop, run, run_setup};
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
 
 use crate::codex::Connection;
 use crate::dot::{self, Hub};
@@ -28,9 +33,25 @@ use crate::platform::lock;
 use crate::redaction;
 use crate::wechat::{self, Client, Delivery};
 
+/// A granted Codex project (desktop only). Conversations are found and
+/// rechecked at use; none are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRoute {
+    pub alias: String,
+    pub project_id: String,
+    pub root: String,
+    pub name: String,
+    pub allow_text_reply: bool,
+    pub codex_account: String,
+}
+
 /// Everything a gateway run needs, independent of where it was loaded from.
 pub struct GatewaySetup {
     pub routes: Vec<Route>,
+    pub projects: Vec<ProjectRoute>,
+    pub phone: PhoneLanguage,
+    /// Opt-in Dot through MCP Events (desktop only).
+    pub dot_events: Option<crate::dot::events::EventsSetup>,
     pub dot_enabled: bool,
     /// Route for plain text when nothing is selected (desktop "safe" only).
     pub default_alias: Option<String>,
@@ -74,13 +95,47 @@ impl Drop for BusyGuard {
     }
 }
 
+/// At most this many conversations may have a bridge request in flight.
+const MAX_BUSY_THREADS: usize = 4;
+
 struct Gateway {
     client: Client,
     routes: Vec<Arc<RouteSlot>>,
+    projects: Vec<ProjectRoute>,
+    lang: PhoneLanguage,
     dot: Option<Arc<Hub>>,
+    events: Option<Arc<crate::dot::events::Service>>,
     children: Mutex<Vec<Weak<Connection>>>,
     default_alias: Option<String>,
-    selection: Mutex<Option<(String, SystemTime)>>,
+    phone: Mutex<phone::PhoneState>,
+    /// Conversation IDs with a pending bridge request, across every route kind.
+    busy_threads: Mutex<HashSet<String>>,
+    /// One background menu load at a time.
+    loading: AtomicBool,
+}
+
+/// Releases a conversation's busy mark however the worker ends.
+struct ThreadGuard<'a>(&'a Gateway, String);
+
+impl ThreadGuard<'_> {
+    /// Moves a reservation to its real key in one step, so a creation never
+    /// needs a second slot after thread/start.
+    fn rekey(&mut self, key: &str) -> bool {
+        let mut busy = lock(&self.0.busy_threads);
+        if busy.contains(key) {
+            return false;
+        }
+        busy.remove(&self.1);
+        busy.insert(key.to_owned());
+        self.1 = key.to_owned();
+        true
+    }
+}
+
+impl Drop for ThreadGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.busy_threads).remove(&self.1);
+    }
 }
 
 impl dot::Sink for Gateway {
@@ -124,11 +179,46 @@ impl Gateway {
         }
     }
 
+    fn t<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
+        self.lang.pick(zh, en)
+    }
+
+    fn project(&self, alias: &str) -> Option<&ProjectRoute> {
+        self.projects.iter().find(|p| p.alias == alias)
+    }
+
+    /// Marks a conversation busy. Refuses duplicates and enforces the cap.
+    fn claim_thread(&self, thread_id: &str) -> Result<ThreadGuard<'_>, &'static str> {
+        let mut busy = lock(&self.busy_threads);
+        if busy.contains(thread_id) {
+            return Err(self.t(
+                "该会话已有一条请求在处理，请等结果后再发。",
+                "busy with a pending request; wait for the result.",
+            ));
+        }
+        if busy.len() >= MAX_BUSY_THREADS {
+            return Err(self.t(
+                "进行中的请求过多，请稍后再试。",
+                "too many requests in flight; try later.",
+            ));
+        }
+        busy.insert(thread_id.to_owned());
+        Ok(ThreadGuard(self, thread_id.to_owned()))
+    }
+
     fn completion(&self, slot: &RouteSlot, text: &str) -> String {
-        if slot.config.allow_text_reply {
-            format!("done:\n{}", redaction::reply(text))
+        self.completion_with(slot.config.allow_text_reply, text)
+    }
+
+    fn completion_with(&self, allow_text_reply: bool, text: &str) -> String {
+        if allow_text_reply {
+            format!("{}\n{}", self.t("完成：", "done:"), redaction::reply(text))
         } else {
-            "done (text replies are disabled for this route).".into()
+            self.t(
+                "已完成（仅状态：不发送回答文字。可在 Mac 上开启过滤后的文字回复）。",
+                "done (text replies are disabled for this route).",
+            )
+            .into()
         }
     }
 }

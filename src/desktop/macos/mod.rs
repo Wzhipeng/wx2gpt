@@ -4,11 +4,13 @@
 //! background threads and are picked up by a 0.5 s timer. The gateway runs
 //! in a separate worker process that stops when this app quits or crashes.
 
+mod dot_page;
 mod language;
 mod login_item;
 use language::{ns, tr};
 mod menu;
 mod pairing_window;
+mod project_picker;
 mod projects;
 mod qr_image;
 mod readiness;
@@ -16,6 +18,7 @@ mod window;
 
 use login_item::{login_enabled, set_login};
 use pairing_window::PairingState;
+use project_picker::ProjectSlot;
 use projects::InventorySlot;
 
 use std::cell::{Cell, RefCell};
@@ -49,6 +52,7 @@ struct AppState {
     last_restart: Option<Instant>,
     pairing: Option<Arc<Mutex<PairingState>>>,
     inventory: Option<InventorySlot>,
+    project_catalog: Option<ProjectSlot>,
     notice: Option<String>,
     check: readiness::Check,
     pending_check: Option<std::sync::mpsc::Receiver<readiness::Check>>,
@@ -65,6 +69,9 @@ pub struct Ivars {
     retry: RefCell<Option<Retained<NSButton>>>,
     shown_qr: RefCell<Option<String>>,
     menu_sig: RefCell<String>,
+    /// Aliases behind the revoke tags of the last rendered view:
+    /// individual grants, then project grants.
+    rendered: RefCell<(Vec<String>, Vec<String>)>,
     in_modal: Cell<bool>,
     page: Cell<isize>,
     copied: RefCell<Option<window::CopiedButton>>,
@@ -132,6 +139,31 @@ define_class!(
         #[unsafe(method(removeGrant:))]
         fn remove_grant_action(&self, sender: &NSButton) {
             self.revoke(sender.tag());
+        }
+
+        #[unsafe(method(grantProject:))]
+        fn grant_project_action(&self, _sender: Option<&AnyObject>) {
+            self.begin_project_grant();
+        }
+
+        #[unsafe(method(togglePhoneLanguage:))]
+        fn toggle_phone_language(&self, _sender: Option<&AnyObject>) {
+            self.toggle_phone_english();
+        }
+
+        #[unsafe(method(toggleDotEvents:))]
+        fn toggle_dot_events_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_dot_events();
+        }
+
+        #[unsafe(method(showDotCode:))]
+        fn show_dot_code_action(&self, _sender: Option<&AnyObject>) {
+            self.show_dot_code();
+        }
+
+        #[unsafe(method(copyDotCommand:))]
+        fn copy_dot_command_action(&self, _sender: Option<&AnyObject>) {
+            self.copy_dot_command();
         }
 
         #[unsafe(method(tick:))]
@@ -235,6 +267,7 @@ impl Controller {
             retry: RefCell::new(None),
             shown_qr: RefCell::new(None),
             menu_sig: RefCell::new(String::new()),
+            rendered: RefCell::new((Vec::new(), Vec::new())),
             in_modal: Cell::new(false),
             page: Cell::new(0),
             copied: RefCell::new(None),
@@ -366,6 +399,7 @@ impl Controller {
         self.restore_copy_button(false);
         self.poll_pairing();
         self.poll_inventory();
+        self.poll_project_catalog();
         self.refresh_menu(false);
     }
 }
@@ -403,6 +437,7 @@ pub fn run() -> Result<(), String> {
             last_restart: None,
             pairing: None,
             inventory: None,
+            project_catalog: None,
             notice: None,
             check: readiness::Check::default(),
             pending_check: None,

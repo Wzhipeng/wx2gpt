@@ -1,5 +1,6 @@
 //! Start and stop the polling, dispatch and local Dot workers.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -14,6 +15,7 @@ use crate::platform::{self, lock};
 use crate::wechat::checkpoint::{self, CheckpointStore};
 use crate::wechat::{self, Client, Inbound};
 
+use super::phone::{PhoneLanguage, PhoneState};
 use super::polling::{poll_loop, BINDING_REJECTED};
 use super::{Gateway, GatewaySetup, RouteRuntime, RouteSlot};
 
@@ -52,6 +54,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let account = wechat::load_account().map_err(str::to_owned)?;
     run_setup(GatewaySetup {
         routes: config.routes,
+        projects: Vec::new(),
+        // The legacy CLI keeps its English replies.
+        phone: PhoneLanguage::English,
+        dot_events: None,
         dot_enabled: config.dot_enabled,
         default_alias: None,
         account,
@@ -76,6 +82,13 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
     let store = CheckpointStore::open(dir, &account.bot, &account.owner, &account.initial_cursor)
         .map_err(str::to_owned)?;
     let client = Client::new(account.clone()).map_err(str::to_owned)?;
+    let events = match setup.dot_events {
+        Some(cfg) => Some(
+            crate::dot::events::Service::open(dir, &cfg.owner_tag, cfg.secrets)
+                .map_err(str::to_owned)?,
+        ),
+        None => None,
+    };
     install_signals();
 
     let gateway = Arc::new(Gateway {
@@ -90,13 +103,26 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
                 })
             })
             .collect(),
+        projects: setup.projects,
+        lang: setup.phone,
         dot: setup.dot_enabled.then(|| Arc::new(Hub::new())),
+        events,
         children: Mutex::new(Vec::new()),
         default_alias: setup.default_alias,
-        selection: Mutex::new(None),
+        phone: Mutex::new(PhoneState::default()),
+        busy_threads: Mutex::new(HashSet::new()),
+        loading: AtomicBool::new(false),
     });
     let _socket = match &gateway.dot {
         Some(hub) => Some(dot::serve(dir, hub.clone(), gateway.clone())?),
+        None => None,
+    };
+    let _events_socket = match &gateway.events {
+        Some(service) => Some(crate::dot::events::serve(
+            dir,
+            service.clone(),
+            gateway.clone(),
+        )?),
         None => None,
     };
     health("starting");

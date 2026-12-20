@@ -2,6 +2,7 @@
 
 mod connection;
 mod inventory;
+pub mod projects;
 mod protocol;
 #[cfg(test)]
 mod tests;

@@ -13,7 +13,7 @@ pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
 
-pub(super) fn text(
+pub(in crate::desktop::macos) fn text(
     view: &NSView,
     value: &str,
     frame: NSRect,
@@ -29,12 +29,12 @@ pub(super) fn text(
     field
 }
 
-pub(super) fn caption(view: &NSView, value: &str, frame: NSRect) {
+pub(in crate::desktop::macos) fn caption(view: &NSView, value: &str, frame: NSRect) {
     let field = text(view, value, frame, 12., 0.);
     field.setTextColor(Some(&NSColor::secondaryLabelColor()));
 }
 
-pub(super) fn paragraph(view: &NSView, value: &str, frame: NSRect) {
+pub(in crate::desktop::macos) fn paragraph(view: &NSView, value: &str, frame: NSRect) {
     let field = NSTextField::wrappingLabelWithString(&NSString::from_str(value), view.mtm());
     field.setFrame(frame);
     field.setFont(Some(&NSFont::systemFontOfSize(13.)));
@@ -42,7 +42,12 @@ pub(super) fn paragraph(view: &NSView, value: &str, frame: NSRect) {
     view.addSubview(&field);
 }
 
-pub(super) fn background(view: &NSView, frame: NSRect, radius: f64, fill: &NSColor) {
+pub(in crate::desktop::macos) fn background(
+    view: &NSView,
+    frame: NSRect,
+    radius: f64,
+    fill: &NSColor,
+) {
     let panel = NSBox::new(view.mtm());
     panel.setBoxType(NSBoxType::Custom);
     panel.setTitlePosition(NSTitlePosition::NoTitle);
@@ -53,7 +58,7 @@ pub(super) fn background(view: &NSView, frame: NSRect, radius: f64, fill: &NSCol
     view.addSubview(&panel);
 }
 
-pub(super) fn card(view: &NSView, frame: NSRect) {
+pub(in crate::desktop::macos) fn card(view: &NSView, frame: NSRect) {
     background(
         view,
         frame,
@@ -62,14 +67,20 @@ pub(super) fn card(view: &NSView, frame: NSRect) {
     );
 }
 
-pub(super) fn rule(view: &NSView, frame: NSRect) {
+pub(in crate::desktop::macos) fn rule(view: &NSView, frame: NSRect) {
     let line = NSBox::new(view.mtm());
     line.setBoxType(NSBoxType::Separator);
     line.setFrame(frame);
     view.addSubview(&line);
 }
 
-pub(super) fn symbol(view: &NSView, name: &str, frame: NSRect, size: f64, tint: &NSColor) {
+pub(in crate::desktop::macos) fn symbol(
+    view: &NSView,
+    name: &str,
+    frame: NSRect,
+    size: f64,
+    tint: &NSColor,
+) {
     let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
         &NSString::from_str(name),
         None,
@@ -86,7 +97,7 @@ pub(super) fn symbol(view: &NSView, name: &str, frame: NSRect, size: f64, tint: 
     view.addSubview(&image);
 }
 
-pub(super) fn tile(view: &NSView, name: &str, x: f64, y: f64, tint: &NSColor) {
+pub(in crate::desktop::macos) fn tile(view: &NSView, name: &str, x: f64, y: f64, tint: &NSColor) {
     let frame = rect(x, y, 36., 36.);
     background(view, frame, 10., &tint.colorWithAlphaComponent(0.12));
     symbol(view, name, frame, 16., tint);

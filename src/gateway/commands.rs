@@ -1,6 +1,9 @@
 //! Strict owner command grammar. Nothing else from WeChat is interpreted.
 
 pub const HELP: &str = "wx2gpt commands:\n\
+menu (or /menu) - numbered menu of your chats and projects\n\
+In a menu: a number, next, new, rename, back, exit, status, confirm\n\
+/say TEXT - send TEXT as is (e.g. a number or a menu word)\n\
 /help\n\
 /routes (or /projects) - list route aliases\n\
 /status [ALIAS]\n\
@@ -10,7 +13,19 @@ pub const HELP: &str = "wx2gpt commands:\n\
 /steer ALIAS CODE TEXT - guide a running managed turn\n\
 /stop ALIAS CODE - interrupt a running managed turn";
 
-pub const DOT_HELP: &str = "/dot TEXT - hand TEXT to the local Dot agent";
+pub const HELP_ZH: &str = "wx2gpt 指令：\n\
+菜单（或 /menu）- 打开编号菜单\n\
+菜单中：回复数字 · 下一页 · 新建 · 改名 · 返回 · 退出 · 状态 · 确认\n\
+/say 内容 - 原样发送（例如数字或菜单词）\n\
+/projects - 查看可用会话和项目\n\
+/status [别名] - 查看状态\n\
+/ask 别名 内容 - 只发送这一次\n\
+/use 别名 - 15 分钟内纯文本发到该会话\n\
+/leave - 返回只读的安全聊天\n\
+/steer 别名 代码 内容 · /stop 别名 代码 - 控制只读聊天中正在运行的回合";
+
+pub const DOT_HELP: &str = "/dot TEXT - hand TEXT to Dot; Dot can answer once";
+pub const DOT_HELP_ZH: &str = "/dot 内容 - 发给 Dot，Dot 可回复一次";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -33,6 +48,9 @@ pub enum Command {
     Dot(String),
     Use(String),
     Leave,
+    Menu,
+    /// Literal text for the current target, bypassing menu words.
+    Say(String),
     Usage(&'static str),
     Unknown,
     Plain,
@@ -104,6 +122,10 @@ pub fn parse(input: &str) -> Command {
             (alias, "") if !alias.is_empty() => Command::Use(alias.to_owned()),
             _ => Command::Usage("Usage: /use ALIAS"),
         },
+        "/menu" if rest.is_empty() => Command::Menu,
+        "/menu" => Command::Usage("Usage: /menu"),
+        "/say" if payload_ok(rest) => Command::Say(rest.to_owned()),
+        "/say" => Command::Usage("Usage: /say TEXT (TEXT must not start with '/')"),
         "/leave" if rest.is_empty() => Command::Leave,
         "/leave" => Command::Usage("Usage: /leave"),
         "/dot" if payload_ok(rest) => Command::Dot(rest.to_owned()),
@@ -150,6 +172,10 @@ mod tests {
             }
         );
         assert_eq!(parse("/dot hello"), Command::Dot("hello".into()));
+        assert_eq!(parse("/menu"), Command::Menu);
+        assert_eq!(parse("/say 3"), Command::Say("3".into()));
+        assert!(matches!(parse("/say /stop"), Command::Usage(_)));
+        assert_eq!(parse("菜单"), Command::Plain);
         assert_eq!(parse("hello"), Command::Plain);
         assert_eq!(parse("/shell rm -rf"), Command::Unknown);
         assert_eq!(parse("/HELP"), Command::Unknown);

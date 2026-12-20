@@ -8,6 +8,7 @@
 //! still needs its own authenticated transport and event subscription before
 //! anything is delivered automatically.
 
+pub mod events;
 mod mcp;
 mod requests;
 mod socket;

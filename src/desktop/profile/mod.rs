@@ -8,7 +8,7 @@
 //! - `chat/`: empty private working directory for the managed "safe" route.
 
 mod grants;
-pub use grants::MAX_GRANTS;
+pub use grants::{MAX_GRANTS, MAX_PROJECT_GRANTS};
 
 use std::fs;
 use std::io::ErrorKind;
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::keychain::Secrets;
 use crate::gateway::config::{self, Config, Route, RouteMode};
-use crate::gateway::GatewaySetup;
+use crate::gateway::{GatewaySetup, PhoneLanguage, ProjectRoute};
 use crate::platform::private_fs;
 use crate::wechat::checkpoint;
 use crate::wechat::pairing::Confirmed;
@@ -48,6 +48,22 @@ pub struct Grant {
     pub owner_tag: String,
 }
 
+/// A locally approved Codex project. Current and future conversations in its
+/// single root are reachable, bound to one WeChat owner and one Codex account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectGrant {
+    pub alias: String,
+    pub project_id: String,
+    pub root: String,
+    /// Sanitized display name, shown on the phone instead of the path.
+    pub name: String,
+    pub allow_text_reply: bool,
+    pub owner_tag: String,
+    /// Salted digest of the Codex user and workspace at grant time.
+    pub codex_account: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -59,6 +75,14 @@ pub struct Profile {
     pub keep_awake: bool,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub project_grants: Vec<ProjectGrant>,
+    /// Phone replies in English instead of Simplified Chinese.
+    #[serde(default)]
+    pub phone_english: bool,
+    /// Opt-in Dot through OpenAI MCP Events. Off by default.
+    #[serde(default)]
+    pub dot_events: bool,
 }
 
 impl Default for Profile {
@@ -69,6 +93,9 @@ impl Default for Profile {
             auto_start: false,
             keep_awake: false,
             grants: Vec::new(),
+            project_grants: Vec::new(),
+            phone_english: false,
+            dot_events: false,
         }
     }
 }
@@ -77,15 +104,26 @@ impl Profile {
     /// Changed power preferences can be applied live. Changed permissions
     /// must stop the worker, which holds its own copy of the prior grants.
     pub fn same_access(&self, other: &Profile) -> bool {
-        self.binding.is_some() && self.binding == other.binding && self.grants == other.grants
+        self.binding.is_some()
+            && self.binding == other.binding
+            && self.grants == other.grants
+            && self.project_grants == other.project_grants
+            && self.phone_english == other.phone_english
+            && self.dot_events == other.dot_events
     }
 
     fn valid(&self) -> bool {
         self.version == 1
             && self.grants.len() <= grants::MAX_GRANTS
+            && self.project_grants.len() <= grants::MAX_PROJECT_GRANTS
             && match self.binding.as_ref() {
                 Some(binding) => crate::wechat::binding_ok(&binding.bot, &binding.owner),
-                None => !self.auto_start && self.grants.is_empty(),
+                None => {
+                    !self.auto_start
+                        && !self.dot_events
+                        && self.grants.is_empty()
+                        && self.project_grants.is_empty()
+                }
             }
     }
 }
@@ -176,7 +214,9 @@ impl ProfileStore {
             paired_ms: now_ms,
         });
         meta.grants.clear();
+        meta.project_grants.clear();
         meta.auto_start = false;
+        meta.dot_events = false;
         if let Err(e) = self.save(&meta) {
             let _ = secrets.delete(&c.bot);
             return Err(e);
@@ -194,8 +234,27 @@ impl ProfileStore {
         remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
         self.save(&Profile {
             keep_awake: meta.keep_awake,
+            phone_english: meta.phone_english,
             ..Profile::default()
         })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Dot stays off unless paired; turning it off is handled by the worker,
+    /// which removes the subscription and its secret on its next start.
+    pub fn set_dot_events(&self, enabled: bool) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        meta.dot_events = enabled && meta.binding.is_some();
+        self.save(&meta)
+    }
+
+    pub fn set_phone_english(&self, english: bool) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        meta.phone_english = english;
+        self.save(&meta)
     }
 
     pub fn set_flags(
@@ -243,9 +302,29 @@ impl ProfileStore {
             routes,
         };
         config::validate(&cfg, &config::real_canon)?;
+        let projects: Vec<ProjectRoute> = meta
+            .active_project_grants()
+            .into_iter()
+            .map(|g| ProjectRoute {
+                alias: g.alias.clone(),
+                project_id: g.project_id.clone(),
+                root: g.root.clone(),
+                name: g.name.clone(),
+                allow_text_reply: g.allow_text_reply,
+                codex_account: g.codex_account.clone(),
+            })
+            .collect();
+        config::validate_projects(&cfg.routes, &projects, &config::real_canon)?;
         Ok(GatewaySetup {
             routes: cfg.routes,
+            projects,
+            phone: if meta.phone_english {
+                PhoneLanguage::English
+            } else {
+                PhoneLanguage::Chinese
+            },
             dot_enabled: false,
+            dot_events: None,
             default_alias: Some(SAFE_ALIAS.to_owned()),
             account,
             state_dir: self.dir.clone(),

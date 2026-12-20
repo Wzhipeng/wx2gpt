@@ -80,11 +80,24 @@ impl Controller {
             .iter()
             .map(|g| (g.alias.clone(), g.allow_text_reply))
             .collect();
+        let project_grants: Vec<(String, bool)> = meta
+            .active_project_grants()
+            .iter()
+            .map(|g| (g.alias.clone(), g.allow_text_reply))
+            .collect();
+        let loading = loading || self.core().project_catalog.is_some();
+        let dot = self.core().worker.as_ref().map(|w| w.dot());
         let sig = format!(
-            "{}|{running}|{health:?}|{login}|{pairing}|{loading}|{notice:?}|{grants:?}|{}|{}",
+            "{}|{running}|{health:?}|{login}|{pairing}|{loading}|{notice:?}|{grants:?}|{project_grants:?}|{}|{}|{}|{}|{dot:?}",
             meta.binding.is_some(),
             meta.auto_start,
-            meta.keep_awake
+            meta.keep_awake,
+            meta.phone_english,
+            meta.dot_events
+        );
+        *self.ivars().rendered.borrow_mut() = (
+            grants.iter().map(|(a, _)| a.clone()).collect(),
+            project_grants.iter().map(|(a, _)| a.clone()).collect(),
         );
         if !force && *self.ivars().menu_sig.borrow() == sig {
             return;
@@ -144,7 +157,28 @@ impl Controller {
                 it.setTag(i as isize);
                 sub.addItem(&it);
             }
+            for (i, (alias, text)) in project_grants.iter().enumerate() {
+                let kind = if *text { "text replies" } else { "status only" };
+                let it = self.item(
+                    &format!(
+                        "{} {} \"{alias}\" ({})…",
+                        tr("Revoke"),
+                        tr("project"),
+                        tr(kind)
+                    ),
+                    Some(sel!(revoke:)),
+                    !loading,
+                );
+                it.setTag(super::projects::PROJECT_TAG + i as isize);
+                sub.addItem(&it);
+            }
             sub.addItem(&NSMenuItem::separatorItem(mtm));
+            let ready = self.core().check.status == super::readiness::Status::Ready;
+            sub.addItem(&self.item(
+                "Share a Project...",
+                Some(sel!(grantProject:)),
+                !loading && ready,
+            ));
             let grant_title = if loading {
                 "Loading conversations..."
             } else {
@@ -172,6 +206,17 @@ impl Controller {
         );
         auto.setState(if meta.auto_start { STATE_ON } else { STATE_OFF });
         menu.addItem(&auto);
+        let phone = self.item(
+            "WeChat Replies in English",
+            Some(sel!(togglePhoneLanguage:)),
+            !pairing,
+        );
+        phone.setState(if meta.phone_english {
+            STATE_ON
+        } else {
+            STATE_OFF
+        });
+        menu.addItem(&phone);
         let login_item = self.item("Open at Login", Some(sel!(toggleLogin:)), true);
         login_item.setState(if login { STATE_ON } else { STATE_OFF });
         menu.addItem(&login_item);

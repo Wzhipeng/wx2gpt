@@ -14,7 +14,8 @@ const USAGE: &str = "usage:
   wx2gpt inventory         list local non-archived Codex conversations (terminal only)
   wx2gpt run DIR --live    run the gateway in the foreground (polls WeChat)
   wx2gpt share --desktop|--legacy --live FILE...   offer private files to your own WeChat
-  wx2gpt dot-mcp DIR       stdio MCP server for a local Dot agent (gateway must run)";
+  wx2gpt dot-mcp DIR       stdio MCP server for a local Dot agent (gateway must run)
+  wx2gpt dot-events        stdio MCP server with wx.requested events for the Mac app (opt-in)";
 
 fn init(dir: &Path) -> Result<(), String> {
     private_fs::create_private_dir_new(dir).map_err(str::to_owned)?;
@@ -50,6 +51,10 @@ pub fn run() -> ExitCode {
         ["run", dir, "--live"] => gateway::run(Path::new(dir)),
         ["run", _] => Err("run only polls WeChat with an explicit --live flag".into()),
         ["dot-mcp", dir] => dot::mcp_main(Path::new(dir)),
+        #[cfg(target_os = "macos")]
+        ["dot-events"] => crate::desktop::ProfileStore::open()
+            .map_err(str::to_owned)
+            .and_then(|store| dot::events::mcp::main_in(store.dir())),
         [worker::WORKER_ARG] => {
             let r = worker::worker_main();
             if let Err(error) = &r {
@@ -68,7 +73,7 @@ pub fn run() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            // dot-mcp owns stdout for MCP, so errors always go to stderr.
+            // dot-mcp and dot-events own stdout for MCP, so errors always go to stderr.
             eprintln!("ERROR {e}");
             ExitCode::from(1)
         }

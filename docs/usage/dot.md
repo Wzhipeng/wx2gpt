@@ -1,10 +1,54 @@
-# Local Dot integration
+# Dot
 
-This is a request queue for a **local MCP client**. The menu bar app leaves Dot disabled. Scanning the desktop QR does not connect an existing cloud Dot or supply credentials to the CLI.
+## Desktop: Dot through MCP Events (opt-in, experimental)
 
-## Try a local request
+The **Dot** tab lets Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that **you** configure. You need a workspace that is eligible for these features. Turning this on does not connect an existing Dot conversation.
 
-1. Use an existing [CLI binding](cli.md). Stop the desktop gateway and any other consumer of the same bot. The CLI reads an existing OpenClaw account, without running OpenClaw.
+**Experimental:** this has been tested offline against a local signed receiver, not end to end with the live service. It is off by default and never turned on by an update. wx2gpt never sets up anything in the cloud, does not log in to any other service and reuses no tokens.
+
+### Set up
+
+1. Pair WeChat. In the **Dot** tab choose **Turn On Dot…** and confirm. Choose **Start**.
+2. In your OpenAI Tunnel, add a stdio MCP server that runs
+
+   ```sh
+   /Applications/wx2gpt.app/Contents/MacOS/wx2gpt dot-events
+   ```
+
+   (**Copy Server Command** copies it.) wx2gpt must be running with Dot on, on the same Mac and user.
+3. Choose **Show Activation Code…**. Subscribe to the event `wx.requested` with webhook delivery and `{"activation_code": "<code>"}` as arguments. The code works once, within 10 minutes. Any wrong attempt uses it up. Showing a new code cancels the old one.
+4. Send `/dot Reply with READY` in WeChat. Dot gets the event and answers with the tool `wx_reply`.
+
+The tab shows three separate indicators, each only from what this Mac observed:
+
+- **Local event service**: the gateway runs with Dot on.
+- **Event subscription**: verified once the callback answered a signed challenge with the exact value. It expires after 24 hours unless refreshed.
+- **WeChat reply**: shows when the WeChat API accepted a `wx_reply` in this session. That is not proof that anyone read it. "The callback accepted a request" means a 2xx answer, not that a model processed it.
+
+None of these claims that your Tunnel or Dot account is configured correctly.
+
+### What Dot can see and do
+
+- Event `wx.requested` carries only `{request_id, text}`: the text after `/dot` or the text you send after choosing Dot in the menu, exactly as typed. Leave out secrets and private paths. Never your WeChat identity, contexts, other chats, paths or Codex conversations.
+- Tools: `wx_request {request_id}` re-reads one accepted request, and `wx_reply {request_id, text}` answers it once, only to the chat that sent it. There is no recipient parameter and no way to list or poll requests. Requests expire after 10 minutes; at most 4 are pending.
+- One subscription at a time, bound to the paired owner. A refresh must use the same callback before it expires. Another callback cannot replace or remove it. To change it, turn Dot off and on.
+- Events are sent once and never retried. A request that did not get a 2xx answer is dropped and you are told.
+
+### Security
+
+- Callbacks must be `https://` on `openai.com` or `chatgpt.com` (or their subdomains), on the default port, with no user info or fragment. Every DNS answer must be a public address; the connection is pinned to those addresses. No proxy, no redirects, no retries, 10 s timeouts.
+- Each request is signed with HMAC-SHA256 (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,…`) using the `whsec_` secret from the subscription.
+- The callback URL and secret are treated as credentials and kept together in the Keychain (service `org.wx2gpt.desktop.dot`). `~/.wx2gpt/desktop/dot-events.json` holds only the subscription id, an owner tag and the refresh time. Nothing is logged.
+- **Turn Off Dot…**, **Forget Pairing…** and pairing a different account remove the subscription and its Keychain item locally, even if the callback is unreachable.
+- Any process running as your user can reach the local socket. Only add `dot-events` to a Tunnel you control.
+
+## Legacy local bridge (CLI)
+
+This is a separate request queue for a **local MCP client** and a CLI gateway. It is unrelated to the desktop Dot tab.
+
+### Try a local request
+
+1. Use an existing [CLI binding](cli.md). Stop the desktop gateway and any other consumer of the same bot.
 2. Create a fresh directory once. Keep the path short for the Unix socket. Skip initialization if you already have a CLI configuration.
 
 ```sh
@@ -22,7 +66,7 @@ DIR="$HOME/.wx2gpt-dot"
 4. Configure a trusted local MCP client to run the installed executable as a stdio server. Set the two arguments to `dot-mcp` and the full absolute directory path. Use the actual path, since clients may not expand shell variables.
 5. Check that the CLI reports `dot=on`. Send `/projects` to confirm that `/dot` is enabled even with an empty route list. Send `/dot Reply with READY` in the bot chat. Have the client call `wx_next`, take the returned request ID, then call `wx_reply` with that ID and the text `READY`. Look for the reply on the phone. The client must fetch each request. Starting the server alone does not produce an answer.
 
-## Request lifecycle
+### Request lifecycle
 
 With `dot_enabled: true`, `/dot TEXT` holds one request in memory with an
 opaque random id. Requests expire after 10 minutes, at most 4 are pending,
@@ -36,6 +80,6 @@ The stdio server exposes two tools:
 - `wx_reply {id, text}` answers a request you fetched, once.
 
 There are no recipient or route parameters, and no access to Codex.
-Unsolicited, duplicate or expired replies are rejected. A confirmed send means the API returned a message ID. Check the phone for actual receipt.
+Unsolicited, duplicate or expired replies are rejected. A confirmed send means the API returned a message ID, not that the phone showed it.
 
-Any process running as your user can use this socket. Only run clients you trust. The adapter has no cloud endpoint, event subscription or hosted Dot account login. Keep the socket local.
+Any process running as your user can use this socket. Only run clients you trust. This bridge has no cloud endpoint or event subscription. Keep the socket local.

@@ -5,6 +5,33 @@ finalized, undeleted, unquoted, single-item, at most 4000 bytes, created at
 most 120 s ago and not before the gateway started. Group messages are
 ignored. Anything else that starts with `/` is answered "Unknown command".
 
+Desktop app (default language Simplified Chinese, English in Settings):
+
+```
+菜单 | menu | /menu       numbered menu of chats and shared projects
+1..999                    choose from the last delivered menu (5 minutes)
+下一页 | 下页 | next       next page of a project list (8 per page)
+新建 | new                new conversation in the open project; next message is its first prompt
+改名 | 重命名 | rename    rename the selected project conversation
+确认 | confirm            confirm a rename
+状态 | status             selection and pending state
+返回 | back               back to the root menu
+退出 | exit               back to safe chat
+/say TEXT                 send TEXT literally (a number or a menu word)
+```
+
+A word or number counts only as the whole message, with surrounding spaces
+ignored. Full-width digits work. A number is used only against a menu that
+WeChat confirmed as delivered, is at most 5 minutes old and was not
+replaced, and it is bound to that menu's items, never to their position in
+a newer list. Otherwise the number is refused and never sent as a prompt.
+A clock change, restart, a new menu, `/use`, `/leave` or any access change
+invalidates menus and pending prompts. A prompt (`new`, `rename`) that was
+not delivered or has expired swallows the next message with a warning.
+Lists show only filtered titles; never paths, ids or previews.
+
+All commands:
+
 ```
 /help
 /routes            (or /projects)
@@ -12,7 +39,9 @@ ignored. Anything else that starts with `/` is answered "Unknown command".
 /ask ALIAS TEXT
 /steer ALIAS CODE TEXT    managed, in-flight turn with matching code only
 /stop ALIAS CODE          managed, in-flight turn with matching code only
-/dot TEXT                 only if dot_enabled
+/menu                     numbered menu (desktop)
+/say TEXT                 literal text (desktop)
+/dot TEXT                 only if Dot is enabled
 /use ALIAS                send later plain text to ALIAS for 15 minutes
 /leave                    clear the /use selection
 ```

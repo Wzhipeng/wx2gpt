@@ -1,8 +1,8 @@
 //! Main window for pairing, allowed conversations and background preferences.
 mod controls;
 mod pages;
-pub(super) use controls::rect;
 use controls::*;
+pub(super) use controls::{caption, card, paragraph, rect, rule, text, tile};
 pub(super) use pages::CopiedButton;
 
 use objc2::{sel, DefinedClass, MainThreadOnly};
@@ -79,7 +79,8 @@ impl Controller {
         } else {
             match self.ivars().page.get() {
                 1 => self.settings_page(&view, meta, login),
-                2 => self.help_page(&view, check),
+                2 => self.dot_page(&view, meta, running),
+                3 => self.help_page(&view, check),
                 _ if !paired => self.welcome(&view, check),
                 _ => self.conversations_page(&view, meta, status),
             }
@@ -163,8 +164,8 @@ impl Controller {
 
     fn navigation(&self, view: &NSView) {
         let tabs = NSSegmentedControl::new(self.mtm());
-        tabs.setSegmentCount(3);
-        for (index, label) in ["Conversations", "Settings", "Quick guide"]
+        tabs.setSegmentCount(4);
+        for (index, label) in ["Conversations", "Settings", "Dot", "Quick guide"]
             .into_iter()
             .enumerate()
         {

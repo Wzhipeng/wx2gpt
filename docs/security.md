@@ -2,7 +2,9 @@
 
 There is no network listener. wx2gpt sends WeChat API requests only to
 the fixed iLink endpoint (ilinkai.weixin.qq.com). Explicit media sharing
-also uploads encrypted objects to novac2c.cdn.weixin.qq.com. Codex is a separate
+also uploads encrypted objects to novac2c.cdn.weixin.qq.com. Only with Dot
+turned on, it posts signed webhooks to the subscribed callback on an
+`openai.com` or `chatgpt.com` host ([Dot](usage/dot.md#security)). Codex is a separate
 program and uses its own model service and network, plus whatever tools the
 conversation allows. wx2gpt does not control or limit that traffic.
 
@@ -18,7 +20,7 @@ The following controls reduce risk. Review each grant before enabling it.
   own token only in the Keychain and reads no OpenClaw files. The QR code,
   verification code and raw pairing errors are never logged.
 - **Same-user trust**: any process running as your user can already read
-  these files and use the Dot socket. wx2gpt does not protect against your
+  these files and use the Dot sockets. wx2gpt does not protect against your
   own account being compromised.
 - **Children**: Codex runs from the fixed bundled path
   `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. There is
@@ -48,6 +50,27 @@ The following controls reduce risk. Review each grant before enabling it.
   capped at 1500 characters. This filter is best effort and does not
   guarantee that nothing sensitive is sent. Keep `allow_text_reply` off
   unless you need it.
+
+## Shared projects
+
+A project grant is a standing permission for every conversation in that
+project, including future ones. It is opt-in, reviewed on the Mac with the
+exact folder, and pinned to the project id, one canonical local folder,
+the paired WeChat owner and a hash of the Codex account and workspace.
+Projects with several, remote, moved, nested or overlapping folders are
+refused. Every use rechecks the account, `project/read`, folder uniqueness
+and that the conversation is a direct, local, non-archived, non-sub-agent
+conversation of that project and folder. A conversation without a project
+id is accepted only when the folder belongs to exactly one project.
+A project never widens the reply mode of an individual grant for the same
+conversation.
+
+The phone sees only filtered titles (no paths, ids or previews). Numbered
+choices are bound to the ids shown in a delivered menu, expire after 5
+minutes and fail closed. New conversations are started with a read-only
+sandbox, approval policy `never` and `ephemeral: false`, and the response is
+checked before the first turn. Existing conversations get one
+`thread/queue/add`. There is no remote approval, deletion, resume or retry.
 
 ## One-time sharing
 

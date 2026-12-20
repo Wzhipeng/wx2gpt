@@ -116,6 +116,43 @@ pub fn validate(cfg: &Config, canon: &dyn Fn(&str) -> Option<String>) -> Result<
     Ok(())
 }
 
+/// Codex account digests are 32 lowercase hex characters.
+pub fn account_tag_ok(tag: &str) -> bool {
+    tag.len() == 32
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Desktop project grants: unique aliases (also against routes), canonical
+/// UUIDs and existing canonical roots. A moved project fails closed.
+pub fn validate_projects(
+    routes: &[Route],
+    projects: &[super::ProjectRoute],
+    canon: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let mut aliases: HashSet<&str> = routes.iter().map(|r| r.alias.as_str()).collect();
+    let mut ids = HashSet::new();
+    for p in projects {
+        let a = &p.alias;
+        if !valid_alias(a) || !aliases.insert(a) {
+            return Err(format!("project {a}: invalid or duplicate alias"));
+        }
+        if !platform::canonical_uuid(&p.project_id) || !ids.insert(&p.project_id) {
+            return Err(format!("project {a}: invalid or duplicate project id"));
+        }
+        if !account_tag_ok(&p.codex_account) {
+            return Err(format!("project {a}: invalid Codex account"));
+        }
+        if !p.root.starts_with('/') || canon(&p.root).as_deref() != Some(p.root.as_str()) {
+            return Err(format!(
+                "project {a}: cwd must be an existing absolute canonical directory"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Canonical path of an existing directory.
 pub fn real_canon(path: &str) -> Option<String> {
     let c = fs::canonicalize(path).ok()?;

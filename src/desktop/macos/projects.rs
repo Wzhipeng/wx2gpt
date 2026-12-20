@@ -19,6 +19,8 @@ use crate::redaction;
 use super::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
 
 const MAX_CONVERSATIONS: usize = 2000;
+/// Revoke buttons and menu items for project grants use tags from here.
+pub(super) const PROJECT_TAG: isize = 1000;
 
 #[derive(Clone)]
 pub(super) struct Conversation {
@@ -291,18 +293,75 @@ impl Controller {
         });
     }
 
+    /// Tags from `PROJECT_TAG` up address project grants. Tags are resolved
+    /// through the aliases of the view the user clicked, never through the
+    /// current list, so a stale view cannot revoke a different grant.
     pub(super) fn revoke(&self, index: isize) {
-        let before = self.meta();
-        let Some(alias) = usize::try_from(index)
-            .ok()
-            .and_then(|i| before.active_grants().get(i).map(|g| g.alias.clone()))
-        else {
+        let rendered = self.ivars().rendered.borrow().clone();
+        let alias = match index.checked_sub(PROJECT_TAG) {
+            Some(i) => usize::try_from(i)
+                .ok()
+                .and_then(|i| rendered.1.get(i).cloned()),
+            None => usize::try_from(index)
+                .ok()
+                .and_then(|i| rendered.0.get(i).cloned()),
+        };
+        let Some(alias) = alias else {
             return;
         };
-        let details = format!(
-            "/use {alias}\n\n{}",
-            tr("WeChat will lose access. Tasks already submitted to Codex can still run.")
-        );
+        if index >= PROJECT_TAG {
+            self.revoke_project(&alias);
+            return;
+        }
+        let before = self.meta();
+        let Some(grant) = before
+            .active_grants()
+            .into_iter()
+            .find(|g| g.alias == alias)
+            .cloned()
+        else {
+            self.alert(
+                "Access changed",
+                "Review the current settings and try again.",
+                false,
+            );
+            return;
+        };
+        let surviving: Vec<_> = before
+            .active_project_grants()
+            .into_iter()
+            .filter(|p| p.root == grant.cwd)
+            .collect();
+        let mut details = format!("/use {alias}\n\n");
+        if surviving.is_empty() {
+            details.push_str(tr(
+                "WeChat will lose access to this conversation. Tasks already submitted to Codex can still run.",
+            ));
+        } else {
+            details.push_str(tr(
+                "This removes only the individual grant. The conversation STAYS reachable through the shared project:",
+            ));
+            for p in &surviving {
+                let mode = if p.allow_text_reply {
+                    "Filtered replies"
+                } else {
+                    "Status only"
+                };
+                details.push_str(&format!(
+                    "\n/use {}  ·  {}  ·  {}",
+                    p.alias,
+                    p.name,
+                    tr(mode)
+                ));
+                if p.allow_text_reply && !grant.allow_text_reply {
+                    details.push('\n');
+                    details.push_str(tr(
+                        "Warning: its replies change from status only to filtered text, because the project allows text replies. Revoke the project too to prevent this.",
+                    ));
+                }
+            }
+        }
+        details.push_str(&remaining_access(&before, Some(&alias), None));
         self.change_access(&before, "Revoke access?", &details, |store| {
             store.revoke_grant(&alias)
         });
@@ -310,7 +369,7 @@ impl Controller {
 
     // Leave the current worker untouched while searching or cancelling. Only
     // reconnect if it was running and its permissions still match the review.
-    fn change_access(
+    pub(super) fn change_access(
         &self,
         before: &desktop::Profile,
         title: &str,
@@ -367,6 +426,46 @@ impl Controller {
         }
         self.refresh_menu(true);
     }
+}
+
+/// Everything that stays reachable after removing one grant.
+pub(super) fn remaining_access(
+    profile: &desktop::Profile,
+    removed_grant: Option<&str>,
+    removed_project: Option<&str>,
+) -> String {
+    let mut out = format!(
+        "\n\n{}\n/use safe  ·  {}",
+        tr("Remaining WeChat access:"),
+        tr("Read-only, no tools")
+    );
+    for g in profile.active_grants() {
+        if Some(g.alias.as_str()) != removed_grant {
+            let mode = if g.allow_text_reply {
+                "Filtered replies"
+            } else {
+                "Status only"
+            };
+            out.push_str(&format!("\n/use {}  ·  {}", g.alias, tr(mode)));
+        }
+    }
+    for p in profile.active_project_grants() {
+        if Some(p.alias.as_str()) != removed_project {
+            let mode = if p.allow_text_reply {
+                "Filtered replies"
+            } else {
+                "Status only"
+            };
+            out.push_str(&format!(
+                "\n/use {}  ·  {} {}  ·  {}",
+                p.alias,
+                tr("project"),
+                p.name,
+                tr(mode)
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
