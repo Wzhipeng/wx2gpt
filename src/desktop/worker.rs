@@ -25,6 +25,7 @@ const MAX_HEALTH_LINE: u64 = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Stopped,
+    ReadingKeychain,
     Starting,
     Online,
     Offline,
@@ -39,6 +40,7 @@ impl Health {
     pub fn label(self) -> &'static str {
         match self {
             Health::Stopped => "Stopped",
+            Health::ReadingKeychain => "Waiting for Keychain",
             Health::Starting => "Starting...",
             Health::Online => "Online",
             Health::Offline => "Offline (retrying)",
@@ -53,6 +55,7 @@ impl Health {
 
 pub fn parse_health(line: &str) -> Option<Health> {
     Some(match line.trim_end().strip_prefix("HEALTH ")? {
+        "reading-keychain" => Health::ReadingKeychain,
         "starting" => Health::Starting,
         "online" => Health::Online,
         "offline" => Health::Offline,
@@ -80,7 +83,9 @@ pub fn failure_label(error: &str) -> &'static str {
 /// Health after the worker's stdout closes: terminal error states stick.
 pub fn health_on_exit(last: Health) -> Health {
     match last {
-        Health::Starting | Health::Online | Health::Offline => Health::Failed,
+        Health::ReadingKeychain | Health::Starting | Health::Online | Health::Offline => {
+            Health::Failed
+        }
         _ => last,
     }
 }
@@ -90,7 +95,6 @@ pub fn worker_main() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let desktop = crate::desktop::ProfileStore::open().map_err(str::to_owned)?;
-        let setup = desktop.worker_setup(&crate::desktop::Keychain)?;
         thread::spawn(|| {
             let mut buf = [0u8; 64];
             let mut stdin = std::io::stdin();
@@ -100,6 +104,10 @@ pub fn worker_main() -> Result<(), String> {
             thread::sleep(Duration::from_secs(10));
             std::process::exit(3);
         });
+        // A new local signature may prompt for Keychain access. Report this
+        // stage separately from the first WeChat long poll.
+        println!("HEALTH reading-keychain");
+        let setup = desktop.worker_setup(&crate::desktop::Keychain)?;
         gateway::run_setup(setup)
     }
     #[cfg(not(target_os = "macos"))]
@@ -221,7 +229,10 @@ impl Worker {
         let _ = self.child.wait();
         self.set_awake(false);
         let mut h = lock(&self.health);
-        if matches!(*h, Health::Online | Health::Offline | Health::Starting) {
+        if matches!(
+            *h,
+            Health::ReadingKeychain | Health::Online | Health::Offline | Health::Starting
+        ) {
             *h = Health::Stopped;
         }
     }
@@ -251,6 +262,11 @@ mod tests {
             let line = format!("HEALTH {}", failure_label(reason));
             assert_eq!(parse_health(&line).map(health_on_exit), Some(expected));
         }
+        assert_eq!(
+            parse_health("HEALTH reading-keychain"),
+            Some(Health::ReadingKeychain)
+        );
+        assert_eq!(health_on_exit(Health::ReadingKeychain), Health::Failed);
         assert_eq!(parse_health("HEALTH online\n"), Some(Health::Online));
         assert_eq!(parse_health("HEALTH revoked"), Some(Health::Revoked));
         assert_eq!(parse_health("REPLY_CONFIRMED"), None);

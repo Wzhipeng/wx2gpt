@@ -48,6 +48,7 @@ Click a command in the app to copy it. A busy conversation can queue work. Wait 
 | Install stops | Quit wx2gpt, eject other copies and run `./install.sh --check`. Check disk space and network if the build fails. Use a normal user account without `sudo`. |
 | Codex unavailable | Open or update ChatGPT, sign in to Codex, then choose **Quick guide → Check again**. |
 | QR expired or network failed | Check the connection, click **New QR code** and scan the latest code. If pairing was revoked, use **Settings → Forget Pairing…** before pairing again. This clears all grants. |
+| Waiting for Keychain | macOS may ask again after a local rebuild. Check the request is for wx2gpt. Use only the system dialog. Never send your password in chat. |
 | No reply | Check **WX → Start**, network and Mac clock. After **Online**, send a fresh, unquoted `/help`. If that works, test `/ask safe Reply OK` separately. |
 | Only status appears | Check the alias with `/projects`. Revoke and grant again with filtered replies enabled. Filters can hide sensitive answers. |
 

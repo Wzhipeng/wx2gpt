@@ -57,6 +57,7 @@ impl Controller {
             "WeChat binding revoked" => {
                 "Your binding expired. Forget it in Settings, then pair again."
             }
+            "Waiting for Keychain" => "Check for a macOS prompt for wx2gpt. Enter your password only in the system dialog.",
             "Keychain unavailable" => "Unlock your login keychain and retry. If the token was removed, pair again in Settings.",
             "Connection locked" => "Quit any other gateway using this bot and check the desktop folder permissions.",
             "Folder unavailable" => "Restore the original project folder, or revoke its conversation here before restarting.",
@@ -98,7 +99,7 @@ impl Controller {
         caption(
             &rows,
             tr("Default  ·  Read-only, no tools"),
-            rect(65., y + 14., 315., 20.),
+            rect(65., y + 14., 240., 20.),
         );
         self.command(&rows, "/use safe", y + 20.);
         if grants.is_empty() {
@@ -113,7 +114,7 @@ impl Controller {
             paragraph(
                 &rows,
                 tr("Use Add Conversation to share one Codex chat. All other conversations stay private."),
-                rect(65.,y-113.,460.,48.),
+                rect(65., y - 113., 460., 48.),
             );
         }
         for (index, grant) in grants.iter().enumerate() {
@@ -144,14 +145,14 @@ impl Controller {
             caption(
                 &rows,
                 &format!("{}  ·  {}", redaction::terminal_safe(folder, 17), tr(mode)),
-                rect(65., y + 14., 249., 20.),
+                rect(65., y + 14., 240., 20.),
             );
             self.command(&rows, &format!("/use {}", grant.alias), y + 20.);
             let remove = self.button(
                 &rows,
                 "Revoke…",
                 sel!(removeGrant:),
-                rect(484., y + 20., 96., 32.),
+                rect(491., y + 20., 88., 33.),
                 !loading,
             );
             remove.setTag(index as isize);

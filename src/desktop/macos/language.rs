@@ -34,6 +34,8 @@ pub(super) fn tr(text: &str) -> &str {
 
 fn chinese(text: &str) -> &str {
     match text {
+        "Waiting for Keychain" => "等待读取钥匙串",
+        "Check for a macOS prompt for wx2gpt. Enter your password only in the system dialog." => "请检查 macOS 是否弹出 wx2gpt 的钥匙串授权请求。密码只在系统弹窗中输入。",
         "Keychain unavailable" => "无法读取钥匙串",
         "Connection locked" => "连接被锁定",
         "Folder unavailable" => "项目目录不可用",
@@ -129,7 +131,8 @@ fn chinese(text: &str) -> &str {
         "Background" => "后台运行",
         "Open at Login" | "Open wx2gpt at login" => "登录 Mac 时打开 wx2gpt",
         "Start Automatically at Launch" | "Connect automatically when wx2gpt opens" => "启动 wx2gpt 时自动连接微信",
-        "Keep Mac Awake on Power Adapter" | "Keep Mac awake on power adapter" => "接通电源时保持 Mac 唤醒（允许锁屏和熄屏）",
+        "Keep Mac awake on power adapter" => "接通电源时保持 Mac 唤醒",
+        "Keep Mac Awake on Power Adapter" => "接通电源时保持 Mac 唤醒（允许锁屏和熄屏）",
         "Close this window to keep wx2gpt in the WX menu." => "关闭窗口后继续在后台运行，点击菜单栏 WX 可重新打开。",
         "Quit wx2gpt" => "退出 wx2gpt",
         "Add a Codex conversation" => "添加 Codex 项目会话",
