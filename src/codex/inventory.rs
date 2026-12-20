@@ -6,10 +6,8 @@ const INDEX_PAGE_SIZE: u64 = 50;
 const MAX_INDEX_PAGES: usize = 40;
 
 pub fn is_archived(thread: &Value) -> bool {
-    thread
-        .get("archived")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    // Older local index entries omit this flag. Unexpected values do not grant access.
+    !matches!(thread.get("archived"), None | Some(Value::Bool(false)))
 }
 
 /// Walks the local state-db thread index page by page. `visit` returns false

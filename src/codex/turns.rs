@@ -91,7 +91,8 @@ pub enum TurnEnd {
 pub struct TurnTracker {
     thread_id: String,
     turn_id: String,
-    finals: Vec<String>,
+    answer: Option<String>,
+    ambiguous: bool,
     end: Option<String>,
 }
 
@@ -100,7 +101,8 @@ impl TurnTracker {
         TurnTracker {
             thread_id: thread_id.to_owned(),
             turn_id: turn_id.to_owned(),
-            finals: Vec::new(),
+            answer: None,
+            ambiguous: false,
             end: None,
         }
     }
@@ -115,8 +117,12 @@ impl TurnTracker {
                 let turn = ev.pointer("/params/turnId").and_then(Value::as_str);
                 if let (Some(t), Some(item)) = (turn, ev.pointer("/params/item")) {
                     if t == self.turn_id && is_final_answer(item) {
-                        let text = item.get("text").and_then(Value::as_str).unwrap_or("");
-                        self.finals.push(text.to_owned());
+                        match item.get("text").and_then(Value::as_str) {
+                            Some(text) if !text.trim().is_empty() && self.answer.is_none() => {
+                                self.answer = Some(text.to_owned());
+                            }
+                            _ => self.ambiguous = true,
+                        }
                     }
                 }
             }
@@ -133,11 +139,8 @@ impl TurnTracker {
 
     pub fn outcome(&self) -> Option<TurnEnd> {
         Some(match self.end.as_deref()? {
-            "completed" => match self.finals.as_slice() {
-                [] => TurnEnd::Completed(None),
-                [one] => TurnEnd::Completed(Some(one.clone())),
-                _ => TurnEnd::Ambiguous,
-            },
+            "completed" if self.ambiguous => TurnEnd::Ambiguous,
+            "completed" => TurnEnd::Completed(self.answer.clone()),
             "interrupted" => TurnEnd::Interrupted,
             _ => TurnEnd::Failed,
         })

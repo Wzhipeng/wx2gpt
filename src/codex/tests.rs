@@ -78,6 +78,11 @@ fn correlation_rules() {
 fn thread_verification() {
     let read = json!({ "thread": { "id": CID, "cwd": "/w" } });
     assert!(verify_existing(&read, CID, "/w"));
+    assert!(!verify_existing(
+        &json!({"thread":{"id":CID,"cwd":"/w","archived":"false"}}),
+        CID,
+        "/w"
+    ));
     assert!(!verify_existing(&read, CID, "/x"));
     assert!(!verify_existing(
         &json!({ "thread": { "id": CID, "cwd": "/w", "archived": true } }),

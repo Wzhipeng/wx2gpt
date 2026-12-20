@@ -24,7 +24,7 @@ const SECRET_PREFIXES: [&str; 17] = [
     "AIza",
     "-----BEGIN",
 ];
-const SECRET_KEYS: [&str; 12] = [
+const SECRET_KEYS: [&str; 16] = [
     "token",
     "secret",
     "password",
@@ -37,6 +37,10 @@ const SECRET_KEYS: [&str; 12] = [
     "private-key",
     "api-key",
     "cookie",
+    "privatekey",
+    "api key",
+    "access key",
+    "access_key_id",
 ];
 const EDGE_PUNCT: &[char] = &[
     '"', '\'', '`', '(', ')', '[', ']', '<', '>', '{', '}', ',', ';', '.', ':', '!', '?', '*',
@@ -108,7 +112,7 @@ fn redact(token: &str) -> Cow<'_, str> {
 }
 
 pub const WITHHELD: &str = "[reply withheld: it may contain a credential]";
-const QUERY_KEYS: [&str; 10] = [
+const QUERY_KEYS: [&str; 14] = [
     "token=",
     "api_key=",
     "apikey=",
@@ -119,6 +123,10 @@ const QUERY_KEYS: [&str; 10] = [
     "signature=",
     "?sig=",
     "&sig=",
+    "?key=",
+    "&key=",
+    "?code=",
+    "&code=",
 ];
 
 /// Credential-shaped content anywhere in the body. Such bodies are withheld
@@ -154,7 +162,9 @@ pub fn high_risk(text: &str) -> bool {
     // "key = value" / "key: value" / full-width colon, with optional spaces or quotes.
     for key in SECRET_KEYS {
         for (i, _) in lower.match_indices(key) {
-            let rest = lower[i + key.len()..].trim_start_matches([' ', '\t', '"', '\'']);
+            let rest = lower[i + key.len()..].trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '*' | '`' | '_')
+            });
             if let Some(after) =
                 rest.strip_prefix(|c: char| c == '=' || c == ':' || c == '\u{ff1a}')
             {
@@ -198,14 +208,19 @@ pub fn reply(text: &str) -> String {
         out.push_str(&redact(token));
         out.push_str(&piece[token.len()..]);
     }
-    cap(&out, MAX_REPLY_CHARS)
+    cap(&out)
 }
 
 /// Truncates to `max` characters (never splits a code point).
-pub fn cap(s: &str, max: usize) -> String {
+fn cap(s: &str) -> String {
+    const MARKER: &str = "\n...[truncated]";
+    let max = MAX_REPLY_CHARS;
     match s.char_indices().nth(max) {
         None => s.to_owned(),
-        Some((i, _)) => format!("{}\n...[truncated]", &s[..i]),
+        Some(_) => {
+            let prefix: String = s.chars().take(max - MARKER.len()).collect();
+            format!("{prefix}{MARKER}")
+        }
     }
 }
 
@@ -259,6 +274,11 @@ mod tests {
             "https://storage.invalid/item?sig=sample",
             "https://storage.invalid/item?a=b&sig=sample",
             "password:\n  sample",
+            "**Password**: sample",
+            "`API key` = sample",
+            "privateKey: sample",
+            "https://api.example.invalid/data?a=1&key=sample",
+            "https://example.invalid/callback?code=sample",
         ] {
             assert_eq!(reply(text), WITHHELD);
         }
@@ -300,13 +320,9 @@ mod tests {
         let s = "\u{9a8c}\u{8bc1}".repeat(MAX_REPLY_CHARS);
         let out = reply(&s);
         assert!(out.ends_with("[truncated]"));
-        assert_eq!(
-            out.chars()
-                .filter(|c| *c == '\u{9a8c}' || *c == '\u{8bc1}')
-                .count(),
-            MAX_REPLY_CHARS
-        );
-        assert_eq!(cap("é😀x", 2), "é😀\n...[truncated]");
+        assert_eq!(out.chars().count(), MAX_REPLY_CHARS);
+        assert_eq!(cap("é😀x"), "é😀x");
+        assert_eq!(reply(&out), out);
         assert_eq!(terminal_safe("a\nb\u{1b}[31m", 10), "a b[31m");
     }
 }

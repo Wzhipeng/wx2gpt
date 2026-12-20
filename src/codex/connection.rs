@@ -17,7 +17,8 @@ use crate::platform::lock;
 pub const CODEX_BIN: &str = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LINE: usize = 32 << 20;
-const EVENT_BUFFER: usize = 256;
+const EVENT_BUFFER: usize = 32;
+const MAX_ANSWER_BYTES: usize = 128 << 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallError {
@@ -149,11 +150,46 @@ fn write_line(shared: &Shared, msg: &Value) -> Result<(), CallError> {
         .map_err(|_| CallError::Closed)
 }
 
-/// Notifications worth buffering: agent message items and turn completion.
-fn forwardable(method: &str, msg: &Value) -> bool {
-    method == "turn/completed"
-        || (method == "item/completed"
-            && msg.pointer("/params/item/type").and_then(Value::as_str) == Some("agentMessage"))
+/// Never put full turn history, tool payloads or intermediate commentary
+/// into the managed queue. The tracker needs only two kinds of event.
+fn managed_event(method: &str, msg: &Value) -> Option<Value> {
+    let params = msg.get("params")?;
+    let id = |ptr: &str| {
+        params
+            .pointer(ptr)?
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+    };
+    let thread = id("/threadId")?;
+    let fields = match method {
+        "turn/completed" => json!({
+            "threadId": thread,
+            "turn": { "id": id("/turn/id")?, "status": id("/turn/status") }
+        }),
+        "item/completed"
+            if params.pointer("/item/type")?.as_str()? == "agentMessage"
+                && params.pointer("/item/phase")?.as_str()? == "final_answer" =>
+        {
+            let text = params
+                .pointer("/item/text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES);
+            json!({
+                "threadId": thread, "turnId": id("/turnId")?,
+                "item": { "type":"agentMessage", "phase":"final_answer", "text":text }
+            })
+        }
+        _ => return None,
+    };
+    Some(json!({"method": method, "params": fields}))
+}
+
+fn rpc_reply(mut msg: Value) -> Reply {
+    match (msg.get("result"), msg.get("error")) {
+        (Some(_), None) => Ok(msg["result"].take()),
+        (None, Some(error)) if error.is_object() => Err(CallError::Rpc),
+        _ => Err(CallError::Closed),
+    }
 }
 
 fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender<Value>>) {
@@ -173,7 +209,7 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
         if buf.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let Ok(mut msg) = serde_json::from_slice::<Value>(&buf) else {
+        let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
             break;
         };
         if let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) {
@@ -186,8 +222,11 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
                 if write_line(&shared, &refusal).is_err() {
                     break;
                 }
-            } else if let Some(events) = events.as_ref().filter(|_| forwardable(&method, &msg)) {
-                if events.try_send(msg).is_err() {
+            } else if let Some(events) = &events {
+                let Some(event) = managed_event(&method, &msg) else {
+                    continue;
+                };
+                if events.try_send(event).is_err() {
                     // Overflow (or no consumer): fail closed instead of losing a completion.
                     break;
                 }
@@ -198,13 +237,42 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
             continue;
         };
         if let Some(tx) = lock(&shared.pending).remove(&id) {
-            let reply = match msg.get_mut("result") {
-                Some(r) => Ok(r.take()),
-                None => Err(CallError::Rpc),
-            };
+            let reply = rpc_reply(msg);
             let _ = tx.try_send(reply);
         }
     }
     shared.closed.store(true, Ordering::SeqCst);
     lock(&shared.pending).clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_rpc_is_never_an_acknowledgement() {
+        assert_eq!(
+            rpc_reply(json!({"result":{},"error":{}})),
+            Err(CallError::Closed)
+        );
+        assert_eq!(rpc_reply(json!({"id":2})), Err(CallError::Closed));
+        assert_eq!(rpc_reply(json!({"error":{"code":-1}})), Err(CallError::Rpc));
+        assert_eq!(rpc_reply(json!({"result":{}})), Ok(json!({})));
+    }
+
+    #[test]
+    fn event_buffer_only_retains_the_result_and_ids() {
+        let mut item = json!({"params":{"threadId":"th","turnId":"tu","item":{
+            "type":"agentMessage","phase":"commentary","text":"internal"}}});
+        assert!(managed_event("item/completed", &item).is_none());
+        item["params"]["item"]["phase"] = json!("final_answer");
+        item["params"]["item"]["text"] = json!("x".repeat(MAX_ANSWER_BYTES + 1));
+        let ev = managed_event("item/completed", &item).unwrap();
+        assert!(ev["params"]["item"]["text"].is_null());
+        let done = json!({"params":{"threadId":"th","turn":{"id":"tu","status":"completed",
+            "items":[{"text":"internal"}]}}});
+        let ev = managed_event("turn/completed", &done).unwrap();
+        assert!(!ev.to_string().contains("internal"));
+        assert_eq!(ev["params"]["turn"]["status"], "completed");
+    }
 }

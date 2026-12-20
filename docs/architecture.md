@@ -1,6 +1,6 @@
 # Code map
 
-[main.rs](../src/main.rs) starts [cli.rs](../src/cli.rs). With no arguments on
+[main.rs](../src/main.rs) calls the shared [library](../src/lib.rs) entry point in [cli.rs](../src/cli.rs). With no arguments on
 macOS, the menu bar app supervises a separate worker. The foreground CLI and
 the worker both call [gateway/runtime.rs](../src/gateway/runtime.rs) with a
 validated configuration. Only the worker reads the desktop token for polling.
@@ -29,6 +29,18 @@ The menu bar app handles saving and forgetting that token.
 5. [Redaction](../src/redaction.rs) filters answers that the route allows
    through. The WeChat client replies in the original message context.
    A failed or uncertain submission is never automatically resubmitted.
+
+## Queues and recovery
+
+The [polling thread](../src/gateway/polling.rs) hands validated messages to
+the dispatcher over a bounded Rust channel with 64 slots. Each route admits
+one active bridge request. Existing conversations use the Codex queue.
+The local Dot adapter keeps at most four pending requests in arrival order.
+
+[Checkpoints](../src/wechat/checkpoint.rs) store the cursor and recent
+message hashes in one private JSON file. An in-memory hash index makes
+duplicate checks independent of queue length. See [delivery semantics](security.md#gateway-delivery-semantics-at-most-once)
+for interruption and upgrade behavior.
 
 ## One-time outbound transfers
 
@@ -63,6 +75,6 @@ desktop and CLI binary use the gateway dispatcher for live requests.
 
 [ilink_probe](../tools/ilink_probe/) is a separate diagnostic binary. Its
 Codex check accepts only dedicated fixture threads in the project directory
-recorded at compile time. Rebuild it after moving the checkout. Live probe
-runs consume messages and require exclusive use of the binding. Packaging
+recorded at compile time. Rebuild it after moving the checkout. The probe shares the production WeChat client, binding lock, inbound
+checks and Codex transport. Live runs require exclusive use of the binding. Packaging
 builds only the main application.

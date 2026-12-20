@@ -109,7 +109,7 @@ impl Gateway {
             Command::Routes => self.say(&context, &self.routes_text()),
             Command::Status(None) => {
                 let text = if self.routes.is_empty() {
-                    "No routes configured.".to_owned()
+                    self.routes_text()
                 } else {
                     self.routes
                         .iter()
@@ -136,7 +136,7 @@ impl Gateway {
     }
 
     fn routes_text(&self) -> String {
-        if self.routes.is_empty() {
+        if self.routes.is_empty() && self.dot.is_none() {
             return "No routes configured.".into();
         }
         let mut out = String::from("Routes:");

@@ -28,7 +28,7 @@ fn check(dir: &Path) -> Result<(), String> {
     let cfg = config::load(dir)?;
     let account = wechat::load_account().map_err(|e| format!("WeChat binding: {e}"))?;
     let state_present = std::fs::symlink_metadata(dir.join(checkpoint::STATE_NAME)).is_ok();
-    checkpoint::CheckpointStore::open(dir, &account.bot, &account.initial_cursor)
+    checkpoint::CheckpointStore::open(dir, &account.bot, &account.owner, &account.initial_cursor)
         .map_err(|e| format!("state: {e}"))?;
     println!(
         "CHECK_OK routes={} dot={} binding=ok state={}",

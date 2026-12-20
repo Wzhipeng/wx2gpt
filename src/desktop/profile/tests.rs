@@ -144,3 +144,29 @@ fn missing_token_fails_closed() {
     assert!(d.set_flags(Some(true), None).is_ok());
     assert!(d.load().unwrap().auto_start);
 }
+
+#[test]
+fn permissions_and_identity_changes_invalidate_the_worker() {
+    let t = TempDir::new();
+    let store = ProfileStore::at(&t.0).unwrap();
+    let secrets = MemSecrets::default();
+    store
+        .save_binding(&secrets, &confirmed("b-im-bot", "owner"), 10)
+        .unwrap();
+    let before = store.load().unwrap();
+    store.set_flags(Some(true), Some(true)).unwrap();
+    assert!(before.same_access(&store.load().unwrap()));
+    store
+        .add_grant("desk", "11111111-1111-4111-8111-111111111111", "/", false)
+        .unwrap();
+    let granted = store.load().unwrap();
+    assert!(!before.same_access(&granted));
+    store.revoke_grant("desk").unwrap();
+    assert!(!granted.same_access(&store.load().unwrap()));
+    let mut other = before.clone();
+    other.binding.as_mut().unwrap().owner = "other".into();
+    assert!(!before.same_access(&other));
+    assert!(!before.same_access(&Profile::default()));
+    other.binding.as_mut().unwrap().bot = "../invalid".into();
+    assert!(store.save(&other).is_err());
+}

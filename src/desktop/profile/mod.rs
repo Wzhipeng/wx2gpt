@@ -73,6 +73,23 @@ impl Default for Profile {
     }
 }
 
+impl Profile {
+    /// Changed power preferences can be applied live. Changed permissions
+    /// must stop the worker, which holds its own copy of the prior grants.
+    pub fn same_access(&self, other: &Profile) -> bool {
+        self.binding.is_some() && self.binding == other.binding && self.grants == other.grants
+    }
+
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.grants.len() <= grants::MAX_GRANTS
+            && match self.binding.as_ref() {
+                Some(binding) => crate::wechat::binding_ok(&binding.bot, &binding.owner),
+                None => !self.auto_start && self.grants.is_empty(),
+            }
+    }
+}
+
 pub struct ProfileStore {
     dir: PathBuf,
 }
@@ -110,12 +127,13 @@ impl ProfileStore {
     }
 
     pub fn load(&self) -> Result<Profile, &'static str> {
+        private_fs::check_private_dir(&self.dir)?;
         match private_fs::read_private_opt(&self.dir.join(META_NAME), MAX_META)? {
             None => Ok(Profile::default()),
             Some(bytes) => {
                 let meta: Profile =
                     serde_json::from_slice(&bytes).map_err(|_| "desktop.json is invalid")?;
-                if meta.version != 1 {
+                if !meta.valid() {
                     return Err("desktop.json is invalid");
                 }
                 Ok(meta)
@@ -125,6 +143,9 @@ impl ProfileStore {
 
     fn save(&self, meta: &Profile) -> Result<(), &'static str> {
         let bytes = serde_json::to_vec_pretty(meta).map_err(|_| "encode failed")?;
+        if !meta.valid() || bytes.len() as u64 > MAX_META {
+            return Err("invalid or oversized desktop settings");
+        }
         private_fs::write_private_atomic(&self.dir, META_NAME, &bytes)
     }
 

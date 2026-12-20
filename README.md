@@ -4,7 +4,9 @@
 
 Use WeChat to talk to Codex on your Mac. Start with a read-only chat, or continue a specific Codex conversation you have approved on that Mac. Each user pairs their own WeChat account and chooses their own conversations.
 
-**0.2.1 · Apple silicon · Local test build.** The desktop app does not require OpenClaw, Node.js, Rust, or a server. Builds marked `local` are ad hoc signed and have no Apple notarization. macOS may block a downloaded copy. For a public release, see [Distribution](#distribution). Keep macOS security protections enabled.
+**0.3.1 · Apple silicon · Local test build.** The desktop app does not require OpenClaw, Node.js, Rust, or a server. Builds marked `local` are ad hoc signed and have no Apple notarization. macOS may block a downloaded copy. For a public release, see [Distribution](#distribution). Keep macOS security protections enabled.
+
+**Local storage** — wx2gpt uses a bounded Rust queue in memory. No database is required. The desktop token stays in Keychain. Private files hold settings and the last received position with message hashes. Restarting clears pending work. Check Codex before repeating a request. [Delivery and upgrades](docs/security.md#gateway-delivery-semantics-at-most-once)
 
 ## Install and pair
 
@@ -58,7 +60,7 @@ Test from your phone after the screen turns off. Send `/projects`, then `/ask sa
 
 ## What reaches WeChat
 
-| Capability | Availability in 0.2.1 |
+| Capability | Availability in 0.3.1 |
 | --- | --- |
 | Codex answers and acceptance summaries | Filtered text, up to 1,500 characters. Ask for checks run, outcomes, failures and remaining gaps. The model's summary is not independent proof. |
 | Images and recordings | No automatic project screenshots. With the gateway stopped, a Mac operator can [offer selected files](docs/usage/share.md) and confirm in WeChat with `/receive CODE`. Supports text, PNG/JPEG, MP4, MP3 and experimental SILK voice notes. MP3 is a file. A server acknowledgement does not guarantee a visible voice bubble. |

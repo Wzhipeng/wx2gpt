@@ -11,6 +11,7 @@ use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEO
 use crate::gateway::config::RouteMode;
 use crate::platform::{self, lock};
 
+use super::runtime::stopping;
 use super::{ActiveTurn, Gateway, ManagedSession, RouteSlot};
 
 const MANAGED_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -113,6 +114,9 @@ impl Gateway {
             Ok(s) => s,
             Err(msg) => return msg.into(),
         };
+        if stopping() {
+            return "stopped before submission.".into();
+        }
         let params = json!({ "threadId": session.thread_id, "input": codex::input(text) });
         let turn_id = match session.connection.call("turn/start", params, CALL_TIMEOUT) {
             Ok(r) => match codex::started_turn_id(&r) {
@@ -217,6 +221,9 @@ impl Gateway {
         let alias = alias.to_owned();
         thread::spawn(move || {
             let _worker = worker;
+            if stopping() {
+                return;
+            }
             let msg = match steer {
                 Some(text) => {
                     let params = json!({

@@ -20,7 +20,7 @@ DIR="$HOME/.wx2gpt-dot"
 ```
 
 4. Configure a trusted local MCP client to run the installed executable as a stdio server. Set the two arguments to `dot-mcp` and the full absolute directory path. Use the actual path, since clients may not expand shell variables.
-5. Check that the CLI reports `dot=on`. With an empty route list, `/projects` reports no configured Codex routes even when Dot is enabled. Send `/dot Reply with READY` in the bot chat. Have the client call `wx_next`, take the returned request ID, then call `wx_reply` with that ID and the text `READY`. Look for the reply on the phone. The client must fetch each request. Starting the server alone does not produce an answer.
+5. Check that the CLI reports `dot=on`. Send `/projects` to confirm that `/dot` is enabled even with an empty route list. Send `/dot Reply with READY` in the bot chat. Have the client call `wx_next`, take the returned request ID, then call `wx_reply` with that ID and the text `READY`. Look for the reply on the phone. The client must fetch each request. Starting the server alone does not produce an answer.
 
 ## Request lifecycle
 

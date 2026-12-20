@@ -1,6 +1,5 @@
 use crate::platform::{self, lock};
 use crate::wechat::Delivery;
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub const TTL_MS: u64 = 10 * 60 * 1000;
@@ -13,10 +12,18 @@ pub trait Sink: Send + Sync {
 }
 
 struct Pending {
+    id: String,
     text: String,
     context: String,
     created_ms: u64,
     fetched: bool,
+}
+
+impl Pending {
+    fn expired(&self, now: u64) -> bool {
+        now.checked_sub(self.created_ms)
+            .is_none_or(|age| age >= TTL_MS)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,7 +35,7 @@ pub enum ReplyError {
 /// In-memory request table. Nothing is persisted; a restart drops everything.
 #[derive(Default)]
 pub struct Hub {
-    pending: Mutex<HashMap<String, Pending>>,
+    pending: Mutex<Vec<Pending>>,
 }
 
 impl Hub {
@@ -42,52 +49,43 @@ impl Hub {
             return Err("too many pending requests; try later.");
         }
         let id = platform::hex(&platform::random::<16>()?);
-        p.insert(
-            id.clone(),
-            Pending {
-                text,
-                context,
-                created_ms: now,
-                fetched: false,
-            },
-        );
+        p.push(Pending {
+            id: id.clone(),
+            text,
+            context,
+            created_ms: now,
+            fetched: false,
+        });
         Ok(id)
     }
 
     /// Oldest unexpired, not yet fetched request; marks it fetched.
     pub fn next(&self, now: u64) -> Option<(String, String)> {
         let mut p = lock(&self.pending);
-        let (id, req) = p
-            .iter_mut()
-            .filter(|(_, r)| !r.fetched && now < r.created_ms + TTL_MS)
-            .min_by_key(|(_, r)| r.created_ms)?;
+        // The bounded list preserves arrival order even within one millisecond.
+        let req = p.iter_mut().find(|r| !r.fetched && !r.expired(now))?;
         req.fetched = true;
-        Some((id.clone(), req.text.clone()))
+        Some((req.id.clone(), req.text.clone()))
     }
 
     /// Consumes a fetched, unexpired request exactly once.
     pub fn take_for_reply(&self, id: &str, now: u64) -> Result<String, ReplyError> {
         let mut p = lock(&self.pending);
-        match p.get(id) {
-            None => return Err(ReplyError::Unknown),
-            Some(r) if now >= r.created_ms + TTL_MS => return Err(ReplyError::Unknown),
-            Some(r) if !r.fetched => return Err(ReplyError::NotFetched),
-            Some(_) => {}
+        let pos = p
+            .iter()
+            .position(|r| r.id == id && !r.expired(now))
+            .ok_or(ReplyError::Unknown)?;
+        if !p[pos].fetched {
+            return Err(ReplyError::NotFetched);
         }
-        p.remove(id).map(|r| r.context).ok_or(ReplyError::Unknown)
+        Ok(p.remove(pos).context)
     }
 
     /// Removes expired requests, returning their contexts for a notice.
     pub fn expire(&self, now: u64) -> Vec<String> {
-        let mut p = lock(&self.pending);
-        let expired: Vec<String> = p
-            .iter()
-            .filter(|(_, r)| now >= r.created_ms + TTL_MS)
-            .map(|(id, _)| id.clone())
-            .collect();
-        expired
-            .into_iter()
-            .filter_map(|id| p.remove(&id).map(|r| r.context))
+        lock(&self.pending)
+            .extract_if(.., |r| r.expired(now))
+            .map(|r| r.context)
             .collect()
     }
 }

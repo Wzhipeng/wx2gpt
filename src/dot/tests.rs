@@ -177,3 +177,14 @@ fn mcp_surface() {
         vec![json!({ "op": "reply", "id": "x", "text": "t" })]
     );
 }
+
+#[test]
+fn tied_requests_are_fifo_and_clock_rollback_expires_them() {
+    let hub = Hub::new();
+    let a = hub.enqueue("first".into(), "a".into(), 10).unwrap();
+    let b = hub.enqueue("second".into(), "b".into(), 10).unwrap();
+    assert_eq!(hub.next(10), Some((a.clone(), "first".into())));
+    assert_eq!(hub.next(10), Some((b, "second".into())));
+    assert!(hub.take_for_reply(&a, 9).is_err());
+    assert_eq!(hub.expire(9), vec!["a", "b"]);
+}

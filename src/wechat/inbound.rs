@@ -1,5 +1,5 @@
 use super::checkpoint;
-use super::http::{nonempty, positive_u64, str_at};
+use super::http::{positive_u64, str_at};
 use serde_json::Value;
 
 pub const MAX_INBOUND_TEXT: usize = 4000;
@@ -74,7 +74,9 @@ pub fn parse_inbound(msg: &Value, owner: &str, bot: &str) -> Option<Inbound> {
             raw.to_owned()
         },
         oversize,
-        context: nonempty(msg, "context_token")?,
+        context: str_at(msg, "context_token")
+            .filter(|value| !value.trim().is_empty() && value.len() <= 16 * 1024)?
+            .to_owned(),
     })
 }
 
@@ -96,6 +98,7 @@ pub fn select_new(
     started: u64,
 ) -> Vec<(String, Inbound)> {
     let mut out: Vec<(String, Inbound)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for m in msgs {
         let Some(inb) = parse_inbound(m, owner, bot) else {
             continue;
@@ -104,7 +107,7 @@ pub fn select_new(
             continue;
         }
         let key = checkpoint::message_key(bot, inb.message_id);
-        if claimed(&key) || out.iter().any(|(k, _)| *k == key) {
+        if claimed(&key) || !seen.insert(inb.message_id) {
             continue;
         }
         out.push((key, inb));

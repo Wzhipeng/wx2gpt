@@ -230,7 +230,7 @@ impl Controller {
         if meta.binding.is_none() {
             return;
         }
-        let started = Worker::start(meta.keep_awake);
+        let started = Worker::start(&meta);
         match started {
             Ok(w) => {
                 let mut core = self.core_mut();
@@ -254,6 +254,21 @@ impl Controller {
             }
         }
         self.refresh_menu(true);
+    }
+
+    /// Stop a stale worker even if its settings were changed outside the app.
+    fn check_worker_access(&self, profile: &Profile) {
+        let stale = self
+            .core()
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.started_with.same_access(profile));
+        if stale {
+            let worker = self.core_mut().worker.take();
+            drop(worker);
+            self.core_mut().notice =
+                Some("Access changed. Review settings before starting.".into());
+        }
     }
 
     fn on_tick(&self) {

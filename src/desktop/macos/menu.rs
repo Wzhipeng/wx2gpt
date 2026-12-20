@@ -27,13 +27,20 @@ impl Controller {
     }
 
     pub(super) fn refresh_menu(&self, force: bool) {
-        let meta = self.meta();
+        let settings = self.core().desktop.load();
+        let unavailable = settings.is_err();
+        let meta = settings.unwrap_or_default();
+        self.check_worker_access(&meta);
         let running = self.worker_running();
         let health = self.health();
         let login = login_enabled();
         let pairing = self.core().pairing.is_some();
         let loading = self.core().inventory.is_some();
-        let notice = self.core().notice.clone();
+        let notice = if unavailable {
+            Some("Settings unavailable. Check desktop.json and its permissions.".to_owned())
+        } else {
+            self.core().notice.clone()
+        };
         let grants: Vec<(String, bool)> = meta
             .active_grants()
             .iter()
@@ -54,10 +61,10 @@ impl Controller {
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         let paired = meta.binding.is_some();
-        let status = if !paired {
-            "Not paired".to_owned()
-        } else if let Some(n) = &notice {
+        let status = if let Some(n) = &notice {
             n.clone()
+        } else if !paired {
+            "Not paired".to_owned()
         } else {
             match health {
                 Some(h) if running || h != Health::Starting => h.label().to_owned(),
@@ -80,7 +87,7 @@ impl Controller {
                     "Pair WeChat..."
                 },
                 Some(sel!(pair:)),
-                !pairing,
+                !pairing && !unavailable,
             ));
         }
 

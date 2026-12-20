@@ -70,6 +70,11 @@ supervision. Neither messages nor partially completed tasks are replayed.
 - `desktop.json`: bot id, owner id, flags and grants. It never holds a token.
 - `state.json`: cursor and message-claim hashes.
 - `chat/`: the safe route's empty working directory.
-- `app.lock`: the single-instance lock.
+- `app.lock` and `gateway.lock` prevent duplicate apps and workers.
+
+When the menu app detects missing settings or changed access, it stops
+the old worker. Review the pairing and grants before restarting. Changes
+to login, auto-start or power settings do not revoke access. See the
+[checkpoint upgrade notes](../security.md#gateway-delivery-semantics-at-most-once).
 
 See [WeChat commands](commands.md) for route selection and [security](../security.md) for permission boundaries.

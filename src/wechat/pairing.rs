@@ -101,7 +101,7 @@ pub fn parse_status(v: &Value) -> Result<Status, &'static str> {
                 .and_then(account::normalize_bot_id)
                 .ok_or("invalid pairing result")?;
             let owner = s("ilink_user_id")
-                .filter(|o| opaque_ok(o, 256))
+                .filter(|o| account::owner_ok(o))
                 .ok_or("invalid pairing result")?;
             if let Some(base) = s("baseurl") {
                 if !account::base_ok(base) {

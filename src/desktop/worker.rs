@@ -90,6 +90,7 @@ pub fn worker_main() -> Result<(), String> {
 
 /// A running worker child, optionally paired with `caffeinate -s -w PID`.
 pub struct Worker {
+    pub(super) started_with: super::Profile,
     child: Child,
     stdin: Option<ChildStdin>,
     health: Arc<Mutex<Health>>,
@@ -97,7 +98,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(keep_awake: bool) -> Result<Worker, &'static str> {
+    pub fn start(profile: &super::Profile) -> Result<Worker, &'static str> {
         let exe = std::env::current_exe().map_err(|_| "cannot locate the wx2gpt executable")?;
         let mut cmd = Command::new(exe);
         cmd.arg(WORKER_ARG);
@@ -136,12 +137,13 @@ impl Worker {
             *last = health_on_exit(*last);
         });
         let mut worker = Worker {
+            started_with: profile.clone(),
             child,
             stdin,
             health,
             awake: None,
         };
-        worker.set_awake(keep_awake);
+        worker.set_awake(profile.keep_awake);
         Ok(worker)
     }
 

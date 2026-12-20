@@ -126,3 +126,47 @@ fn ids_and_base() {
     assert_eq!(positive_u64(Some(&json!(u64::MAX))), Some(u64::MAX));
     assert_eq!(positive_u64(Some(&json!("18446744073709551616"))), None);
 }
+
+#[test]
+fn validates_message_id() {
+    let positive_id = |v: Option<&Value>| positive_u64(v).is_some();
+    assert!(positive_id(Some(&json!(1))));
+    assert!(positive_id(Some(&json!("42"))));
+    assert!(positive_id(Some(&json!(u64::MAX))));
+    assert!(positive_id(Some(&json!(u64::MAX.to_string()))));
+    for bad in [
+        json!(0),
+        json!("0"),
+        json!(-1),
+        json!("-1"),
+        json!(1.5),
+        json!("abc"),
+        json!("12a"),
+        json!(" 1"),
+        json!(""),
+        json!("18446744073709551616"),
+        json!(null),
+    ] {
+        assert!(!positive_id(Some(&bad)), "{bad}");
+    }
+    assert!(!positive_id(None));
+}
+
+#[test]
+fn business_ok_requires_object() {
+    assert!(business_ok(&json!({ "ret": 0 })));
+    assert!(!business_ok(&json!({ "ret": 1 })));
+    assert!(!business_ok(&json!({ "errcode": "x" })));
+    assert!(!business_ok(&json!([])));
+    assert!(!business_ok(&json!(null)));
+}
+
+#[test]
+fn validates_ids_and_base() {
+    assert!(safe_id("abc_1-x"));
+    assert!(!safe_id("../x") && !safe_id("") && !safe_id("a.b"));
+    assert!(base_ok(BASE) && base_ok("https://ilinkai.weixin.qq.com/"));
+    assert!(
+        !base_ok("http://ilinkai.weixin.qq.com") && !base_ok("https://ilinkai.weixin.qq.com.evil")
+    );
+}

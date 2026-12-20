@@ -27,10 +27,14 @@ The following controls reduce risk. Review each grant before enabling it.
   system `PATH`. Server tool and approval requests are always refused.
 - **Storage**: `DIR` must be 0700 and owned by you. Files are 0600 regular
   files with one link (symlinks and hard links are refused) and are written
-  atomically with fsync. `state.json` holds only an account tag, the WeChat
-  cursor and message-claim hashes: no text, contexts or tokens.
+  atomically with fsync. The checkpoint contains a schema version, a tag for
+  the bot and owner, the WeChat cursor, message hashes and claim timestamps.
+  It contains no message bodies, contexts or credentials. Treat the
+  runtime directory as private. These files have no additional encryption.
 - **One consumer**: an exclusive lock in `~/.wx2gpt/locks/` allows one wx2gpt
-  consumer per WeChat binding, across all config dirs. **Stop OpenClaw's own
+  consumer per WeChat binding across all config directories, including
+  the share command and live diagnostic tool. A separate `gateway.lock`
+  also prevents two gateways from sharing a runtime directory. **Stop OpenClaw's own
   WeChat channel while wx2gpt runs.** wx2gpt cannot detect another kind of
   consumer, and two consumers would split messages.
 - **Terminal output** uses fixed status labels. Inventory can display local
@@ -62,6 +66,18 @@ are sent as selected and are not inspected for secrets. Review them first.
 
 ## Gateway delivery semantics (at-most-once)
 
+The inbound queue holds up to 64 messages and applies backpressure when full.
+There is no database dependency or durable job queue. The gateway keeps up to
+4,096 claim hashes. Expired hashes are pruned on writes and live hashes
+cannot be evicted to make room.
+
+Before upgrading from 0.2.x, stop all consumers. Version 1 checkpoints only
+identify the bot. Confirm the CLI owner before starting. The first successful
+checkpoint write upgrades the file to version 2 and binds it to the bot and
+owner together. The offline `check` command leaves the file unchanged.
+Older versions cannot read this format. A different owner needs a fresh CLI
+directory and a fresh grant review. Do not delete or replace the live checkpoint.
+
 Each accepted message is durably claimed, together with the advanced cursor,
 **before** any side effect. Duplicates and replays are refused. Nothing is
 retried: if a Codex submission or WeChat send has no clear acknowledgement,
@@ -73,6 +89,10 @@ and wx2gpt keeps no copy of message text. Messages sent while wx2gpt was not
 running are never executed later. A request queued into an existing
 conversation may still run in the desktop app after wx2gpt stops; check
 Codex.
+
+A malformed poll response does not advance the cursor. If a binding is
+rejected or a checkpoint write fails, the dispatcher stops accepting buffered
+work. A submission already made to Codex may continue there.
 
 If the dedup table is full of live entries, extra inputs are rejected
 (`INTAKE_REJECTED`) to preserve existing claims.

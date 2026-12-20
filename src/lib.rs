@@ -1,3 +1,17 @@
+//! Gateway from a paired WeChat account to local Codex conversations.
+
+mod cli;
+pub mod codex;
+mod desktop;
+mod dot;
+mod gateway;
+pub mod platform;
+mod redaction;
+mod share;
+pub mod wechat;
+
+pub use cli::run;
+
 /// Routing target state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {

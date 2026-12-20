@@ -1,6 +1,7 @@
 //! Durable gateway state (`DIR/state.json`): account-bound cursor and
 //! message-claim hashes only. No text, context tokens or credentials.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,7 @@ fn valid_hash(h: &str) -> bool {
 pub struct CheckpointStore {
     dir: PathBuf,
     file: StateFile,
+    claimed: HashSet<String>,
 }
 
 impl CheckpointStore {
@@ -72,30 +74,44 @@ impl CheckpointStore {
     pub fn open(
         dir: &Path,
         bot: &str,
+        owner: &str,
         initial_cursor: &str,
     ) -> Result<CheckpointStore, &'static str> {
-        let tag = account_tag(bot);
+        private_fs::check_private_dir(dir)?;
+        let tag = owner_tag(bot, owner);
         let file = match private_fs::read_private_opt(&dir.join(STATE_NAME), MAX_STATE)? {
             Some(bytes) => {
-                let f: StateFile =
+                let mut f: StateFile =
                     serde_json::from_slice(&bytes).map_err(|_| "state.json is invalid")?;
-                // An empty cursor is valid: a freshly paired binding starts from "".
-                if f.version != 1 || !f.claims.iter().all(|c| valid_hash(&c.h)) {
+                if f.claims.len() > MAX_CLAIMS || !f.claims.iter().all(|c| valid_hash(&c.h)) {
                     return Err("state.json is invalid");
                 }
-                if f.account != tag {
-                    return Err("state.json belongs to a different WeChat binding");
+                // Version 1 recorded only the bot. Bind it to the current owner
+                // on the next successful commit without discarding any claims.
+                match f.version {
+                    1 if f.account == account_tag(bot) => {
+                        f.account = tag;
+                        f.version = 2;
+                    }
+                    2 if f.account == tag => {}
+                    1 | 2 => return Err("state.json belongs to a different WeChat binding"),
+                    _ => return Err("unsupported state.json version"),
                 }
                 f
             }
             None => StateFile {
-                version: 1,
+                version: 2,
                 account: tag,
                 cursor: initial_cursor.to_owned(),
                 claims: Vec::new(),
             },
         };
+        let claimed: HashSet<_> = file.claims.iter().map(|c| c.h.clone()).collect();
+        if claimed.len() != file.claims.len() {
+            return Err("duplicate claim in state.json");
+        }
         Ok(CheckpointStore {
+            claimed,
             dir: dir.to_owned(),
             file,
         })
@@ -106,7 +122,7 @@ impl CheckpointStore {
     }
 
     pub fn is_claimed(&self, key: &str) -> bool {
-        self.file.claims.iter().any(|c| c.h == key)
+        self.claimed.contains(key)
     }
 
     /// Claims that can still protect against a replay are never evicted.
@@ -134,11 +150,15 @@ impl CheckpointStore {
         cursor: Option<&str>,
         now: u64,
     ) -> Result<(), &'static str> {
+        if keys.len() > MAX_CLAIMS || !keys.iter().all(|k| valid_hash(k)) {
+            return Err("invalid claim batch");
+        }
         let mut next = self.file.clone();
         next.claims
             .retain(|c| now.saturating_sub(c.t) <= CLAIM_TTL_MS);
+        let mut batch = HashSet::new();
         for k in keys {
-            if !next.claims.iter().any(|c| c.h == *k) {
+            if !self.claimed.contains(k) && batch.insert(k) {
                 next.claims.push(Claim {
                     h: k.clone(),
                     t: now,
@@ -168,6 +188,9 @@ impl CheckpointStore {
             return Err("state would exceed its size limit");
         }
         private_fs::write_private_atomic(&self.dir, STATE_NAME, &bytes)?;
+        if !keys.is_empty() || next.claims.len() != self.file.claims.len() {
+            self.claimed = next.claims.iter().map(|c| c.h.clone()).collect();
+        }
         self.file = next;
         Ok(())
     }
@@ -185,16 +208,16 @@ mod tests {
         assert_ne!(key, message_key("bot-im-bot", 43));
         assert_ne!(key, message_key("other-im-bot", 42));
 
-        let mut s = CheckpointStore::open(&t.0, "bot-im-bot", "c0").unwrap();
+        let mut s = CheckpointStore::open(&t.0, "bot-im-bot", "owner", "c0").unwrap();
         assert_eq!(s.cursor(), "c0");
         assert!(!s.is_claimed(&key));
         s.commit(std::slice::from_ref(&key), Some("c1"), 1_000)
             .unwrap();
 
-        let s = CheckpointStore::open(&t.0, "bot-im-bot", "ignored").unwrap();
+        let s = CheckpointStore::open(&t.0, "bot-im-bot", "owner", "ignored").unwrap();
         assert!(s.is_claimed(&key));
         assert_eq!(s.cursor(), "c1");
-        assert!(CheckpointStore::open(&t.0, "other-im-bot", "c0").is_err());
+        assert!(CheckpointStore::open(&t.0, "other-im-bot", "owner", "c0").is_err());
 
         let raw =
             String::from_utf8(private_fs::read_private(&t.0.join(STATE_NAME), 1 << 20).unwrap())
@@ -205,7 +228,7 @@ mod tests {
     #[test]
     fn claims_expire_and_are_bounded() {
         let t = TempDir::new();
-        let mut s = CheckpointStore::open(&t.0, "b", "c").unwrap();
+        let mut s = CheckpointStore::open(&t.0, "b", "owner", "c").unwrap();
         let old = message_key("b", 1);
         s.commit(std::slice::from_ref(&old), None, 0).unwrap();
         s.commit(&[message_key("b", 2)], Some(" "), CLAIM_TTL_MS + 1)
@@ -217,11 +240,11 @@ mod tests {
     #[test]
     fn empty_cursor_restart_keeps_claims() {
         let t = TempDir::new();
-        let mut s = CheckpointStore::open(&t.0, "new-im-bot", "").unwrap();
+        let mut s = CheckpointStore::open(&t.0, "new-im-bot", "owner", "").unwrap();
         assert_eq!(s.cursor(), "");
         let key = message_key("new-im-bot", 5);
         s.commit(std::slice::from_ref(&key), None, 1_000).unwrap();
-        let s = CheckpointStore::open(&t.0, "new-im-bot", "").unwrap();
+        let s = CheckpointStore::open(&t.0, "new-im-bot", "owner", "").unwrap();
         assert_eq!(s.cursor(), "");
         assert!(s.is_claimed(&key));
         assert_ne!(owner_tag("b", "o1"), owner_tag("b", "o2"));
@@ -231,7 +254,7 @@ mod tests {
     #[test]
     fn live_claims_are_never_evicted() {
         let t = TempDir::new();
-        let mut s = CheckpointStore::open(&t.0, "b", "c").unwrap();
+        let mut s = CheckpointStore::open(&t.0, "b", "owner", "c").unwrap();
         let now = 10_000_000;
         assert_eq!(s.room(now), MAX_CLAIMS);
         let first: Vec<String> = (0..MAX_CLAIMS as u64)
@@ -245,7 +268,7 @@ mod tests {
         assert!(s.commit(&extra, Some("c2"), now + 1).is_err());
         assert!(!s.is_claimed(&extra[0]) && s.cursor() == "c");
         assert!(s.is_claimed(&first[0]));
-        let reopened = CheckpointStore::open(&t.0, "b", "x").unwrap();
+        let reopened = CheckpointStore::open(&t.0, "b", "owner", "x").unwrap();
         assert!(reopened.is_claimed(&first[0]) && !reopened.is_claimed(&extra[0]));
 
         // Once the old claims are past the freshness window they can be evicted.
@@ -254,5 +277,70 @@ mod tests {
         s.commit(&extra, None, later).unwrap();
         assert!(s.is_claimed(&extra[0]) && !s.is_claimed(&first[0]));
         assert_eq!(s.file.claims.len(), MAX_CLAIMS);
+    }
+
+    #[test]
+    fn legacy_cursor_and_claims_survive_owner_binding_upgrade() {
+        let t = TempDir::new();
+        let key = message_key("b", 1);
+        let legacy = StateFile {
+            version: 1,
+            account: account_tag("b"),
+            cursor: "before".to_owned(),
+            claims: vec![Claim {
+                h: key.clone(),
+                t: 10,
+            }],
+        };
+        let old = serde_json::to_vec(&legacy).unwrap();
+        private_fs::write_private_atomic(&t.0, STATE_NAME, &old).unwrap();
+        let mut s = CheckpointStore::open(&t.0, "b", "owner", "").unwrap();
+        assert!(s.is_claimed(&key));
+        assert_eq!(s.cursor(), "before");
+        assert_eq!(std::fs::read(t.0.join(STATE_NAME)).unwrap(), old);
+        s.commit(&[key.clone(), key.clone()], Some("next"), 15)
+            .unwrap();
+        let s = CheckpointStore::open(&t.0, "b", "owner", "").unwrap();
+        assert_eq!(s.file.claims.len(), 1);
+        assert!(s.is_claimed(&key));
+        assert_eq!(s.cursor(), "next");
+        assert!(CheckpointStore::open(&t.0, "b", "someone_else", "").is_err());
+    }
+
+    #[test]
+    fn failed_write_preserves_index_and_rejects_unsafe_paths() {
+        let t = TempDir::new();
+        let mut s = CheckpointStore::open(&t.0, "b", "owner", "initial").unwrap();
+        let key = message_key("b", 1);
+        let state = t.0.join(STATE_NAME);
+        let other = t.0.join("other");
+        std::fs::write(&other, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&other, &state).unwrap();
+        assert!(s
+            .commit(std::slice::from_ref(&key), Some("next"), 1)
+            .is_err());
+        assert_eq!(std::fs::read(other).unwrap(), b"untouched");
+        assert!(!s.is_claimed(&key));
+        assert_eq!(s.cursor(), "initial");
+        std::fs::remove_file(state).unwrap();
+        s.commit(std::slice::from_ref(&key), Some("next"), 2)
+            .unwrap();
+        assert!(s.is_claimed(&key));
+    }
+
+    #[test]
+    fn malformed_and_duplicate_claims_are_rejected() {
+        let t = TempDir::new();
+        let mut s = CheckpointStore::open(&t.0, "b", "owner", "").unwrap();
+        assert!(s.commit(&["bad".into()], Some("next"), 1).is_err());
+        assert_eq!(s.cursor(), "");
+        let claim = Claim {
+            h: message_key("b", 5),
+            t: 1,
+        };
+        s.file.claims = vec![claim.clone(), claim];
+        private_fs::write_private_atomic(&t.0, STATE_NAME, &serde_json::to_vec(&s.file).unwrap())
+            .unwrap();
+        assert!(CheckpointStore::open(&t.0, "b", "owner", "").is_err());
     }
 }

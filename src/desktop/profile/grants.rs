@@ -6,7 +6,7 @@ use crate::wechat::checkpoint;
 
 use super::{Grant, Profile, ProfileStore, SAFE_ALIAS};
 
-const MAX_GRANTS: usize = 16;
+pub(super) const MAX_GRANTS: usize = 16;
 
 impl Profile {
     /// Grants that belong to the current binding's owner (others are inert).

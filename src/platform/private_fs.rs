@@ -235,7 +235,7 @@ pub fn peer_uid(stream: &UnixStream) -> Option<u32> {
 }
 
 #[cfg(test)]
-pub mod testdir {
+pub(crate) mod testdir {
     use super::*;
 
     /// Fresh private temp directory removed on drop.

@@ -11,6 +11,6 @@ pub mod pairing;
 #[cfg(test)]
 mod tests;
 
-pub use account::{load_account, token_ok, Account};
+pub use account::{binding_ok, load_account, token_ok, Account};
 pub use client::{Client, Delivery, PollError};
 pub use inbound::{fresh, select_new, Inbound, MAX_INBOUND_TEXT};

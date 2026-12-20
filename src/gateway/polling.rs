@@ -52,6 +52,9 @@ pub(super) fn poll_loop(
         }
         let cursor = store.cursor().to_owned();
         let polled = client.poll(&cursor, POLL_TIMEOUT);
+        if stopping() {
+            return "stopped";
+        }
         match polled {
             Ok(updates) => {
                 backoff = POLL_BACKOFF;
@@ -67,11 +70,13 @@ pub(super) fn poll_loop(
                     now,
                     started,
                 );
-                let room = store.room(now);
-                if batch.len() > room {
-                    // Over dedup capacity: reject the excess without side effects.
-                    println!("INTAKE_REJECTED {}", batch.len() - room);
-                    batch.truncate(room);
+                if !batch.is_empty() {
+                    let room = store.room(now);
+                    if batch.len() > room {
+                        // Over dedup capacity: reject the excess without side effects.
+                        println!("INTAKE_REJECTED {}", batch.len() - room);
+                        batch.truncate(room);
+                    }
                 }
                 let next_cursor = updates.cursor.filter(|c| *c != cursor);
                 if !batch.is_empty() || next_cursor.is_some() {

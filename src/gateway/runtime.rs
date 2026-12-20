@@ -70,8 +70,11 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
     let account = Arc::new(setup.account);
     let _lock = private_fs::BindingLock::acquire(&checkpoint::account_tag(&account.bot))
         .map_err(str::to_owned)?;
-    let store =
-        CheckpointStore::open(dir, &account.bot, &account.initial_cursor).map_err(str::to_owned)?;
+    // Distinct bots also must not share a cursor file or replace a live Dot socket.
+    let _dir_lock = private_fs::lock_file(&dir.join("gateway.lock"))
+        .map_err(|_| "gateway directory locked or unavailable")?;
+    let store = CheckpointStore::open(dir, &account.bot, &account.owner, &account.initial_cursor)
+        .map_err(str::to_owned)?;
     let client = Client::new(account.clone()).map_err(str::to_owned)?;
     install_signals();
 
@@ -107,6 +110,8 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
             let reason = poll_loop(&client, store, &tx, started);
             // Publish the reason before the dispatcher can observe the disconnect.
             *lock(&fatal) = Some(reason);
+            // Do not drain buffered commands after credential rejection or a failed checkpoint.
+            request_stop();
             drop(tx);
         });
     }
@@ -123,7 +128,12 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
             Ok(_) if stopping() => break,
             Ok(message) => gateway.dispatch(message),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                if !stopping() && lock(&fatal).is_none() {
+                    *lock(&fatal) = Some("message poller stopped unexpectedly");
+                }
+                break;
+            }
         }
         gateway.sweep_dot();
     }

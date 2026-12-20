@@ -1,30 +1,18 @@
 //! Standalone operator diagnostic. Never launched by the desktop app.
-mod account;
-mod challenge;
 mod codex;
 #[cfg(test)]
 mod tests;
-mod transport;
 
-use serde_json::Value;
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wx2gpt::platform::{self, private_fs::BindingLock};
+use wx2gpt::wechat::{self, checkpoint, Client, Delivery, PollError};
 
-use account::load_account;
-use transport::{client, send_reply, wait_for_challenge};
-
-const BASE: &str = "https://ilinkai.weixin.qq.com";
 const POLL_WINDOW: Duration = Duration::from_secs(240);
 
 type R<T> = Result<T, &'static str>;
-
-struct Account {
-    bot: String,
-    owner: String,
-    token: String,
-    cursor: String,
-}
 
 enum Mode {
     Offline,
@@ -38,7 +26,7 @@ fn main() -> ExitCode {
         [] => Mode::Offline,
         [l] if l == "--live" => Mode::Echo,
         [l, c, a, b] if l == "--live" && c == "--codex-test" => {
-            if !codex::canonical_uuid(a) || !codex::canonical_uuid(b) || a == b {
+            if !platform::canonical_uuid(a) || !platform::canonical_uuid(b) || a == b {
                 println!("ERROR thread ids must be distinct canonical UUIDs");
                 return ExitCode::from(2);
             }
@@ -62,7 +50,7 @@ fn main() -> ExitCode {
 }
 
 fn run(mode: Mode) -> R<ExitCode> {
-    let account = load_account()?;
+    let account = wechat::load_account()?;
     let codex_threads = match mode {
         Mode::Offline => {
             println!("CONFIG_OK offline; pass --live to poll");
@@ -76,12 +64,13 @@ fn run(mode: Mode) -> R<ExitCode> {
     } else {
         "wx2gpt"
     };
-    let challenge = hex(&random::<4>()?);
+    let challenge = platform::hex(&platform::random::<8>()?);
     let expected = format!("{prefix}-{challenge}");
-    let client = client()?;
+    let _lock = BindingLock::acquire(&checkpoint::account_tag(&account.bot))?;
+    let client = Client::new(Arc::new(account))?;
     println!("READY {expected}");
     let deadline = Instant::now() + POLL_WINDOW;
-    let Some(context) = wait_for_challenge(&client, &account, &expected, deadline)? else {
+    let Some(context) = wait_for_challenge(&client, &expected, deadline)? else {
         println!("TIMEOUT");
         return Ok(ExitCode::from(3));
     };
@@ -97,31 +86,55 @@ fn run(mode: Mode) -> R<ExitCode> {
             codex::run(&a, &b, &challenge)
         }
     };
-    let outcome = send_reply(&client, &account, &context, &text);
-    println!("{outcome}");
-    Ok(if outcome == "SENT_CONFIRMED" {
+    let outcome = client.send(&context, &text);
+    println!("SEND_{}", outcome.label().to_ascii_uppercase());
+    Ok(if outcome == Delivery::Confirmed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(4)
     })
 }
 
-fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str)
+fn matching_context(batch: Vec<(String, wechat::Inbound)>, expected: &str) -> Option<String> {
+    batch
+        .into_iter()
+        .map(|(_, msg)| msg)
+        .find(|msg| !msg.oversize && platform::ct_eq(&msg.text, expected))
+        .map(|msg| msg.context)
 }
 
-fn nonempty(v: &Value, key: &str) -> Option<String> {
-    str_at(v, key)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned)
-}
-
-fn random<const N: usize>() -> R<[u8; N]> {
-    let mut buf = [0u8; N];
-    getrandom::fill(&mut buf).map_err(|_| "random source unavailable")?;
-    Ok(buf)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+fn wait_for_challenge(client: &Client, expected: &str, deadline: Instant) -> R<Option<String>> {
+    let account = client.account();
+    let mut cursor = account.initial_cursor.clone();
+    let started = platform::now_ms();
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let updates = match client.poll(&cursor, left.min(Duration::from_secs(60))) {
+            Ok(v) => v,
+            Err(PollError::Timeout) => continue,
+            Err(_) => return Err("poll failed"),
+        };
+        let now = platform::now_ms();
+        if now < started || now - started >= POLL_WINDOW.as_millis() as u64 {
+            break;
+        }
+        let batch = wechat::select_new(
+            &updates.msgs,
+            &account.owner,
+            &account.bot,
+            &|_| false,
+            now,
+            started,
+        );
+        if let Some(ctx) = matching_context(batch, expected) {
+            return Ok(Some(ctx));
+        }
+        if let Some(next) = updates.cursor {
+            cursor = next;
+        }
+        if updates.msgs.is_empty() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Ok(None)
 }

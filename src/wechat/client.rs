@@ -1,7 +1,5 @@
 use super::account::Account;
-use super::http::{
-    base_info, business_ok, hardened_http, nonempty, positive_u64, with_ilink_headers, BASE,
-};
+use super::http::{base_info, business_ok, hardened_http, positive_u64, with_ilink_headers, BASE};
 use crate::platform;
 use reqwest::header::AUTHORIZATION;
 use serde_json::{json, Value};
@@ -115,17 +113,7 @@ impl Client {
             Err(PostError::Status(401 | 403)) => return Err(PollError::Rejected),
             Err(_) => return Err(PollError::Transient),
         };
-        if !business_ok(&v) {
-            return Err(PollError::Business);
-        }
-        Ok(Updates {
-            cursor: nonempty(&v, "get_updates_buf"),
-            msgs: v
-                .get("msgs")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-        })
+        parse_updates(v)
     }
 
     /// Sends one text to the owner in the given context. Never retried.
@@ -159,6 +147,49 @@ impl Client {
             Ok(v) if !business_ok(&v) => Delivery::Failed,
             Ok(v) if positive_u64(v.get("message_id")).is_some() => Delivery::Confirmed,
             Ok(_) => Delivery::Uncertain,
+        }
+    }
+}
+
+/// Reject malformed batches before advancing the cursor. The server may
+/// omit an empty message list on an otherwise successful long poll.
+fn parse_updates(mut value: Value) -> Result<Updates, PollError> {
+    if !business_ok(&value) {
+        return Err(PollError::Business);
+    }
+    let cursor = match value["get_updates_buf"].take() {
+        Value::Null => None,
+        Value::String(s) => (!s.trim().is_empty()).then_some(s),
+        _ => return Err(PollError::Transient),
+    };
+    let msgs = match value["msgs"].take() {
+        Value::Array(batch) if batch.iter().all(Value::is_object) => batch,
+        Value::Null if cursor.is_some() || value["ret"] == 0 || value["errcode"] == 0 => Vec::new(),
+        _ => return Err(PollError::Transient),
+    };
+    Ok(Updates { cursor, msgs })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_batches_cannot_advance_the_cursor() {
+        for bad in [
+            json!({}),
+            json!({"msgs":"bad","get_updates_buf":"next"}),
+            json!({"msgs":[{}, null],"get_updates_buf":"next"}),
+            json!({"msgs":[],"get_updates_buf":[]}),
+        ] {
+            assert!(matches!(parse_updates(bad), Err(PollError::Transient)));
+        }
+        for good in [
+            json!({"ret":0}),
+            json!({"msgs":[]}),
+            json!({"get_updates_buf":"next"}),
+        ] {
+            assert!(parse_updates(good).is_ok());
         }
     }
 }

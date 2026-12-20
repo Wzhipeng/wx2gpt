@@ -93,6 +93,9 @@ impl Gateway {
     /// Sends one reply to the originating context, filtered again as a whole
     /// (model and Dot text are also filtered before being wrapped). Never retried.
     fn reply(&self, context: &str, text: &str) -> Delivery {
+        if runtime::stopping() {
+            return Delivery::Failed;
+        }
         let d = self.client.send(context, &redaction::reply(text));
         println!("REPLY_{}", d.label().to_ascii_uppercase());
         d

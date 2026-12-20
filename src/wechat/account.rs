@@ -29,7 +29,7 @@ impl Account {
         token: String,
         initial_cursor: String,
     ) -> Result<Account, &'static str> {
-        if !safe_id(&bot) || owner.trim().is_empty() || !token_ok(&token) {
+        if !binding_ok(&bot, &owner) || !token_ok(&token) {
             return Err("invalid binding");
         }
         Ok(Account {
@@ -39,6 +39,14 @@ impl Account {
             initial_cursor,
         })
     }
+}
+
+pub fn binding_ok(bot: &str, owner: &str) -> bool {
+    safe_id(bot) && owner_ok(owner)
+}
+
+pub(super) fn owner_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// Bot tokens are opaque printable ASCII without whitespace.
@@ -79,12 +87,7 @@ pub fn load_account() -> Result<Account, &'static str> {
         return Err("unexpected account baseUrl");
     }
     let initial_cursor = nonempty(&sync, "get_updates_buf").ok_or("invalid sync cursor")?;
-    Ok(Account {
-        bot,
-        owner,
-        token,
-        initial_cursor,
-    })
+    Account::new(bot, owner, token, initial_cursor)
 }
 
 fn read_json(path: &Path) -> Result<Value, &'static str> {
