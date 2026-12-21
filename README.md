@@ -15,13 +15,13 @@ There’s no need to install ChatGPT on your phone or use a remote desktop. Your
 - **[Continue a conversation](#continue-a-project-conversation)** · Open a chat you shared from your Mac and ask “What was the budget for the second option?” You can also line up the next request while Codex is still working.
 - **[Get files back](#get-changes-and-files-back)** · Turn on file delivery and ask Codex to send a finished report or a screenshot to WeChat.
 - **[Get alerts](#send-mac-alerts-to-wechat)** · Connect your backup tool to wx2gpt and your Mac can message you if a backup fails.
-- **[Chat with Dot](docs/usage/dot.md)** · Ask Dot a question in WeChat. Turn on today’s message history to pick a reply and follow up. The app guides you through connecting it, with no commands; this feature is experimental.
+- **[Chat with Dot](#ask-dot-in-wechat)** · Ask Dot a question. Enable history to follow up on today’s replies. Cloud setup is experimental.
 
 You can also [send photos, audio, and video from your Mac](docs/usage/share.md) after confirming on your phone.
 
 ## Install
 
-**v0.9.9 · Apple silicon · macOS 13+**
+**v0.9.10 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
@@ -72,6 +72,16 @@ On your Mac, click the reply chip on a chat's row (such as **Status + answer ›
 | Ask for screenshots, notes or a report, sent when the task finishes | `deliver Take a screenshot of the login page` |
 
 The diff comes only from changes Codex reported for that task. Edits made by shell commands and binary files are not included. `deliver` sends up to 5 PNG, JPEG, text, Markdown or PDF files that the task saved in its own new folder. Only text is checked for likely secrets. Images and PDFs can expose private data, so use this only with trusted projects. Anything that looks risky is withheld, not trimmed.
+
+## Ask Dot in WeChat
+
+Turn on **Dot** and choose **Set Up Connection**.
+
+1. Choose **Open Tunnels** and create or select a tunnel. Pick any name. Paste the generated Tunnel ID starting with `tunnel_`.
+2. Choose **Open API keys**. In the same organization, create a **Restricted** key with only **Tunnels → Read and Use**. Copy it immediately, paste it in the second field and choose **Connect and verify**.
+3. Follow the prompts to enable the plugin in your cloud Dot conversation. Send Dot the **connection message** from wx2gpt. Keep your API key out of chat.
+
+Once Dot answers the test, send `menu` to your bot in WeChat and select Dot. If a setup option is missing, check [OpenAI permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). See the [full guide](docs/usage/dot.md).
 
 ## Send Mac alerts to WeChat
 

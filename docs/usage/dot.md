@@ -4,22 +4,22 @@
 
 The **Dot** page lets your own Dot in ChatGPT answer what you send it from WeChat (`/dot TEXT` or **menu → Dot**). It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) in **your own** OpenAI workspace. The page always shows one next step and a checklist of what this Mac has observed. There are no commands to type.
 
-**Experimental:** it is off by default and never turned on by an update. You sign in to OpenAI and authorize everything yourself, in the same personal workspace you use for Dot. Don't use someone else's account. wx2gpt opens only the fixed pages below, and only when you click.
+**Experimental.** Dot is off by default. Sign in to OpenAI yourself. For a personal account, use its own Platform organization. If you use a team workspace, check that your tunnel is linked to it. Your account needs permission to use tunnels and add custom plugins.
 
 ### Set up
 
-1. **Turn on.** Pair WeChat, choose **Turn On Dot…**, confirm, then **Start**.
-2. **Cloud access.** The main button walks through these in order:
-   - **Open Tunnels** ([platform.openai.com › Tunnels](https://platform.openai.com/settings/organization/tunnels)): create a tunnel named `wx2gpt` and keep the tab open. Creating it needs Tunnels Read and Manage.
-   - **Open API Keys** ([API keys](https://platform.openai.com/settings/organization/api-keys)), in a new tab: create a **restricted** key with Tunnels **Read** and **Use** only. Never use an admin key; wx2gpt refuses one.
-   - **Enter Key and Tunnel ID…**: paste the key first (it is shown only once), then go back and copy the Tunnel ID. Choose whether to keep the key only until wx2gpt quits or in this Mac's Keychain.
+Pair WeChat, open **Dot** in wx2gpt and choose **Turn On Dot…**. Connect WeChat if prompted.
 
-   wx2gpt then starts the bundled official OpenAI connection helper and shows **Connected**, or what to fix: the key was refused, it lacks permission, the tunnel wasn't found, OpenAI is unreachable, or the app needs moving to Applications.
-3. **Plugin.** Choose **Open ChatGPT Plugins** ([chatgpt.com/plugins](https://chatgpt.com/plugins)), then **+ › Add custom MCP server › Connection: Tunnel ›** choose your `wx2gpt` tunnel **› Create as a plugin**. Turn the plugin on in the cloud Dot conversation you will use, then choose **I've Turned It On…**. wx2gpt can't see your ChatGPT account, so it relies on your confirmation. Some accounts need Work Cloud for custom plugins.
-4. **Instructions.** Choose **Create Instructions…**. You get one complete message with a one-time code. Paste it into that cloud Dot conversation (not into WeChat or a local Codex project). Dot subscribes to `wx.requested` with webhook delivery and answers with `wx_reply`. The code works once, within 10 minutes. Creating new instructions cancels the old ones. **Copy Instructions** marks the copy as transient and concealed for clipboard managers and removes it after 2 minutes, unless you copied something else.
-5. **Test.** Once the subscription is verified, wx2gpt sends one fixed test request (no user data). When Dot answers it, the page shows the exact WeChat message to try next.
+1. **Connect this Mac.** Choose **Set Up Connection…**. Each field has a link to OpenAI. Copy both values from the same organization.
+   - [Open Tunnels](https://platform.openai.com/settings/organization/tunnels). Create or select a tunnel. You can choose a name such as `wx2gpt`. Paste its generated **Tunnel ID** starting with `tunnel_`. Creating a tunnel requires **Read** and **Manage** on your account.
+   - [Open API keys](https://platform.openai.com/settings/organization/api-keys). Create a **Restricted** key with only **Tunnels → Read** and **Use**. Copy the full `sk-` key immediately. It is shown once. Paste it only into the second field, never into chat.
+   - Choose **Connect and verify**. The app starts the OpenAI helper and checks the connection. By default, the key is forgotten when the app quits. Choose Keychain to keep it on this Mac.
+2. **Enable the plugin.** In [ChatGPT Plugins](https://chatgpt.com/plugins), choose **+ → Add custom MCP server**. Set **Connection** to **Tunnel**, select your tunnel and choose **Create as a plugin**. Enable the plugin in your cloud Dot conversation. Return to wx2gpt and choose **Plugin Enabled…**. This is your confirmation. The app cannot inspect ChatGPT settings.
+3. **Connect your Dot conversation.** Choose **Create Connection Message… → Copy Connection Message**. Send the whole message in that same cloud Dot conversation. It contains a one-time code valid for 10 minutes. A new message invalidates the previous code. wx2gpt clears its copy from the clipboard after 2 minutes unless you copied something else.
 
-The checklist shows each stage only from what this Mac observed: the WeChat connection, Dot on this Mac, cloud connection, plugin (your confirmation), subscription (verified, waiting, or expired after 24 hours without renewal), Dot's answer to the test, and a WeChat reply accepted by the WeChat API (not proof that anyone read it).
+When Dot subscribes, wx2gpt sends a fixed test without user data. Wait for Dot to answer, then send the suggested message to your bot in WeChat. A successful test verifies the Dot connection. Check your phone for the WeChat reply.
+
+If a page or option is missing, check your organization, workspace and [tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The plugin operator also needs **Tunnels → Read** and **Use**. An admin key is never needed.
 
 **Disconnect Cloud Access…**, **Turn Off Dot…**, **Forget Pairing…** and pairing another account stop the helper and remove the subscription and any saved key from this Mac. Your tunnel and key on the OpenAI Platform stay; delete them there if you no longer need them. Changing the Tunnel ID or switching to your own tunnel asks first, then ends the current subscription.
 

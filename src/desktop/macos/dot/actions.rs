@@ -1,25 +1,18 @@
 //! What the Dot page's buttons do. Every change that matters asks first;
 //! nothing is opened, copied or sent without a click.
 
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::NSURL;
+use super::connection;
+use crate::desktop::macos::setup_page::SetupPage;
 
 use crate::desktop::dot_setup::{instructions, next, Step, ACTIVATION_MINUTES};
 use crate::desktop::macos::localization::{english, say};
-use crate::desktop::macos::sheet::{Answer, Field, Intent, Invalid, Sheet, Tone};
-use crate::desktop::macos::{ns, Controller};
-use crate::desktop::tunnel::{KeyProblem, RuntimeKey, TunnelId};
+use crate::desktop::macos::sheet::{Answer, Intent, Sheet, Tone};
+use crate::desktop::macos::Controller;
+use crate::desktop::tunnel::RuntimeKey;
 use crate::desktop::worker::DotState;
 use crate::desktop::{DotCloud, DotKeychain, Secrets, TunnelKeychain};
 use crate::dot::events;
 use crate::platform;
-
-/// The only pages the Dot setup opens, and only when clicked.
-pub(in crate::desktop::macos) const TUNNELS_PAGE: &str =
-    "https://platform.openai.com/settings/organization/tunnels";
-pub(in crate::desktop::macos) const KEYS_PAGE: &str =
-    "https://platform.openai.com/settings/organization/api-keys";
-pub(in crate::desktop::macos) const PLUGINS_PAGE: &str = "https://chatgpt.com/plugins";
 
 const ACTIVATION_MS: u64 = ACTIVATION_MINUTES * 60 * 1000;
 
@@ -34,30 +27,18 @@ pub(in crate::desktop::macos) fn server_command() -> String {
 }
 
 impl Controller {
-    /// Opens one of the fixed setup pages in the default browser, and
-    /// shows the address instead when that fails.
-    pub(in crate::desktop::macos) fn open_dot_page(&self, url: &'static str) {
-        let opened = NSURL::URLWithString(&ns(url))
-            .is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u));
-        if opened {
-            let mut core = self.core_mut();
-            let seen = &mut core.dot.opened;
-            match url {
-                TUNNELS_PAGE => seen.tunnels = true,
-                KEYS_PAGE => seen.keys = true,
-                _ => seen.plugins = true,
-            }
-        } else {
-            let sheet = Sheet::new(say("The page didn't open", "页面没有打开"))
-                .subtitle(say(
-                    "Open this address in your browser yourself.",
-                    "请在浏览器里自行打开这个地址。",
-                ))
-                .exact(say("Address", "地址"), url.to_owned())
-                .primary(say("OK", "好"), Intent::Confirm);
-            self.show(sheet);
+    pub(in crate::desktop::macos) fn open_dot_plugins(&self) {
+        if !SetupPage::Plugins.open() {
+            self.show(
+                Sheet::new(say("Open ChatGPT Plugins", "打开 ChatGPT 插件页"))
+                    .subtitle(say(
+                        "Open this address in your browser.",
+                        "请在浏览器中打开此地址。",
+                    ))
+                    .exact(say("Address", "地址"), SetupPage::Plugins.url().to_owned())
+                    .primary(say("OK", "好"), Intent::Confirm),
+            );
         }
-        self.refresh_menu(true);
     }
 
     /// What the running connection reports, `Off` when it isn't running.
@@ -122,8 +103,8 @@ impl Controller {
         let sheet = if enable {
             Sheet::new(say("Turn on Dot on this Mac?", "在这台 Mac 上开启 Dot？"))
                 .subtitle(say(
-                    "Ask your own Dot from WeChat. You sign in to OpenAI yourself, with the same personal workspace you use for Dot; nothing is shared with another account.",
-                    "在微信里问你自己的 Dot。你需自己登录 OpenAI，并使用与 Dot 相同的个人工作区；不会与其他账号共用。",
+                    "Next, sign in to OpenAI in your browser and connect the Dot conversation you use.",
+                    "开启后，按提示在浏览器登录 OpenAI，连接你要使用的 Dot 对话。",
                 ))
                 .callout(
                     Tone::Warning,
@@ -140,7 +121,7 @@ impl Controller {
                     say("This Mac", "本机"),
                     say(
                         "Accepts one subscription from your own Dot, for this pairing",
-                        "只接受你自己的 Dot 的一个订阅，仅限当前绑定",
+                        "当前微信只能连接一个 Dot 对话",
                     ),
                 )
                 .safe(say("Cancel", "取消"))
@@ -234,65 +215,7 @@ impl Controller {
             return;
         }
         let current = meta.dot_cloud.clone().unwrap_or_default();
-        let keep_titles = vec![
-            say("Only until wx2gpt quits", "仅本次运行期间").to_owned(),
-            say(
-                "In this Mac's Keychain (reconnects after a restart)",
-                "存入本机钥匙串（重启后自动连接）",
-            )
-            .to_owned(),
-        ];
-        let sheet = Sheet::new(say("Connect Dot to this Mac", "把 Dot 连到这台 Mac"))
-            .subtitle(say(
-                "Paste the key first, while it is still shown. Then go back to the Tunnels tab and copy the Tunnel ID.",
-                "先粘贴密钥（它只显示一次），再回到 Tunnels 标签页复制 Tunnel ID。",
-            ))
-            .field(Field::secure(say("Restricted API key", "受限 API 密钥")))
-            .field(Field::text(
-                "Tunnel ID",
-                current.tunnel.as_deref().unwrap_or_default(),
-                80,
-                "tunnel_…",
-            ))
-            .field(Field::choice(
-                say("Keep the key", "密钥保存方式"),
-                keep_titles,
-                usize::from(current.key_saved),
-                0,
-            ))
-            .note(say(
-                "Tunnels: Read + Use only, never an admin key. The key goes only to the connection helper inside wx2gpt and is never shown again, logged or written to a file.",
-                "只需 Tunnels：Read + Use，不要用管理员密钥。密钥只交给 wx2gpt 内置的连接助手，不会再显示、记录或写入文件。",
-            ))
-            .safe(say("Cancel", "取消"))
-            .primary(say("Connect", "连接"), Intent::Grant);
-        let (answer, entered) = self.form(sheet, |v| {
-            let key = RuntimeKey::parse(&v[0]).map_err(|p| {
-                Invalid::at(
-                    0,
-                    match p {
-                        KeyProblem::Admin => say(
-                            "This is an admin key. Create a restricted key with Tunnels Read and Use instead.",
-                            "这是管理员密钥。请改为创建只有 Tunnels Read 和 Use 权限的受限密钥。",
-                        ),
-                        KeyProblem::Incomplete => say(
-                            "Paste the whole key. It starts with sk- and is shown once when created.",
-                            "请粘贴完整密钥，以 sk- 开头，只在创建时显示一次。",
-                        ),
-                    },
-                )
-            })?;
-            let tunnel = TunnelId::parse(&v[1]).map_err(|_| {
-                Invalid::at(
-                    1,
-                    say(
-                        "Copy the whole Tunnel ID from the Tunnels page. It starts with tunnel_.",
-                        "请从 Tunnels 页面完整复制 Tunnel ID，以 tunnel_ 开头。",
-                    ),
-                )
-            })?;
-            Ok((tunnel, key, v[2] == "1"))
-        });
+        let (answer, entered) = self.form(connection::sheet(&current), connection::validate);
         let (Answer::Primary, Some((tunnel, key, keep))) = (answer, entered) else {
             return;
         };
@@ -355,7 +278,7 @@ impl Controller {
                 say("The current Dot subscription ends", "当前的 Dot 订阅会结束"),
                 say(
                     "WeChat pauses briefly. Paste new instructions into Dot afterwards.",
-                    "微信连接会短暂暂停，之后需把新的说明发给 Dot。",
+                    "微信连接会短暂暂停，之后需把新的连接消息发给 Dot。",
                 ),
             )
             .safe(say("Cancel", "取消"))
@@ -414,40 +337,11 @@ impl Controller {
         let Some(cloud) = meta.dot_cloud.clone() else {
             return;
         };
-        let sheet = Sheet::new(say("Is the wx2gpt plugin on?", "wx2gpt 插件已开启了吗？"))
-            .callout(
-                Tone::Info,
-                say(
-                    "The plugin lets Dot reach this Mac through your tunnel",
-                    "插件让 Dot 通过你的 Tunnel 连到这台 Mac",
-                ),
-                say(
-                    "wx2gpt can't see your ChatGPT account, so confirm only after every step below. Some accounts need Work Cloud for this.",
-                    "wx2gpt 看不到你的 ChatGPT 账号，请完成下面每一步后再确认。部分账号需要 Work Cloud 才能使用。",
-                ),
-            )
-            .fact(
-                "1",
-                say(
-                    "ChatGPT Plugins: + › Add custom MCP server",
-                    "ChatGPT 插件页：+ › Add custom MCP server",
-                ),
-            )
-            .fact(
-                "2",
-                say(
-                    "Connection: Tunnel, then choose your wx2gpt tunnel",
-                    "Connection 选 Tunnel，再选你的 wx2gpt Tunnel",
-                ),
-            )
-            .fact("3", say("Create as a plugin", "选 Create as a plugin"))
-            .fact(
-                "4",
-                say(
-                    "In the cloud Dot conversation you'll use, turn the plugin on",
-                    "在要用的云端 Dot 对话里开启这个插件",
-                ),
-            )
+        let sheet = Sheet::new(say("Is the plugin on in Dot?", "已在 Dot 对话里启用插件？"))
+            .subtitle(say(
+                "wx2gpt can’t check your ChatGPT settings. Confirm only after turning on the plugin in the cloud Dot conversation you want to use.",
+                "wx2gpt 无法查看你的 ChatGPT 设置。请确认已在要连接的云端 Dot 对话里启用 wx2gpt 插件。",
+            ))
             .safe(say("Not Yet", "还没有"))
             .primary(say("Yes, It's On", "已开启"), Intent::Confirm);
         if self.show(sheet) != Answer::Primary {
@@ -499,7 +393,6 @@ impl Controller {
             self.forget_dot_key(bot)?;
             self.core().desktop.set_dot_cloud(None)
         });
-        self.core_mut().dot.opened = Default::default();
     }
 
     /// One complete message for the user's Dot conversation, with a fresh
@@ -530,7 +423,7 @@ impl Controller {
         else {
             self.inform(
                 Tone::Warning,
-                say("No instructions were created", "没有生成说明"),
+                say("No instructions were created", "未生成连接消息"),
                 say("This Mac could not create a code.", "本机无法生成激活码。"),
                 say("Try again in a moment.", "请稍后重试。"),
             );
@@ -553,13 +446,13 @@ impl Controller {
         self.core_mut().dot.code_shown();
         let sheet = Sheet::new(say(
             "Instructions for your Dot conversation",
-            "发给 Dot 对话的说明",
+            "发给 Dot 的连接消息",
         ))
         .subtitle(say(
             "Paste this into your Dot conversation in the cloud, with the wx2gpt plugin on. Not into WeChat or a local Codex project.",
-            "粘贴到云端的 Dot 对话里，并确认 wx2gpt 插件已开启。不要发到微信或本地 Codex 项目。",
+            "复制整条消息，发到已启用 wx2gpt 插件的云端 Dot 对话。不要发给微信或本地项目。",
         ))
-        .exact(say("Instructions", "说明"), text.clone())
+        .exact(say("Message", "消息"), text.clone())
         .fact(
             say("Valid", "有效期"),
             say(
@@ -569,10 +462,10 @@ impl Controller {
         )
         .note(say(
             "Nothing is sent for you. A copy leaves the clipboard after 2 minutes unless you copied something else.",
-            "不会替你发送。拷贝后 2 分钟内若没有拷贝其他内容，会自动从剪贴板移除。",
+            "请在 2 分钟内粘贴，之后这条消息会从剪贴板清除。",
         ))
         .safe(say("Close", "关闭"))
-        .primary(say("Copy Instructions", "拷贝说明"), Intent::Confirm);
+        .primary(say("Copy Connection Message", "复制连接消息"), Intent::Confirm);
         if self.show(sheet) == Answer::Primary {
             self.copy_instructions(&text);
         }
@@ -593,9 +486,9 @@ impl Controller {
                 say("Not copied", "没有拷贝"),
                 say(
                     "These instructions are no longer valid.",
-                    "这份说明已失效。",
+                    "这条连接消息已失效。",
                 ),
-                say("Create new instructions.", "请重新生成说明。"),
+                say("Create new instructions.", "请重新生成连接消息。"),
             );
             return;
         }
@@ -609,7 +502,7 @@ impl Controller {
                 ),
                 say(
                     "Create new instructions and select the text to copy it yourself.",
-                    "请重新生成说明，并自行选中文字拷贝。",
+                    "请重新生成连接消息，并手动选中消息复制。",
                 ),
             );
         }

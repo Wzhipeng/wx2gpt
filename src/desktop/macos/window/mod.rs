@@ -16,7 +16,7 @@ pub(super) mod style;
 mod toolbar;
 pub(super) mod widgets;
 use controls::*;
-pub(super) use controls::{caption, rect};
+pub(super) use controls::{button_width, caption, rect};
 pub(super) use pages::CopiedButton;
 pub(super) use pages::{key_at, still_current, Counts, GrantKey, GrantKind, Scope};
 pub(super) use toolbar::Toolbar;

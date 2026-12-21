@@ -8,6 +8,7 @@
 
 mod actions;
 mod clipboard;
+mod connection;
 
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,6 @@ use crate::desktop::dot_setup::{CloudLink, Facts, Problem};
 use crate::desktop::tunnel::{Cloud, Connector, Halt, Phase, RuntimeKey, Wanted};
 use crate::desktop::worker::{DotState, Probe};
 use crate::desktop::{Profile, Secrets, TunnelKeychain};
-pub(super) use actions::{KEYS_PAGE, PLUGINS_PAGE, TUNNELS_PAGE};
 
 use clipboard::Transient;
 
@@ -42,15 +42,6 @@ fn key_context(meta: &Profile) -> Option<KeyFor> {
     })
 }
 
-/// Which setup pages were opened this session, so the main action moves
-/// on to the next one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::desktop::macos) struct Opened {
-    pub tunnels: bool,
-    pub keys: bool,
-    pub plugins: bool,
-}
-
 pub(super) struct DotFlow {
     connector: Connector,
     /// The runtime key and what it is for: typed this session, or read
@@ -58,7 +49,6 @@ pub(super) struct DotFlow {
     key: Option<(KeyFor, RuntimeKey)>,
     /// The Keychain was already asked for this context's key.
     looked_up: Option<KeyFor>,
-    pub(super) opened: Opened,
     /// The one automatic connection test after a subscription is verified.
     auto_tested: bool,
     /// When the code in the shown instructions stops working.
@@ -72,7 +62,6 @@ impl DotFlow {
             connector: Connector::new(),
             key: None,
             looked_up: None,
-            opened: Opened::default(),
             auto_tested: false,
             code_until: None,
             clip: Transient::default(),
@@ -266,10 +255,9 @@ impl Controller {
     pub(super) fn dot_signature(&self) -> String {
         let core = self.core();
         format!(
-            "{:?}|{}|{:?}|{:?}|{:?}",
+            "{:?}|{}|{:?}|{:?}",
             core.dot.connector.phase(),
             core.dot.key.is_some(),
-            core.dot.opened,
             core.dot.code_minutes_left(),
             core.dot.auto_tested,
         )

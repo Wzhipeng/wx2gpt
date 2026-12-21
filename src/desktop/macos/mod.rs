@@ -14,6 +14,7 @@ mod notifications;
 mod pairing;
 mod placement;
 mod settings;
+mod setup_page;
 mod sheet;
 mod window;
 
@@ -265,19 +266,9 @@ define_class!(
             self.enter_dot_cloud();
         }
 
-        #[unsafe(method(openDotTunnels:))]
-        fn open_dot_tunnels_action(&self, _sender: Option<&AnyObject>) {
-            self.open_dot_page(dot::TUNNELS_PAGE);
-        }
-
-        #[unsafe(method(openDotKeys:))]
-        fn open_dot_keys_action(&self, _sender: Option<&AnyObject>) {
-            self.open_dot_page(dot::KEYS_PAGE);
-        }
-
         #[unsafe(method(openDotPlugins:))]
         fn open_dot_plugins_action(&self, _sender: Option<&AnyObject>) {
-            self.open_dot_page(dot::PLUGINS_PAGE);
+            self.open_dot_plugins();
         }
 
         #[unsafe(method(useOwnTunnel:))]

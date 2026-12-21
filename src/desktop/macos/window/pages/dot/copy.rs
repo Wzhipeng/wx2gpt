@@ -4,7 +4,6 @@
 use objc2::sel;
 
 use crate::desktop::dot_setup::{wechat_test, CloudLink, Facts, Item, Mark, Problem, Step};
-use crate::desktop::macos::dot::Opened;
 use crate::desktop::macos::localization::{english, say};
 use crate::desktop::macos::window::controls::Action;
 use crate::desktop::macos::window::widgets::Kind;
@@ -38,7 +37,7 @@ fn act(
 
 fn change_key() -> Action {
     act(
-        say("Change Tunnel ID or Key…", "更改 Tunnel ID 或密钥…"),
+        say("Edit Connection…", "修改连接信息…"),
         "key",
         Kind::Secondary,
         sel!(enterDotCloud:),
@@ -56,7 +55,7 @@ fn try_again(kind: Kind) -> Action {
 
 fn own_tunnel() -> Action {
     act(
-        say("Use My Own Tunnel…", "使用自己的 Tunnel…"),
+        say("Use My Own Tunnel…", "自行管理隧道…"),
         "point.3.connected.trianglepath.dotted",
         Kind::Link,
         sel!(useOwnTunnel:),
@@ -94,17 +93,17 @@ fn problem_text(p: Problem) -> (&'static str, &'static str) {
             ),
         ),
         Problem::NoPermission => (
-            say("The key can't use this tunnel", "这个密钥无权使用该 Tunnel"),
+            say("The key can't use this tunnel", "密钥没有使用隧道的权限"),
             say(
-                "Give the key Tunnels Read and Use, in the same personal workspace as the tunnel. If you can't, ask your workspace owner; wx2gpt never needs an admin key.",
-                "请给密钥 Tunnels 的 Read 和 Use 权限，且与 Tunnel 在同一个个人工作区。如果无法设置，请联系工作区所有者；wx2gpt 不需要管理员密钥。",
+                "Check that the key and tunnel belong to the same OpenAI organization. The key needs Tunnels Read and Use.",
+                "请确认隧道和密钥属于同一个 OpenAI 组织，且密钥有 Tunnels 的 Read 和 Use 权限。",
             ),
         ),
         Problem::TunnelNotFound => (
-            say("OpenAI can't find this tunnel", "OpenAI 找不到这个 Tunnel"),
+            say("OpenAI can't find this tunnel", "OpenAI 找不到这条隧道"),
             say(
-                "Check the Tunnel ID, and that the tunnel and the key are in the same workspace.",
-                "请检查 Tunnel ID，并确认 Tunnel 和密钥在同一个工作区。",
+                "Check the Tunnel ID and select the same OpenAI organization for the tunnel and key.",
+                "请检查隧道 ID，并确认隧道和密钥属于同一个 OpenAI 组织。",
             ),
         ),
         Problem::Unreachable => (
@@ -124,42 +123,21 @@ fn problem_text(p: Problem) -> (&'static str, &'static str) {
     }
 }
 
-/// The cloud setup's buttons: whichever page comes next is the main one.
-fn cloud_actions(opened: Opened) -> Vec<Action> {
-    let tunnels = act(
-        say("Open Tunnels", "打开 Tunnels"),
-        "safari",
-        Kind::Secondary,
-        sel!(openDotTunnels:),
-    );
-    let keys = act(
-        say("Open API Keys", "打开 API keys"),
-        "safari",
-        Kind::Secondary,
-        sel!(openDotKeys:),
-    );
-    let enter = act(
-        say("Enter Key and Tunnel ID…", "填写密钥和 Tunnel ID…"),
-        "key",
-        Kind::Secondary,
-        sel!(enterDotCloud:),
-    );
-    let mut actions = vec![tunnels, keys, enter];
-    let main = if !opened.tunnels {
-        0
-    } else if !opened.keys {
-        1
-    } else {
-        2
-    };
-    actions[main].kind = Kind::Primary;
-    let first = actions.remove(main);
-    actions.insert(0, first);
-    actions.push(own_tunnel());
-    actions
+pub(super) fn stage(step: Step) -> &'static str {
+    match step {
+        Step::Pair | Step::TurnOn | Step::StartWeChat => say("Before you start", "准备连接"),
+        Step::SetUpCloud | Step::EnterKey | Step::Connecting | Step::FixCloud(_) => {
+            say("Step 1 of 3", "第 1 步，共 3 步")
+        }
+        Step::AddPlugin => say("Step 2 of 3", "第 2 步，共 3 步"),
+        Step::Subscribe { .. } => say("Step 3 of 3", "第 3 步，共 3 步"),
+        Step::Testing | Step::TestFailed => say("Connection test", "连接测试"),
+        Step::TryWeChat => say("Try it", "微信测试"),
+        Step::Ready => say("Connected", "已连接"),
+    }
 }
 
-pub(super) fn next(step: Step, minutes_left: Option<u64>, opened: Opened) -> Next {
+pub(super) fn next(step: Step, minutes_left: Option<u64>) -> Next {
     let simple = |title, body: &str, actions| Next {
         title,
         body: body.to_owned(),
@@ -170,49 +148,31 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>, opened: Opened) -> Nex
     match step {
         Step::Pair => simple(
             say("Pair WeChat first", "先绑定微信"),
-            say(
-                "Dot answers the messages you send in WeChat, so this Mac needs your WeChat first.",
-                "Dot 回答你在微信里发的消息，所以这台 Mac 需要先绑定你的微信。",
-            ),
+            say("Scan the code with WeChat on your phone, then return here.", "用手机微信扫码绑定后，回到这里继续。"),
             vec![act(say("Pair WeChat…", "绑定微信…"), "qrcode", Kind::Primary, sel!(pair:))],
         ),
         Step::TurnOn => simple(
-            say("Ask your own Dot from WeChat", "在微信里问你自己的 Dot"),
+            say("Set up Dot", "开启 Dot"),
             say(
-                "Ask in WeChat and your own Dot in ChatGPT answers there. Only the messages you send to Dot are passed to it. It's off until you turn it on; you sign in to OpenAI yourself.",
-                "在微信里提问，你在 ChatGPT 里的 Dot 会在微信回答。只有你发给 Dot 的消息才会转给它。默认关闭，需要你自己登录 OpenAI。",
+                "Only questions you send to Dot go to your cloud conversation. You’ll need access to OpenAI tunnels and ChatGPT plugins.",
+                "只有发给 Dot 的问题会转到云端对话。你的账号需要能使用 OpenAI 隧道和 ChatGPT 自定义插件。",
             ),
             vec![act(say("Turn On Dot…", "开启 Dot…"), "power", Kind::Primary, sel!(toggleDotEvents:))],
         ),
         Step::StartWeChat => simple(
-            say("Start the WeChat connection", "开始微信连接"),
-            say(
-                "Dot works while wx2gpt is connected to WeChat on this Mac.",
-                "wx2gpt 在这台 Mac 上连接微信时，Dot 才能使用。",
-            ),
-            vec![act(say("Start", "开始连接"), "play.fill", Kind::Primary, sel!(startWorker:))],
+            say("Connect WeChat first", "先连接微信"),
+            say("Keep wx2gpt connected to WeChat while using Dot.", "使用 Dot 时，请保持 wx2gpt 与微信的连接。"),
+            vec![act(say("Connect WeChat", "连接微信"), "play.fill", Kind::Primary, sel!(startWorker:))],
         ),
         Step::SetUpCloud => Next {
-            title: say("Connect Dot to this Mac", "把 Dot 连到这台 Mac"),
+            title: say("Connect this Mac to OpenAI", "将这台 Mac 连接到 OpenAI"),
             body: say(
-                "Dot runs at OpenAI and reaches this Mac through a tunnel. Sign in yourself, in the same personal workspace you use for Dot:\n\
-                 1. Tunnels: create a tunnel named wx2gpt. Keep that tab open.\n\
-                 2. API keys, in a new tab: create a restricted key and copy it.\n\
-                 3. Enter the key here first, then go back and copy the Tunnel ID.\n\
-                 wx2gpt then starts the official OpenAI connection helper for you.",
-                "Dot 运行在 OpenAI，通过 Tunnel 连到这台 Mac。请自己登录，并使用与 Dot 相同的个人工作区：\n\
-                 1. 在 Tunnels 页面新建名为 wx2gpt 的 Tunnel，保持该标签页打开。\n\
-                 2. 在新标签页打开 API keys，新建受限密钥并复制。\n\
-                 3. 先在这里填写密钥，再回到 Tunnels 页面复制 Tunnel ID。\n\
-                 之后 wx2gpt 会替你启动 OpenAI 官方连接助手。",
-            )
-            .to_owned(),
-            help: Some(say(
-                "The key needs only Tunnels Read and Use; creating the tunnel needs Read and Manage. Never use an admin key, and don't reuse someone else's account. If you don't see these pages or options, ask your workspace owner.",
-                "密钥只需 Tunnels 的 Read 和 Use；新建 Tunnel 需要 Read 和 Manage。不要使用管理员密钥，也不要借用他人账号。如果看不到这些页面或选项，请联系工作区所有者。",
-            )),
+                "Copy a Tunnel ID and a restricted API key from OpenAI. The next window has a link for each.",
+                "需要从 OpenAI 复制隧道 ID 和受限密钥。点下方按钮，按提示分别打开官网获取。",
+            ).to_owned(),
+            help: None,
             command: None,
-            actions: cloud_actions(opened),
+            actions: vec![act(say("Set Up Connection…", "设置连接…"), "link", Kind::Primary, sel!(enterDotCloud:))],
         },
         Step::EnterKey => simple(
             say("Enter the key again", "请重新填写密钥"),
@@ -238,8 +198,7 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>, opened: Opened) -> Nex
             let actions = match p {
                 Problem::KeyRejected | Problem::NoPermission | Problem::TunnelNotFound => {
                     vec![
-                        act(say("Change Tunnel ID or Key…", "更改 Tunnel ID 或密钥…"), "key", Kind::Primary, sel!(enterDotCloud:)),
-                        act(say("Open API Keys", "打开 API keys"), "safari", Kind::Secondary, sel!(openDotKeys:)),
+                        act(say("Edit Connection…", "修改连接信息…"), "key", Kind::Primary, sel!(enterDotCloud:)),
                         try_again(Kind::Link),
                     ]
                 }
@@ -256,52 +215,40 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>, opened: Opened) -> Nex
                 actions,
             }
         }
-        Step::AddPlugin => {
-            let open = act(say("Open ChatGPT Plugins", "打开 ChatGPT 插件"), "safari", Kind::Secondary, sel!(openDotPlugins:));
-            let done = act(say("I've Turned It On…", "我已开启…"), "checkmark", Kind::Secondary, sel!(confirmDotPlugin:));
-            let mut actions = if opened.plugins { vec![done, open] } else { vec![open, done] };
-            actions[0].kind = Kind::Primary;
-            Next {
-                title: say("Add the wx2gpt plugin in ChatGPT", "在 ChatGPT 添加 wx2gpt 插件"),
-                body: say(
-                    "The plugin lets your Dot reach this Mac through the tunnel.\n\
-                     1. Open ChatGPT Plugins and choose + › Add custom MCP server.\n\
-                     2. Connection: Tunnel, then choose your wx2gpt tunnel.\n\
-                     3. Create it as a plugin.\n\
-                     4. Open the cloud Dot conversation you'll use and turn the plugin on there.",
-                    "插件让你的 Dot 通过 Tunnel 连到这台 Mac。\n\
-                     1. 打开 ChatGPT 插件页，选 + › Add custom MCP server。\n\
-                     2. Connection 选 Tunnel，再选你的 wx2gpt Tunnel。\n\
-                     3. 选 Create as a plugin。\n\
-                     4. 打开要用的云端 Dot 对话，在里面开启这个插件。",
-                )
-                .to_owned(),
-                help: Some(say(
-                    "wx2gpt can't see your ChatGPT account, so confirm here when you're done. Some accounts need Work Cloud for custom plugins.",
-                    "wx2gpt 看不到你的 ChatGPT 账号，完成后请在这里确认。部分账号需要 Work Cloud 才能添加自定义插件。",
-                )),
-                command: None,
-                actions,
-            }
-        }
+        Step::AddPlugin => Next {
+            title: say("Enable the wx2gpt plugin in Dot", "在 Dot 里启用 wx2gpt 插件"),
+            body: say(
+                "1. In ChatGPT Plugins, choose + › Add custom MCP server.\n2. Set Connection to Tunnel, select your tunnel, then choose Create as a plugin.\n3. Enable the plugin in your cloud Dot conversation and come back here.",
+                "1. 打开 ChatGPT 插件页，点「+」→「Add custom MCP server」。\n2. 在 Connection 选 Tunnel，选中刚才的隧道，点「Create as a plugin」。\n3. 在云端 Dot 对话里启用插件，再回到这里确认。",
+            ).to_owned(),
+            help: Some(say(
+                "Missing your tunnel? Check that it’s linked to this ChatGPT workspace and that you can add custom plugins.",
+                "找不到隧道？请检查它是否已关联当前 ChatGPT 工作区，以及你能否添加自定义插件。",
+            )),
+            command: None,
+            actions: vec![
+                act(say("Open ChatGPT Plugins", "打开 ChatGPT 插件页"), "safari", Kind::Primary, sel!(openDotPlugins:)),
+                act(say("Plugin Enabled…", "已在 Dot 中启用…"), "checkmark", Kind::Secondary, sel!(confirmDotPlugin:)),
+            ],
+        },
         Step::Subscribe { waiting, expired } => {
             let body = if waiting {
                 let left = minutes_left.unwrap_or(1);
                 if english() {
-                    format!("Paste the instructions into your cloud Dot conversation with the wx2gpt plugin on. Waiting for Dot to subscribe; the code works for about {left} more min. If Dot reports a problem, create new instructions.")
+                    format!("Send the full message to Dot. It expires in about {left} min. If you’ve sent it, wait here for confirmation.")
                 } else {
-                    format!("请把说明粘贴到已开启 wx2gpt 插件的云端 Dot 对话。正在等待 Dot 订阅，激活码约还有 {left} 分钟有效。如果 Dot 提示出错，请重新生成说明。")
+                    format!("请把整条消息发给云端 Dot，约 {left} 分钟内有效。已发送的话，请等待验证。")
                 }
             } else if expired {
                 say(
-                    "The subscription ended because it wasn't renewed within 24 hours. Give your Dot conversation new instructions.",
-                    "订阅在 24 小时内没有续期，已经失效。请给 Dot 对话新的说明。",
+                    "The connection expired after 24 hours without renewal. Send Dot a new connection message.",
+                    "订阅在 24 小时内没有续期，已经失效。请给 Dot 发送新的连接消息。",
                 )
                 .to_owned()
             } else {
                 say(
-                    "Choose the cloud Dot conversation that WeChat should reach, with the wx2gpt plugin on. wx2gpt creates one message with a one-time code; paste it there, not into WeChat or a local Codex project.",
-                    "选一个让微信连接、并已开启 wx2gpt 插件的云端 Dot 对话。wx2gpt 会生成一条带一次性激活码的消息，请粘贴到那里，不要发到微信或本地 Codex 项目。",
+                    "Generate a message and send it to the cloud Dot conversation where you enabled wx2gpt. Keep your API key private.",
+                    "生成并复制连接消息，发到刚才启用插件的云端 Dot 对话。不要发送 API 密钥。",
                 )
                 .to_owned()
             };
@@ -316,9 +263,9 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>, opened: Opened) -> Nex
                 command: None,
                 actions: vec![act(
                     if waiting || expired {
-                        say("Create New Instructions…", "重新生成说明…")
+                        say("New Connection Message…", "重新生成连接消息…")
                     } else {
-                        say("Create Instructions…", "生成说明…")
+                        say("Create Connection Message…", "生成连接消息…")
                     },
                     "text.bubble",
                     if waiting { Kind::Secondary } else { Kind::Primary },
@@ -337,12 +284,12 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>, opened: Opened) -> Nex
         Step::TestFailed => simple(
             say("Dot didn't answer the test", "Dot 没有回复测试"),
             say(
-                "Check that the plugin is on in that Dot conversation and that the instructions were pasted there, then test again.",
-                "请确认那个 Dot 对话里已开启插件，并已粘贴说明，然后重新测试。",
+                "Check that the plugin is on and that you sent the connection message in the same Dot conversation. Then try again.",
+                "请确认那个 Dot 对话里已开启插件，并已发送连接消息，然后重新测试。",
             ),
             vec![
                 act(say("Test Again", "重新测试"), "antenna.radiowaves.left.and.right", Kind::Primary, sel!(testDot:)),
-                act(say("Create New Instructions…", "重新生成说明…"), "text.bubble", Kind::Secondary, sel!(showDotCode:)),
+                act(say("New Connection Message…", "重新生成连接消息…"), "text.bubble", Kind::Secondary, sel!(showDotCode:)),
             ],
         ),
         Step::TryWeChat => Next {
@@ -386,13 +333,13 @@ pub(super) fn row(
                 (true, true) => say("Connected on this Mac.", "已在这台 Mac 上连接。"),
                 (true, false) => say(
                     "Started, but WeChat is offline for now.",
-                    "已开始，但微信暂时离线。",
+                    "微信暂时离线，正在等待连接。",
                 ),
                 _ => say("Not started.", "未开始。"),
             }),
         ),
         Item::LocalAccess => (
-            say("Dot on this Mac", "本机 Dot"),
+            say("Dot on this Mac", "Dot 功能"),
             line(if f.dot_on {
                 say(
                     "On. Only the messages you send to Dot are passed to it.",
@@ -405,13 +352,12 @@ pub(super) fn row(
         Item::CloudAccess => (
             say("Cloud connection", "云端连接"),
             line(match (f.cloud, mark) {
-                (CloudLink::Connected, _) => say(
-                    "Connected through the OpenAI helper.",
-                    "已通过 OpenAI 连接助手连接。",
-                ),
+                (CloudLink::Connected, _) => {
+                    say("Connected through the OpenAI helper.", "已连接到 OpenAI。")
+                }
                 (CloudLink::Own, _) => say(
                     "Your own tunnel. wx2gpt doesn't check it.",
-                    "你自己的 Tunnel，wx2gpt 不检查它。",
+                    "隧道由你管理，wx2gpt 不检查连接。",
                 ),
                 (CloudLink::NotSet, Mark::Done) => say("Set up earlier.", "之前已设置。"),
                 (CloudLink::Connecting, _) => say("Connecting…", "正在连接…"),
@@ -448,7 +394,7 @@ pub(super) fn row(
                     if english() {
                         format!("Waiting for Dot. The code works about {left} more min.")
                     } else {
-                        format!("正在等待 Dot，激活码约还有 {left} 分钟有效。")
+                        format!("等待 Dot 确认，连接消息约 {left} 分钟内有效。")
                     }
                 }
                 (DotState::Expired, _) => line(say("Expired.", "已失效。")),
@@ -488,36 +434,18 @@ pub(super) fn row(
 mod tests {
     use super::*;
 
-    fn order(opened: Opened) -> Vec<objc2::runtime::Sel> {
-        cloud_actions(opened).iter().map(|a| a.action).collect()
-    }
-
     #[test]
-    fn the_next_page_to_open_is_the_main_button() {
-        let mut opened = Opened::default();
-        assert_eq!(order(opened)[0], sel!(openDotTunnels:));
-        opened.tunnels = true;
-        assert_eq!(order(opened)[0], sel!(openDotKeys:));
-        opened.keys = true;
-        assert_eq!(order(opened)[0], sel!(enterDotCloud:));
-        for opened in [Opened::default(), opened] {
-            let actions = cloud_actions(opened);
-            let main: Vec<_> = actions.iter().filter(|a| a.kind == Kind::Primary).collect();
-            assert_eq!(main.len(), 1);
-            assert_eq!(actions.last().map(|a| a.action), Some(sel!(useOwnTunnel:)));
-        }
-    }
-
-    #[test]
-    fn plugin_step_opens_the_page_before_confirming() {
-        let first = |plugins| {
-            let opened = Opened {
-                plugins,
-                ..Opened::default()
-            };
-            next(Step::AddPlugin, None, opened).actions[0].action
-        };
-        assert_eq!(first(false), sel!(openDotPlugins:));
-        assert_eq!(first(true), sel!(confirmDotPlugin:));
+    fn only_one_entry_to_the_guided_form() {
+        let setup = next(Step::SetUpCloud, None);
+        assert_eq!(setup.actions.len(), 1);
+        assert_eq!(setup.actions[0].action, sel!(enterDotCloud:));
+        assert!(setup.actions[0].kind == Kind::Primary);
+        let plugin = next(Step::AddPlugin, None);
+        assert_eq!(plugin.actions[0].action, sel!(openDotPlugins:));
+        assert_eq!(plugin.actions[1].action, sel!(confirmDotPlugin:));
+        assert!(plugin.actions[1].kind == Kind::Secondary);
+        assert_ne!(stage(Step::SetUpCloud), stage(Step::AddPlugin));
+        assert!(next(Step::Testing, None).command.is_none());
+        assert!(next(Step::TryWeChat, None).command.is_some());
     }
 }

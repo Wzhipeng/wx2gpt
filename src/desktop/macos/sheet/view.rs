@@ -25,6 +25,7 @@ use super::model::{
 use super::panel::{Body, SheetPanel};
 use crate::desktop::macos::localization::say;
 use crate::desktop::macos::placement;
+use crate::desktop::macos::setup_page::SetupPage;
 use crate::desktop::macos::window::form_grid;
 use crate::desktop::macos::window::layout::Frame;
 use crate::desktop::macos::window::rect;
@@ -61,7 +62,15 @@ enum Item {
     Problem(Retained<NSTextField>),
 }
 
+struct SourceLink {
+    page: SetupPage,
+    button: Retained<Button>,
+    hint: Retained<NSTextField>,
+    width: f64,
+}
+
 struct FieldParts {
+    source: Option<SourceLink>,
     kind: FieldKind,
     default: String,
     caption: Retained<NSTextField>,
@@ -114,11 +123,21 @@ define_class!(
             }) else {
                 return;
             };
-            let message = match f.kind {
-                FieldKind::Text(max) if f.control.stringValue().to_string().chars().count() > max => {
+            let message = if let FieldKind::Text(max) = f.kind {
+                let text = f.control.stringValue().to_string();
+                // A misplaced key must not stay visible in the plain ID field.
+                if f.source.as_ref().is_some_and(|s| s.page == SetupPage::Tunnels) && text.contains("sk-") {
+                    f.control.abortEditing();
+                    f.control.setStringValue(&NSString::from_str(&f.default));
+                    self.parts().panel.makeFirstResponder(Some(&f.control));
+                    say("Paste your key in field 2. This field takes the Tunnel ID.", "密钥请粘贴到第 2 项。这里需要隧道 ID。").to_owned()
+                } else if text.chars().count() > max {
                     super::too_long(max)
+                } else {
+                    String::new()
                 }
-                _ => String::new(),
+            } else {
+                String::new()
             };
             if f.error.stringValue().to_string() != message {
                 f.error.setStringValue(&NSString::from_str(&message));
@@ -136,6 +155,19 @@ define_class!(
                 Some(RESET) => self.reset_fields(),
                 Some(code) => self.parts().panel.answer(Answer::from_code(code)),
                 None => self.parts().panel.answer(Answer::Safe),
+            }
+        }
+
+        // Keep the sheet open while the user copies a value from OpenAI.
+        #[unsafe(method(openFieldSource:))]
+        fn open_field_source(&self, sender: &NSControl) {
+            let Ok(index) = usize::try_from(sender.tag()) else {return};
+            let Some(field) = self.parts().fields.get(index) else {return};
+            let Some(link) = &field.source else {return};
+            self.parts().panel.makeFirstResponder(Some(&field.control));
+            if !link.page.open() {
+                let why = say("Open this page in your browser", "请在浏览器打开此地址");
+                self.show_invalid(Some(&Invalid::at(index, format!("{why}\n{}",link.page.url()))));
             }
         }
 
@@ -265,7 +297,7 @@ impl SheetView {
         }
         let mut fields = Vec::new();
         for (i, f) in sheet.fields.iter().enumerate() {
-            fields.push(field(&body, f, &this, &p));
+            fields.push(field(&body, f, i, &this, &p));
             items.push(Item::Field(i));
         }
         items.push(Item::Problem(wrapped(
@@ -326,7 +358,10 @@ impl SheetView {
         // reading order.
         let order: Vec<&NSView> = fields
             .iter()
-            .map(|f| &**f.control)
+            .flat_map(|f| {
+                let button = f.source.as_ref().map(|s| -> &NSView { &s.button });
+                std::iter::once(&**f.control).chain(button)
+            })
             .chain(leading.iter().chain(&trailing).map(|b| -> &NSView { b }))
             .collect();
         inputs::key_loop(&order);
@@ -515,6 +550,9 @@ impl SheetView {
     pub fn close(&self) {
         let parts = self.parts();
         for f in &parts.fields {
+            if let Some(link) = &f.source {
+                unsafe { link.button.setTarget(None) };
+            }
             if f.kind == FieldKind::Secure {
                 f.control.setStringValue(&NSString::from_str(""));
             }
@@ -566,9 +604,13 @@ fn callout(body: &Body, tone: Tone, headline: &str, text: &str, p: &Palette) -> 
 }
 
 /// A labeled control with its unit and an error line under it.
-fn field(body: &Body, f: &Field, delegate: &SheetView, p: &Palette) -> FieldParts {
+fn field(body: &Body, f: &Field, index: usize, delegate: &SheetView, p: &Palette) -> FieldParts {
     let mtm = body.mtm();
-    let caption = wrapped(body, &f.label, &Type::Caption.font(), p.body);
+    let caption = if f.guide.is_some() {
+        wrapped(body, &f.label, &Type::Name.font(), p.text)
+    } else {
+        wrapped(body, &f.label, &Type::Caption.font(), p.body)
+    };
     let control: Retained<NSControl> = match &f.kind {
         FieldKind::Choice(titles) => {
             let chosen = f.value.parse().unwrap_or(0);
@@ -588,7 +630,29 @@ fn field(body: &Body, f: &Field, delegate: &SheetView, p: &Palette) -> FieldPart
         FieldKind::Number(unit) => Some(wrapped(body, unit, &Type::Body.font(), p.body)),
         _ => None,
     };
+    let source = f.guide.as_ref().map(|g| {
+        let width = crate::desktop::macos::window::button_width(g.link, true);
+        let button = Button::new(
+            mtm,
+            Kind::Link,
+            g.link,
+            Some("arrow.up.right"),
+            rect(0., 0., width, 28.),
+            delegate,
+            sel!(openFieldSource:),
+        );
+        button.setTag(index as isize);
+        button.setToolTip(Some(&NSString::from_str(g.page.url())));
+        body.addSubview(&button);
+        SourceLink {
+            page: g.page,
+            button,
+            width,
+            hint: wrapped(body, g.hint, &Type::Caption.font(), p.body),
+        }
+    });
     FieldParts {
+        source,
         kind: f.kind.clone(),
         default: f.default.clone(),
         caption,
@@ -612,9 +676,20 @@ fn place_text(field: &NSTextField, x: f64, y: f64, gap: f64) -> f64 {
 /// Places a field from `y` down and returns the next free `y`.
 fn place_field(f: &FieldParts, x: f64, mut y: f64) -> f64 {
     y += 16.;
-    let ch = measure(&f.caption, WIDTH);
-    f.caption.setFrame(rect(x, y, WIDTH, ch));
-    y += ch + 6.;
+    if let Some(link) = &f.source {
+        let label_w = WIDTH - link.width - 10.;
+        let ch = measure(&f.caption, label_w);
+        let row_h = ch.max(28.);
+        f.caption
+            .setFrame(rect(x, y + (row_h - ch) / 2., label_w, ch));
+        link.button
+            .setFrame(rect(x + WIDTH - link.width, y, link.width, row_h));
+        y = place_text(&link.hint, x, y + row_h, 1.) + 8.;
+    } else {
+        let ch = measure(&f.caption, WIDTH);
+        f.caption.setFrame(rect(x, y, WIDTH, ch));
+        y += ch + 6.;
+    }
     let width = match &f.kind {
         FieldKind::Number(_) => 96.,
         FieldKind::Choice(_) => 300.,

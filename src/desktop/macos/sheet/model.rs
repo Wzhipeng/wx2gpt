@@ -94,7 +94,14 @@ pub enum FieldKind {
     Choice(Vec<String>),
 }
 
+pub struct FieldGuide {
+    pub page: crate::desktop::macos::setup_page::SetupPage,
+    pub link: &'static str,
+    pub hint: &'static str,
+}
+
 pub struct Field {
+    pub guide: Option<FieldGuide>,
     pub label: String,
     pub kind: FieldKind,
     pub value: String,
@@ -362,6 +369,7 @@ mod tests {
                 let mut sheet = Sheet::new("t").primary("Go", intent);
                 if fields {
                     sheet = sheet.field(Field {
+                        guide: None,
                         label: "f".into(),
                         kind: FieldKind::Secure,
                         value: String::new(),

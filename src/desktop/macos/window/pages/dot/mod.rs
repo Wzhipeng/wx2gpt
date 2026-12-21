@@ -14,7 +14,7 @@ use super::super::controls::{
 use super::super::layout::Layout;
 use super::super::style::{self, Type};
 use super::super::widgets::{self, Kind};
-use crate::desktop::dot_setup::{self, CloudLink, Mark, Step};
+use crate::desktop::dot_setup::{self, CloudLink, Item, Mark, Step};
 use crate::desktop::macos::localization::say;
 use crate::desktop::macos::Controller;
 use crate::desktop::worker::Health;
@@ -83,13 +83,13 @@ impl Controller {
                 )
             } else if meta.dot_events {
                 say(
-                    "Not connected to Dot yet. Follow the next step below.",
-                    "还没连上 Dot。请按下方提示完成设置。",
+                    "Finish setup to ask Dot questions from WeChat.",
+                    "连接后，你可以直接在微信里向 Dot 提问。",
                 )
             } else {
                 say(
                     "Optional. Ask your own Dot in ChatGPT from WeChat.",
-                    "可选功能：在微信里问你在 ChatGPT 里的 Dot。",
+                    "在微信里和 Dot 对话。",
                 )
             },
             &header_actions,
@@ -99,7 +99,7 @@ impl Controller {
         let (scroll, width) = self.scroll_frame(l.body);
         let full = width - 4.;
         let tw = full - 2. * PAD;
-        let next = copy::next(step, minutes, self.core().dot.opened);
+        let next = copy::next(step, minutes);
         let title_h = text_height(mtm, next.title, Type::Name, tw).max(20.);
         let body_h = text_height(mtm, &next.body, Type::Body, tw);
         let help_h = next
@@ -124,7 +124,14 @@ impl Controller {
         };
         let next_h = PAD + 18. + 6. + title_h + 8. + body_h + help_h + command_h + buttons_h + PAD;
 
-        let marks = dot_setup::checklist(&facts);
+        let marks: Vec<_> = dot_setup::checklist(&facts)
+            .into_iter()
+            .map(|(item, mark)| match (item, mark) {
+                (Item::WeChat, Mark::Done) if !online => (item, Mark::Now),
+                _ => (item, mark),
+            })
+            .filter(|(_, mark)| *mark != Mark::Todo)
+            .collect();
         let lines: Vec<(&str, String)> = marks
             .iter()
             .map(|(item, mark)| copy::row(*item, *mark, &facts, online, minutes))
@@ -149,7 +156,8 @@ impl Controller {
             0 => 0.,
             rows => 14. + rows as f64 * (BUTTON_H + GAP) - GAP,
         };
-        let doc_h = next_h + 14. + list_h + excerpts_h + link_h + 4.;
+        let status_h = if marks.is_empty() { 0. } else { 14. + list_h };
+        let doc_h = next_h + status_h + excerpts_h + link_h + 4.;
         let doc = self.scroll_document(view, scroll, l.body, width, doc_h);
         let inner = full;
         let mut y = doc.frame().size.height;
@@ -160,7 +168,7 @@ impl Controller {
         let mut top = y + next_h - PAD;
         widgets::label(
             &doc,
-            say("Next step", "下一步"),
+            copy::stage(step),
             rect(2. + PAD, top - 16., tw, 16.),
             Type::Caption,
             p.accent,
@@ -211,52 +219,54 @@ impl Controller {
             }
         }
 
-        // What is ready and what is missing.
-        y -= 14. + list_h;
-        card(&doc, rect(2., y, inner, list_h));
-        let mut top = y + list_h - PAD;
-        caption(
-            &doc,
-            say("Where things stand", "当前状态"),
-            rect(2. + PAD, top - 16., tw, 16.),
-        );
-        top -= 18. + 4.;
-        for (i, (((_, mark), (title, detail)), h)) in
-            marks.iter().zip(&lines).zip(&row_heights).enumerate()
-        {
-            if i > 0 {
-                rule(&doc, rect(2. + 54., top, inner - 54. - PAD, 1.));
+        // Show observed progress only. Future steps belong in the guide.
+        if !marks.is_empty() {
+            y -= status_h;
+            card(&doc, rect(2., y, inner, list_h));
+            let mut top = y + list_h - PAD;
+            caption(
+                &doc,
+                say("Connection status", "连接状态"),
+                rect(2. + PAD, top - 16., tw, 16.),
+            );
+            top -= 18. + 4.;
+            for (i, (((_, mark), (title, detail)), h)) in
+                marks.iter().zip(&lines).zip(&row_heights).enumerate()
+            {
+                if i > 0 {
+                    rule(&doc, rect(2. + 54., top, inner - 54. - PAD, 1.));
+                }
+                let (icon, tint) = match mark {
+                    Mark::Done => ("checkmark.circle.fill", p.accent),
+                    Mark::Now => ("clock", p.accent),
+                    Mark::Problem => ("exclamationmark.triangle.fill", p.warning),
+                    Mark::Todo => ("circle", p.body),
+                };
+                symbol(
+                    &doc,
+                    icon,
+                    rect(2. + PAD, top - 30., 20., 20.),
+                    15.,
+                    &style::color(tint),
+                );
+                text(
+                    &doc,
+                    title,
+                    rect(2. + 54., top - 26., detail_w, 18.),
+                    13.,
+                    0.26,
+                );
+                let dh = h - 34.;
+                widgets::wrapping(
+                    &doc,
+                    detail,
+                    rect(2. + 54., top - 28. - dh, detail_w, dh),
+                    Type::Caption,
+                    p.body,
+                    0,
+                );
+                top -= h;
             }
-            let (icon, tint) = match mark {
-                Mark::Done => ("checkmark.circle.fill", p.accent),
-                Mark::Now => ("clock", p.accent),
-                Mark::Problem => ("exclamationmark.triangle.fill", p.warning),
-                Mark::Todo => ("circle", p.body),
-            };
-            symbol(
-                &doc,
-                icon,
-                rect(2. + PAD, top - 30., 20., 20.),
-                15.,
-                &style::color(tint),
-            );
-            text(
-                &doc,
-                title,
-                rect(2. + 54., top - 26., detail_w, 18.),
-                13.,
-                0.26,
-            );
-            let dh = h - 34.;
-            widgets::wrapping(
-                &doc,
-                detail,
-                rect(2. + 54., top - 28. - dh, detail_w, dh),
-                Type::Caption,
-                p.body,
-                0,
-            );
-            top -= h;
         }
 
         if meta.dot_events {
@@ -284,6 +294,13 @@ impl Controller {
             return Vec::new();
         }
         let mut links = Vec::new();
+        if dot_setup::next(facts) == Step::SetUpCloud {
+            links.push(link(
+                say("Advanced: Use My Own Tunnel…", "高级设置 · 自行管理隧道…"),
+                "point.3.connected.trianglepath.dotted",
+                sel!(useOwnTunnel:),
+            ));
+        }
         if facts.cloud == CloudLink::Own {
             links.push(link(
                 say("Server Command…", "服务器命令…"),

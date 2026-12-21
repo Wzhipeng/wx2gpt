@@ -34,8 +34,19 @@ pub(super) fn too_long(max: usize) -> String {
 }
 
 impl Field {
+    pub fn guided(
+        mut self,
+        page: super::setup_page::SetupPage,
+        link: &'static str,
+        hint: &'static str,
+    ) -> Self {
+        self.guide = Some(model::FieldGuide { page, link, hint });
+        self
+    }
+
     pub fn text(label: &str, value: &str, max: usize, placeholder: &str) -> Field {
         Field {
+            guide: None,
             label: label.to_owned(),
             kind: FieldKind::Text(max),
             value: value.to_owned(),
@@ -46,6 +57,7 @@ impl Field {
 
     pub fn secure(label: &str) -> Field {
         Field {
+            guide: None,
             label: label.to_owned(),
             kind: FieldKind::Secure,
             value: String::new(),
@@ -56,6 +68,7 @@ impl Field {
 
     pub fn number(label: &str, value: u32, default: u32, unit: &str) -> Field {
         Field {
+            guide: None,
             label: label.to_owned(),
             kind: FieldKind::Number(unit.to_owned()),
             value: value.to_string(),
@@ -66,6 +79,7 @@ impl Field {
 
     pub fn choice(label: &str, titles: Vec<String>, chosen: usize, default: usize) -> Field {
         Field {
+            guide: None,
             label: label.to_owned(),
             kind: FieldKind::Choice(titles),
             value: chosen.to_string(),
