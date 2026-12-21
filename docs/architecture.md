@@ -16,6 +16,8 @@ The [macOS app](../src/desktop/macos/) is grouped by feature:
 | [window/](../src/desktop/macos/window/) | The resizable window. [layout.rs](../src/desktop/macos/window/layout.rs) is pure frame math with tests; [sidebar.rs](../src/desktop/macos/window/sidebar.rs), [controls.rs](../src/desktop/macos/window/controls.rs) and [pages/](../src/desktop/macos/window/pages/) (conversations, Dot, settings, guide) draw from a cached snapshot, so a resize does no I/O. |
 | [access/](../src/desktop/macos/access/) | The searchable [picker](../src/desktop/macos/access/picker/), conversation grants and revocation, and the [project picker](../src/desktop/macos/access/project_picker.rs) with its review. |
 | [pairing/](../src/desktop/macos/pairing/) | The QR pairing window and in-memory QR image. |
+| [dot/](../src/desktop/macos/dot/) | The guided Dot setup: its per-tick state, the page's actions and the transient clipboard copy. The steps come from the pure [dot_setup](../src/desktop/dot_setup/) model. |
+| [placement/](../src/desktop/macos/placement/) | Centres every sheet, picker and the QR window over the app window, kept on the visible part of its display; the frame math is pure and tested. |
 | [settings/](../src/desktop/macos/settings/) | The conversation timing dialog and the login item. |
 | [localization.rs](../src/desktop/macos/localization.rs), [notifications.rs](../src/desktop/macos/notifications.rs) | Chinese and English strings; the notification switch. |
 
@@ -128,6 +130,8 @@ does not attest that a phone displayed or played the item.
 | Change phone wording | [copy/](../src/gateway/copy/) and [phone/views.rs](../src/gateway/phone/views.rs) | [Copy tests](../src/gateway/copy/tests.rs) and the Mac [guide page](../src/desktop/macos/window/pages/guide.rs) |
 | Change local notifications | [Filter](../src/notify/message.rs), [screen](../src/notify/screen.rs), [template](../src/notify/fields.rs), [limits](../src/notify/limits.rs), [service](../src/notify/service.rs) | [Notifications guide](usage/notifications.md) and [notify tests](../src/notify/tests.rs) |
 | Change Dot events | [Service](../src/dot/events/mod.rs), [webhook](../src/dot/events/webhook.rs), [MCP](../src/dot/events/mcp.rs) | [Dot guide](usage/dot.md) and events tests (fake transport) |
+| Change the Dot setup steps or wording | [Steps](../src/desktop/dot_setup/mod.rs), [instructions](../src/desktop/dot_setup/instructions.rs), [page copy](../src/desktop/macos/window/pages/dot/copy.rs) | `dot_setup` tests and the [Dot guide](usage/dot.md) |
+| Change the bundled connection helper | [tunnel/](../src/desktop/tunnel/) (input checks, helper verification, process, health, supervision) and [packaging](../packaging/macos/tunnel-client.sh) | Tunnel tests with stand-in helpers and a signed test bundle |
 | Change a menu item, page or dialog | [AppKit controller and views](../src/desktop/macos/) | [Layout tests](../src/desktop/macos/window/layout.rs), [worker lifecycle](../src/desktop/worker.rs) and [desktop guide](usage/desktop.md) |
 | Change login or credential storage | [Pairing](../src/wechat/pairing/mod.rs) and [Keychain](../src/desktop/keychain.rs) | [Profile tests](../src/desktop/profile/tests.rs) and [security](security.md) |
 | Update disk or child-process rules | [Platform](../src/platform/) | File ownership, atomic writes and the child environment allowlist |

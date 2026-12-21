@@ -180,7 +180,7 @@ impl Gateway {
                 "Forwarding is paused or access changed, so the request was declined.",
             ));
         }
-        let Ok(code) = platform::turn_code() else {
+        let Ok(code) = platform::approval_code() else {
             return decline(self.t("无法生成代码。", "Could not make a code."));
         };
         let prompt = self.approval_prompt(label, &request.command, &code);

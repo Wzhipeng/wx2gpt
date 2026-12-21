@@ -2,6 +2,7 @@
 //! The window shows the code, every failure with its retry, and the result:
 //! a saved pairing is reported in the same window, with the next step.
 
+use crate::desktop::macos::placement;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -280,6 +281,19 @@ impl Controller {
         self.refresh_menu(true);
     }
 
+    /// Keeps the QR window centred over the main window when that moves
+    /// or is resized; it is not a modal dialog, so it is left where it is
+    /// when there is no visible main window.
+    pub(in crate::desktop::macos) fn center_pair_window(&self) {
+        let pair = self.ivars().pair_window.borrow().clone();
+        let main = self.ivars().window.borrow().clone();
+        if let (Some(pair), Some(main)) = (pair, main) {
+            if pair.isVisible() && main.isVisible() && !main.isMiniaturized() {
+                placement::center(&pair, Some(&main));
+            }
+        }
+    }
+
     fn show_pair_window(&self) {
         let mtm = self.mtm();
         let (w, h) = WINDOW;
@@ -347,7 +361,7 @@ impl Controller {
             false,
         );
         *self.ivars().retry.borrow_mut() = Some(objc2::rc::Retained::into_super(retry));
-        window.center();
+        placement::center(&window, placement::owner(mtm, Some(&window)).as_deref());
         window.makeKeyAndOrderFront(None);
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
@@ -682,7 +696,9 @@ impl Controller {
         self.stop_worker();
         self.core_mut().inventory = None;
         let dir = self.core().desktop.dir().to_owned();
+        let bot = meta.binding.as_ref().map(|b| b.bot.clone());
         let r = crate::dot::events::purge(&dir, &crate::desktop::DotKeychain, None)
+            .and_then(|()| self.forget_dot_key(bot.as_deref()))
             .and_then(|()| self.core().desktop.forget(&Keychain));
         if r.is_ok() {
             self.ivars().page.set(0);

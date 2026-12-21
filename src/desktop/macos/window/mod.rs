@@ -396,6 +396,14 @@ impl Controller {
     /// A vertical scroll view over `inner`. The scroll offset from the top
     /// survives re-renders of the same page.
     fn scroll_area(&self, view: &NSView, inner: Frame, doc_h: f64) -> (Retained<NSView>, f64) {
+        let (scroll, width) = self.scroll_frame(inner);
+        let doc = self.scroll_document(view, scroll, inner, width, doc_h);
+        (doc, width)
+    }
+
+    /// The page's scroll view and the width its document may use, known
+    /// before anything is measured.
+    fn scroll_frame(&self, inner: Frame) -> (Retained<NSScrollView>, f64) {
         let scroll = NSScrollView::initWithFrame(self.mtm().alloc(), frame(inner));
         scroll.setHasVerticalScroller(true);
         scroll.setHasHorizontalScroller(false);
@@ -414,6 +422,19 @@ impl Controller {
             0.
         };
         let width = (scroll.contentSize().width.min(inner.w) - gutter).max(0.);
+        (scroll, width)
+    }
+
+    /// Puts a document of the given size into the scroll view, keeping the
+    /// earlier scroll position.
+    fn scroll_document(
+        &self,
+        view: &NSView,
+        scroll: Retained<NSScrollView>,
+        inner: Frame,
+        width: f64,
+        doc_h: f64,
+    ) -> Retained<NSView> {
         let doc_h = doc_h.max(inner.h);
         let doc = NSView::initWithFrame(self.mtm().alloc(), rect(0., 0., width, doc_h));
         scroll.setDocumentView(Some(&doc));
@@ -423,7 +444,7 @@ impl Controller {
         scroll.reflectScrolledClipView(&clip);
         view.addSubview(&scroll);
         *self.ivars().scroll.borrow_mut() = Some(scroll);
-        (doc, width)
+        doc
     }
 
     fn problem(&self, view: &NSView, l: &Layout, reason: &str) {

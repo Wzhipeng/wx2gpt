@@ -132,11 +132,12 @@ impl Controller {
             .map(|g| g.alias.clone())
             .collect();
         let dot = self.core().worker.as_ref().map(|w| w.dot());
+        let dot_setup = self.dot_signature();
         let check = self.core().check.status;
         // The active grant lists are part of the signature: a grant that
         // reaches its end changes them without changing the saved profile.
         let sig = format!(
-            "{running}|{health:?}|{login}|{pairing}|{loading}|{notice:?}|{check:?}|{dot:?}|{grants:?}|{project_grants:?}|{}",
+            "{running}|{health:?}|{login}|{pairing}|{loading}|{notice:?}|{check:?}|{dot:?}|{dot_setup}|{grants:?}|{project_grants:?}|{}",
             serde_json::to_string(&meta).unwrap_or_default()
         );
         if !force && *self.ivars().menu_sig.borrow() == sig {

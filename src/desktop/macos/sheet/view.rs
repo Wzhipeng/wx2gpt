@@ -13,10 +13,10 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSControl, NSControlTextEditingDelegate, NSFont, NSImage,
-    NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSPopUpButton, NSScreen,
-    NSScrollView, NSTextField, NSTextFieldDelegate, NSView,
+    NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSPopUpButton, NSScrollView,
+    NSTextField, NSTextFieldDelegate, NSView, NSWindow,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSSize, NSString};
+use objc2_foundation::{NSNotification, NSSize, NSString};
 
 use super::model::{
     bar_positions, body_frame, button_width, Answer, Field, FieldKind, Invalid, Sheet, Tone,
@@ -24,6 +24,7 @@ use super::model::{
 };
 use super::panel::{Body, SheetPanel};
 use crate::desktop::macos::localization::say;
+use crate::desktop::macos::placement;
 use crate::desktop::macos::window::rect;
 use crate::desktop::macos::window::style::{self, Palette, Rgb, Type};
 use crate::desktop::macos::window::widgets::{inputs, surface, Button, Fill, Kind, Surface};
@@ -82,6 +83,9 @@ pub struct Ivars {
     parts: OnceCell<Parts>,
     /// Whether the details are open.
     open: Cell<bool>,
+    /// The window the sheet opened over: the dialog it opened from, else
+    /// the main window. It is centred over it after every reflow.
+    owner: Option<Retained<NSWindow>>,
 }
 
 define_class!(
@@ -182,9 +186,12 @@ impl SheetView {
     }
 
     pub fn build(mtm: MainThreadMarker, sheet: &Sheet) -> Retained<SheetView> {
+        // Chosen before the sheet exists, so it is never its own owner.
+        let owner = placement::owner(mtm, None);
         let this = Self::alloc(mtm).set_ivars(Ivars {
             parts: OnceCell::new(),
             open: Cell::new(false),
+            owner,
         });
         let this: Retained<SheetView> = unsafe { msg_send![super(this), init] };
         let p = style::palette_for(&NSApplication::sharedApplication(mtm).effectiveAppearance());
@@ -327,8 +334,6 @@ impl SheetView {
         }
         this.place();
         let parts = this.parts();
-        parts.panel.center();
-        this.keep_on_screen();
         if let Some(view) = &focus {
             parts.panel.setInitialFirstResponder(Some(view));
             parts.panel.makeFirstResponder(Some(view));
@@ -336,17 +341,8 @@ impl SheetView {
         this
     }
 
-    /// The visible frame of the screen the sheet is on.
-    fn screen_frame(&self) -> Option<objc2_foundation::NSRect> {
-        let panel = &self.parts().panel;
-        panel
-            .screen()
-            .or_else(|| NSScreen::mainScreen(panel.mtm()))
-            .map(|s| s.visibleFrame())
-    }
-
-    /// Lays out the body for the disclosure state, then sizes the panel,
-    /// keeping its top edge where it was.
+    /// Lays out the body for the disclosure state, then sizes the panel to
+    /// fit its owner's display and centres it over the owner again.
     fn place(&self) {
         let parts = self.parts();
         let open = self.ivars().open.get();
@@ -413,7 +409,8 @@ impl SheetView {
             after_fact = is_fact;
         }
         let content = y + 12.;
-        let screen = self.screen_frame().map_or(900., |f| f.size.height);
+        let owner = self.ivars().owner.as_deref();
+        let screen = placement::visible_area(self.mtm(), owner).map_or(900., |f| f.h);
         let (shown, scrolls) = body_frame(content, BAR, screen);
         parts.body.setFrameSize(NSSize::new(FULL, content));
         parts.scroll.setFrame(rect(0., BAR - 8., FULL, shown + 8.));
@@ -434,36 +431,9 @@ impl SheetView {
             b.setFrame(rect(bx, INSET, w, BUTTON_HEIGHT));
         }
         let height = shown + BAR;
-        let old = parts.panel.frame();
         parts.panel.setContentSize(NSSize::new(FULL, height));
         parts.root.setFrame(rect(0., 0., FULL, height));
-        let now = parts.panel.frame();
-        let top = old.origin.y + old.size.height;
-        parts
-            .panel
-            .setFrameOrigin(NSPoint::new(now.origin.x, top - now.size.height));
-        self.keep_on_screen();
-    }
-
-    /// Moves the panel back onto its screen, so the actions stay reachable
-    /// after details open or the panel was dragged low.
-    fn keep_on_screen(&self) {
-        let Some(screen) = self.screen_frame() else {
-            return;
-        };
-        let panel = &self.parts().panel;
-        let f = panel.frame();
-        let top = screen.origin.y + screen.size.height;
-        let mut y = f.origin.y;
-        if y + f.size.height > top {
-            y = top - f.size.height;
-        }
-        if y < screen.origin.y {
-            y = screen.origin.y;
-        }
-        if y != f.origin.y {
-            panel.setFrameOrigin(NSPoint::new(f.origin.x, y));
-        }
+        placement::center(&parts.panel, owner);
     }
 
     fn reset_fields(&self) {

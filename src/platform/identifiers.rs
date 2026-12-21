@@ -42,6 +42,23 @@ pub fn turn_code() -> Result<String, &'static str> {
         .collect())
 }
 
+/// A turn code with at least one digit, for codes typed back on the phone:
+/// it never reads as an ordinary word, whatever the letter case. Drawn
+/// again until it has one (about 1 in 6 draws has none).
+pub fn approval_code() -> Result<String, &'static str> {
+    for _ in 0..64 {
+        let code = turn_code()?;
+        if has_digit(&code) {
+            return Ok(code);
+        }
+    }
+    Err("could not make a code")
+}
+
+fn has_digit(code: &str) -> bool {
+    code.bytes().any(|b| b.is_ascii_digit())
+}
+
 /// Length-checked comparison without early exit on content.
 pub fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
@@ -66,5 +83,15 @@ mod tests {
         assert_eq!(code.len(), 6);
         assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)));
         assert!(ct_eq("ABC", "ABC") && !ct_eq("ABC", "ABD") && !ct_eq("AB", "ABC"));
+    }
+
+    #[test]
+    fn approval_codes_always_hold_a_digit() {
+        for _ in 0..2000 {
+            let code = approval_code().unwrap();
+            assert_eq!(code.len(), 6);
+            assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)));
+            assert!(has_digit(&code), "{code}");
+        }
     }
 }

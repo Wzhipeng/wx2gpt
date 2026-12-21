@@ -57,6 +57,17 @@ pub fn run() -> ExitCode {
         ["dot-events"] => crate::desktop::ProfileStore::open()
             .map_err(str::to_owned)
             .and_then(|store| dot::events::mcp::main_in(store.dir())),
+        // Started by the app's own connection helper: ends with the app.
+        #[cfg(target_os = "macos")]
+        ["dot-events", "--exit-with-app", pid] => match pid.parse::<u32>() {
+            Ok(pid) => {
+                crate::platform::lifeline::exit_with(pid);
+                crate::desktop::ProfileStore::open()
+                    .map_err(str::to_owned)
+                    .and_then(|store| dot::events::mcp::main_in(store.dir()))
+            }
+            Err(_) => Err("invalid app process id".to_owned()),
+        },
         #[cfg(target_os = "macos")]
         ["notify", rest @ ..] => return crate::notify::cli::main(rest),
         [worker::WORKER_ARG] => {

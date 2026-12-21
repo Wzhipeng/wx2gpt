@@ -3,9 +3,10 @@
 pub mod child_process;
 mod identifiers;
 pub mod ipc;
+pub mod lifeline;
 pub mod local_time;
 pub mod private_fs;
-pub use identifiers::{canonical_uuid, ct_eq, hex, random, turn_code, uuid_v4};
+pub use identifiers::{approval_code, canonical_uuid, ct_eq, hex, random, turn_code, uuid_v4};
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};

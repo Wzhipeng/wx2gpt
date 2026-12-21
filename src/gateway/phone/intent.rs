@@ -351,6 +351,20 @@ mod tests {
                 code: Some("K7Q2MX".into())
             })
         );
+        // Every code the gateway can generate is still an answer when typed
+        // in lower case, never chat: each has a digit somewhere.
+        for at in 0..CODE_LEN {
+            let mut code: Vec<u8> = b"cwtdfy".to_vec();
+            code[at] = b'7';
+            let code = String::from_utf8(code).unwrap();
+            for word in ["同意", "approve"] {
+                assert_eq!(parse(&format!("{word} {code}")), yes(Some(&code)));
+            }
+        }
+        for _ in 0..500 {
+            let code = crate::platform::approval_code().unwrap().to_lowercase();
+            assert_eq!(parse(&format!("同意 {code}")), yes(Some(&code)));
+        }
         for text in [
             "同意你的看法",
             "approve the plan please",

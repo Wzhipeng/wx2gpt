@@ -4,7 +4,9 @@ There is no network listener. wx2gpt sends WeChat API requests only to
 the fixed iLink endpoint (ilinkai.weixin.qq.com). Explicit media sharing
 also uploads encrypted objects to novac2c.cdn.weixin.qq.com. Only with Dot
 turned on, it posts signed webhooks to the subscribed callback on an
-`openai.com` or `chatgpt.com` host ([Dot](usage/dot.md#security)). Codex is a separate
+`openai.com` or `chatgpt.com` host. With Dot's cloud access set up, the bundled
+official OpenAI `tunnel-client` connects to OpenAI with your restricted key
+([Dot](usage/dot.md#security)). Codex is a separate
 program and uses its own model service and network, plus whatever tools the
 conversation allows. wx2gpt does not control or limit that traffic.
 

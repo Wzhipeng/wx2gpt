@@ -10,9 +10,11 @@
 //!   may use tools.
 
 mod chat;
+mod dot_cloud;
 mod gates;
 mod grants;
 pub use chat::{ChatMode, DEFAULT_ALIAS};
+pub use dot_cloud::DotCloud;
 pub use gates::{DesktopAccess, NotifyGate};
 pub use grants::{valid_label, Expiry, GrantOptions, NewProject, MAX_GRANTS, MAX_PROJECT_GRANTS};
 
@@ -234,6 +236,9 @@ pub struct Profile {
     /// asked on the paired phone instead of declined. Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub phone_approvals: bool,
+    /// Dot's cloud access, once set up on the Dot page. Never a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dot_cloud: Option<DotCloud>,
 }
 
 impl Profile {
@@ -259,6 +264,9 @@ impl Profile {
             g.results &= g.allow_text_reply;
         }
         self.phone_approvals = self.approvals_on_phone();
+        if !self.dot_events || self.binding.is_none() {
+            self.dot_cloud = None;
+        }
     }
 }
 
@@ -280,6 +288,7 @@ impl Default for Profile {
             mac_label: None,
             dispatch_paused: false,
             phone_approvals: false,
+            dot_cloud: None,
         }
     }
 }
@@ -303,6 +312,7 @@ impl Profile {
         self.version == 1
             && self.notify_policy.valid()
             && self.mac_label.as_deref().is_none_or(valid_label)
+            && self.dot_cloud.as_ref().is_none_or(DotCloud::valid)
             && self
                 .grants
                 .iter()
@@ -318,6 +328,7 @@ impl Profile {
                 None => {
                     !self.auto_start
                         && !self.dot_events
+                        && self.dot_cloud.is_none()
                         && !self.dot_excerpts
                         && !self.dispatch_paused
                         && !self.notifications
@@ -593,6 +604,21 @@ impl ProfileStore {
     pub fn set_dot_events(&self, enabled: bool) -> Result<(), &'static str> {
         self.update(|meta| {
             meta.dot_events = enabled && meta.binding.is_some();
+            Ok(())
+        })
+    }
+
+    /// Saves how Dot reaches the cloud. Only while Dot is on and paired;
+    /// `None` clears it.
+    pub fn set_dot_cloud(&self, cloud: Option<DotCloud>) -> Result<(), &'static str> {
+        if cloud.as_ref().is_some_and(|c| !c.valid()) {
+            return Err("invalid Dot connection settings");
+        }
+        self.update(|meta| {
+            if cloud.is_some() && (!meta.dot_events || meta.binding.is_none()) {
+                return Err("Dot is off");
+            }
+            meta.dot_cloud = cloud;
             Ok(())
         })
     }

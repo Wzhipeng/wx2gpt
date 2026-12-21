@@ -13,6 +13,7 @@ Never include WeChat QR codes, pairing or receive codes, session tokens, chat tr
 - **Text + files** and **Approve on the phone** are off until you turn them on for a chat, project or the default chat. Only text is checked for likely secrets; images and PDFs a task saves can expose private data. Approvals run one command once, and anyone who controls the paired WeChat account can give them.
 - Treat the local macOS user and any local MCP client you run as trusted. Do not expose the local socket to a network.
 - Keep secrets out of messages and files. Filtering is best effort and does not inspect the contents of binary attachments. WeChat and the Codex service receive the data needed to fulfill a request.
+- For Dot, create only a restricted key with Tunnels Read and Use, in your own workspace. Never enter an admin key. Revoke the key on the OpenAI Platform if it may have been exposed.
 - Build from a trusted checkout or use a verified release. Do not disable Gatekeeper or paste credentials into build scripts.
 
 See [Security and delivery](docs/security.md) for storage, network destinations and failure handling.

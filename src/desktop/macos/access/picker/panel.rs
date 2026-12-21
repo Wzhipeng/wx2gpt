@@ -16,15 +16,16 @@ use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThr
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor,
     NSControl, NSControlTextEditingDelegate, NSImage, NSImageView, NSPanel, NSPopUpButton,
-    NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate, NSSegmentedControl,
-    NSTableColumn, NSTableColumnResizingOptions, NSTableView, NSTableViewDataSource,
-    NSTableViewDelegate, NSTableViewSelectionHighlightStyle, NSTableViewStyle, NSTextField,
-    NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView, NSWindowStyleMask,
+    NSScrollView, NSSearchField, NSSearchFieldDelegate, NSSegmentedControl, NSTableColumn,
+    NSTableColumnResizingOptions, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewSelectionHighlightStyle, NSTableViewStyle, NSTextField, NSTextFieldDelegate,
+    NSTextView, NSUserInterfaceItemIdentification, NSView, NSWindowStyleMask,
 };
 use objc2_foundation::{NSIndexSet, NSNotification, NSSize, NSString};
 
 use super::form::{default_duration, duration_title, Draft, DURATIONS, REPLY_TITLES};
 use super::model::{Choice, Model};
+use crate::desktop::macos::placement;
 use crate::desktop::macos::sheet::run_modal;
 use crate::desktop::macos::window::style::{self, Type};
 use crate::desktop::macos::window::widgets::{
@@ -607,8 +608,10 @@ impl Controller {
         let mtm = self.mtm();
         let app = NSApplication::sharedApplication(mtm);
         style::set_current(style::palette_for(&app.effectiveAppearance()));
-        // On a short screen only the result list gets shorter.
-        let room = NSScreen::mainScreen(mtm).map_or(HEIGHT, |s| s.visibleFrame().size.height);
+        // Opens over the window it was chosen from; on a short display only
+        // the result list gets shorter.
+        let owner = placement::owner(mtm, None);
+        let room = placement::visible_area(mtm, owner.as_deref()).map_or(HEIGHT, |f| f.h);
         let shrink = (HEIGHT + 40. - room).clamp(0., MAX_SHRINK);
         let height = HEIGHT - shrink;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -630,7 +633,7 @@ impl Controller {
         let picker = Picker::new(mtm, std::mem::take(&mut request.choices));
         picker.build(&root, &request, shrink);
         picker.filter();
-        panel.center();
+        placement::center(&panel, owner.as_deref());
         // The caret starts in the search, without a click.
         let search = &picker.parts().search;
         panel.setInitialFirstResponder(Some(search));

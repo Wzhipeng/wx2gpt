@@ -1176,3 +1176,55 @@ fn project_results_and_phone_approvals_follow_their_preconditions() {
     d.forget(&s).unwrap();
     assert!(!d.load().unwrap().phone_approvals);
 }
+
+#[test]
+fn dot_cloud_needs_dot_and_ends_with_it() {
+    let (_t, d, s, _cwd) = paired();
+    let tunnel = format!("tunnel_{}", "0123456789abcdef".repeat(2));
+    let helper = DotCloud {
+        tunnel: Some(tunnel.clone()),
+        key_saved: true,
+        plugin_ready: false,
+    };
+    assert_eq!(d.set_dot_cloud(Some(helper.clone())), Err("Dot is off"));
+    d.set_dot_events(true).unwrap();
+    d.set_dot_cloud(Some(helper.clone())).unwrap();
+    assert_eq!(d.load().unwrap().dot_cloud, Some(helper.clone()));
+    // Never part of the worker's access: no restart for it.
+    let before = d.load().unwrap();
+    d.set_dot_cloud(None).unwrap();
+    assert!(before.same_access(&d.load().unwrap()));
+    // Malformed settings are refused, also when read back from disk.
+    for bad in [
+        DotCloud {
+            tunnel: Some("tunnel_x".into()),
+            ..DotCloud::default()
+        },
+        DotCloud {
+            tunnel: Some(format!(" {tunnel}")),
+            ..DotCloud::default()
+        },
+        DotCloud {
+            tunnel: None,
+            key_saved: true,
+            plugin_ready: true,
+        },
+    ] {
+        assert!(d.set_dot_cloud(Some(bad)).is_err());
+    }
+    // The user's own tunnel is a valid setup.
+    let own = DotCloud {
+        plugin_ready: true,
+        ..DotCloud::default()
+    };
+    d.set_dot_cloud(Some(own)).unwrap();
+    // Turning Dot off or unpairing clears it.
+    d.set_dot_cloud(Some(helper.clone())).unwrap();
+    d.set_dot_events(false).unwrap();
+    assert_eq!(d.load().unwrap().dot_cloud, None);
+    d.set_dot_events(true).unwrap();
+    assert_eq!(d.load().unwrap().dot_cloud, None, "never comes back");
+    d.set_dot_cloud(Some(helper)).unwrap();
+    d.forget(&s).unwrap();
+    assert_eq!(d.load().unwrap().dot_cloud, None);
+}

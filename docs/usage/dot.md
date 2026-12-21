@@ -1,34 +1,39 @@
 # Dot
 
-## Desktop: Dot through MCP Events (opt-in, experimental)
+## Desktop: guided Dot setup (opt-in, experimental)
 
-The **Dot** page lets Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that **you** configure. You need a workspace that is eligible for these features. Turning this on does not connect an existing Dot conversation.
+The **Dot** page lets your own Dot in ChatGPT answer what you send it from WeChat (`/dot TEXT` or **menu → Dot**). It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) in **your own** OpenAI workspace. The page always shows one next step and a checklist of what this Mac has observed. There are no commands to type.
 
-**Experimental:** this has been tested with the official `tunnel-client` (v0.0.23) dev proxy and a local signed receiver, not yet end to end with a live workspace tunnel. It is off by default and never turned on by an update. wx2gpt never sets up anything in the cloud, does not log in to any other service and reuses no tokens.
+**Experimental:** it is off by default and never turned on by an update. You sign in to OpenAI and authorize everything yourself, in the same personal workspace you use for Dot. Don't use someone else's account. wx2gpt opens only the fixed pages below, and only when you click.
 
 ### Set up
 
-1. Pair WeChat. On the **Dot** page choose **Turn On Dot…** and confirm with **Turn On Local Access**. This only opens the event service on this Mac; the cloud side is yours to set up below. Choose **Start**.
-2. In your own workspace tunnel, add a stdio MCP server that runs `wx2gpt dot-events` (**Copy Server Command** copies it). With the official `tunnel-client`, for a tunnel id in `$tid`:
+1. **Turn on.** Pair WeChat, choose **Turn On Dot…**, confirm, then **Start**.
+2. **Cloud access.** The main button walks through these in order:
+   - **Open Tunnels** ([platform.openai.com › Tunnels](https://platform.openai.com/settings/organization/tunnels)): create a tunnel named `wx2gpt` and keep the tab open. Creating it needs Tunnels Read and Manage.
+   - **Open API Keys** ([API keys](https://platform.openai.com/settings/organization/api-keys)), in a new tab: create a **restricted** key with Tunnels **Read** and **Use** only. Never use an admin key; wx2gpt refuses one.
+   - **Enter Key and Tunnel ID…**: paste the key first (it is shown only once), then go back and copy the Tunnel ID. Choose whether to keep the key only until wx2gpt quits or in this Mac's Keychain.
 
-   ```sh
-   tunnel-client init --profile wx2gpt --sample sample_mcp_stdio_local \
-     --tunnel-id "$tid" --health-listen-addr 127.0.0.1:0 \
-     --mcp-command "/Applications/wx2gpt.app/Contents/MacOS/wx2gpt dot-events"
-   ```
+   wx2gpt then starts the bundled official OpenAI connection helper and shows **Connected**, or what to fix: the key was refused, it lacks permission, the tunnel wasn't found, OpenAI is unreachable, or the app needs moving to Applications.
+3. **Plugin.** Choose **Open ChatGPT Plugins** ([chatgpt.com/plugins](https://chatgpt.com/plugins)), then **+ › Add custom MCP server › Connection: Tunnel ›** choose your `wx2gpt` tunnel **› Create as a plugin**. Turn the plugin on in the cloud Dot conversation you will use, then choose **I've Turned It On…**. wx2gpt can't see your ChatGPT account, so it relies on your confirmation. Some accounts need Work Cloud for custom plugins.
+4. **Instructions.** Choose **Create Instructions…**. You get one complete message with a one-time code. Paste it into that cloud Dot conversation (not into WeChat or a local Codex project). Dot subscribes to `wx.requested` with webhook delivery and answers with `wx_reply`. The code works once, within 10 minutes. Creating new instructions cancels the old ones. **Copy Instructions** marks the copy as transient and concealed for clipboard managers and removes it after 2 minutes, unless you copied something else.
+5. **Test.** Once the subscription is verified, wx2gpt sends one fixed test request (no user data). When Dot answers it, the page shows the exact WeChat message to try next.
 
-   `tunnel-client doctor` and the running tunnel read `CONTROL_PLANE_API_KEY` from the environment at run time. Never put the key in the profile, a script or wx2gpt; wx2gpt neither needs nor stores it. wx2gpt must be running with Dot on, on the same Mac and user.
-3. Choose **Show Activation Code…**. Subscribe to the event `wx.requested` with webhook delivery and `{"activation_code": "<code>"}` as arguments. The code works once, within 10 minutes. Any wrong attempt uses it up. Showing a new code cancels the old one. The subscription must be refreshed with the same callback within 24 hours; after that it expires and needs a new code.
-4. Choose **Test Connection**. One fixed test request (no user data) goes through the subscription; when your agent answers it with `wx_reply`, the page shows **Agent reply** as done. Nothing is sent to WeChat. Then send `/dot Reply with READY` in WeChat.
+The checklist shows each stage only from what this Mac observed: the WeChat connection, Dot on this Mac, cloud connection, plugin (your confirmation), subscription (verified, waiting, or expired after 24 hours without renewal), Dot's answer to the test, and a WeChat reply accepted by the WeChat API (not proof that anyone read it).
 
-Once Dot is on, the page shows four separate stages, each only from what this Mac observed:
+**Disconnect Cloud Access…**, **Turn Off Dot…**, **Forget Pairing…** and pairing another account stop the helper and remove the subscription and any saved key from this Mac. Your tunnel and key on the OpenAI Platform stay; delete them there if you no longer need them. Changing the Tunnel ID or switching to your own tunnel asks first, then ends the current subscription.
 
-- **Local event service**: the gateway runs with Dot on.
-- **Event subscription**: verified once the callback answered a signed challenge with the exact value. It expires after 24 hours unless refreshed.
-- **Agent reply**: the agent answered the test, or a WeChat request, with a matching `wx_reply`. A 2xx answer from Dot's endpoint alone is shown as waiting, never as working. If the test is refused or no answer comes within 10 minutes, the page says so; check the tunnel with `tunnel-client doctor` and the subscription.
-- **WeChat reply**: shows when the WeChat API accepted a `wx_reply` in this session. That is not proof that anyone read it.
+### Advanced: your own tunnel
 
-None of these claims that your tunnel or Dot account is configured correctly.
+If you already run `tunnel-client` yourself, choose **Use My Own Tunnel…**. wx2gpt removes any key it saved and doesn't start or check your tunnel. The sheet shows the server command, `wx2gpt dot-events`, to add as a stdio MCP server. With the official `tunnel-client`, for a tunnel ID in `$tid`:
+
+```sh
+tunnel-client init --profile wx2gpt --sample sample_mcp_stdio_local \
+  --tunnel-id "$tid" --health-listen-addr 127.0.0.1:0 \
+  --mcp-command "/Applications/wx2gpt.app/Contents/MacOS/wx2gpt dot-events"
+```
+
+`tunnel-client` reads `CONTROL_PLANE_API_KEY` from the environment at run time. Never put the key in the profile or a script. wx2gpt must be running with Dot on, on the same Mac and user.
 
 ### What Dot can see and do
 
@@ -59,6 +64,9 @@ Dot replies say only that a reply came.
 - The callback URL and secret are treated as credentials and kept together in the Keychain (service `org.wx2gpt.desktop.dot`). `~/.wx2gpt/desktop/dot-events.json` holds only the subscription id, an owner tag and the refresh time. Nothing is logged.
 - **Turn Off Dot…**, **Forget Pairing…** and pairing a different account remove the subscription and its Keychain item locally, even if the callback is unreachable.
 - Any process running as your user can reach the local socket. Only add `dot-events` to a Tunnel you control.
+- **Connection helper.** The official `tunnel-client` v0.0.23 for Apple silicon is bundled at `wx2gpt.app/Contents/Helpers/tunnel-client`, with its licenses in `Contents/Resources/tunnel-client`. It is never looked up in `PATH` or the environment. Before each start, wx2gpt checks that the app's code signature is intact and that the helper matches the SHA-256 recorded at packaging. Otherwise it refuses and says to reinstall.
+- It runs with fixed flags, a minimal environment and a private health socket in a fresh `0700` folder. It reads the key once from a pipe, so the key is never in arguments, logs, files or the environment of `dot-events`. A saved key has its own Keychain item (service `org.wx2gpt.desktop.tunnel`).
+- There is one helper process at most. Retries are bounded, and a refused key stops retrying. It is stopped on disconnect, turning Dot off, forgetting the pairing, stopping and quitting. `dot-events` exits with the app, so nothing is left running.
 
 ## Legacy local bridge (CLI)
 

@@ -1,6 +1,6 @@
 [package]
 name = "wx2gpt"
-version = "0.9.7"
+version = "0.9.8"
 edition = "2021"
 rust-version = "1.88"
 default-run = "wx2gpt"
@@ -28,3 +28,4 @@ objc2 = "0.6.3"
 objc2-foundation = "0.3.2"
 objc2-app-kit = "0.3.2"
 security-framework = "=3.5.1"
+core-foundation = "0.10"

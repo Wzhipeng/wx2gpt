@@ -41,24 +41,40 @@ if ! cargo build --quiet --release --locked --target aarch64-apple-darwin --bin 
     echo 'Build failed. Check the Rust version, available disk space and network, then retry. No installation was changed.' >&2
     exit 1
 fi
+# The official OpenAI connection helper for Dot, verified by hash.
+mkdir "$stage/tunnel-client"
+if ! "$pkg/tunnel-client.sh" "$stage/tunnel-client"; then
+    echo 'The Dot connection helper could not be prepared. No installation was changed.' >&2
+    exit 1
+fi
 app="$stage/volume/wx2gpt.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/tunnel-client"
 install -m 755 "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wx2gpt" "$app/Contents/MacOS/wx2gpt"
+install -m 755 "$stage/tunnel-client/tunnel-client" "$app/Contents/Helpers/tunnel-client"
+install -m 644 "$stage/tunnel-client/licenses/"* "$app/Contents/Resources/tunnel-client/"
 install -m 644 "$pkg/Info.plist" "$app/Contents/Info.plist"
 install -m 644 "$pkg/wx2gpt.icns" "$app/Contents/Resources/wx2gpt.icns"
-plutil -lint "$app/Contents/Info.plist"
 if LC_ALL=C grep -aFq "$HOME/" "$app/Contents/MacOS/wx2gpt"; then
     echo 'Build path found in executable.' >&2
     exit 1
 fi
 if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
-    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$app"
+    sign=(--sign "$DEVELOPER_ID_APPLICATION" --timestamp)
     suffix=unnotarized
 else
-    codesign --force --options runtime --timestamp=none --sign - "$app"
+    sign=(--sign - --timestamp=none)
     suffix=local
     echo 'Built locally for this Mac. No Developer ID signing or notarization.' >&2
 fi
+# Sign the helper first, record its final hash for the app to check at run
+# time, then seal the app. Nothing in the bundle changes after this.
+helper="$app/Contents/Helpers/tunnel-client"
+codesign --force --options runtime "${sign[@]}" --identifier org.wx2gpt.desktop.tunnel-client "$helper"
+helper_sha=$(shasum -a 256 "$helper" | cut -d ' ' -f 1)
+/usr/libexec/PlistBuddy -c "Add :WX2GPTTunnelClientSHA256 string $helper_sha" "$app/Contents/Info.plist"
+plutil -convert xml1 "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --options runtime "${sign[@]}" --identifier org.wx2gpt.desktop "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 if ! "$package"; then
     "$pkg/install-local.sh" "$app"

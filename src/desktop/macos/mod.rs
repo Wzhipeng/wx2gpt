@@ -8,9 +8,11 @@
 
 mod access;
 mod app;
+mod dot;
 mod localization;
 mod notifications;
 mod pairing;
+mod placement;
 mod settings;
 mod sheet;
 mod window;
@@ -52,6 +54,8 @@ struct AppState {
     notice: Option<String>,
     check: readiness::Check,
     pending_check: Option<std::sync::mpsc::Receiver<readiness::Check>>,
+    /// Dot's guided setup and its connection helper.
+    dot: dot::DotFlow,
 }
 
 pub struct Ivars {
@@ -132,6 +136,13 @@ define_class!(
         fn windowDidEndLiveResize(&self, _notification: &NSNotification) {
             self.save_frame();
             self.relayout();
+            self.center_pair_window();
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        #[allow(non_snake_case)]
+        fn windowDidMove(&self, _notification: &NSNotification) {
+            self.center_pair_window();
         }
     }
 
@@ -249,9 +260,44 @@ define_class!(
             self.test_dot();
         }
 
-        #[unsafe(method(copyDotCommand:))]
-        fn copy_dot_command_action(&self, _sender: Option<&AnyObject>) {
-            self.copy_dot_command();
+        #[unsafe(method(enterDotCloud:))]
+        fn enter_dot_cloud_action(&self, _sender: Option<&AnyObject>) {
+            self.enter_dot_cloud();
+        }
+
+        #[unsafe(method(openDotTunnels:))]
+        fn open_dot_tunnels_action(&self, _sender: Option<&AnyObject>) {
+            self.open_dot_page(dot::TUNNELS_PAGE);
+        }
+
+        #[unsafe(method(openDotKeys:))]
+        fn open_dot_keys_action(&self, _sender: Option<&AnyObject>) {
+            self.open_dot_page(dot::KEYS_PAGE);
+        }
+
+        #[unsafe(method(openDotPlugins:))]
+        fn open_dot_plugins_action(&self, _sender: Option<&AnyObject>) {
+            self.open_dot_page(dot::PLUGINS_PAGE);
+        }
+
+        #[unsafe(method(useOwnTunnel:))]
+        fn use_own_tunnel_action(&self, _sender: Option<&AnyObject>) {
+            self.use_own_tunnel();
+        }
+
+        #[unsafe(method(confirmDotPlugin:))]
+        fn confirm_dot_plugin_action(&self, _sender: Option<&AnyObject>) {
+            self.confirm_dot_plugin();
+        }
+
+        #[unsafe(method(retryDotCloud:))]
+        fn retry_dot_cloud_action(&self, _sender: Option<&AnyObject>) {
+            self.retry_dot_cloud();
+        }
+
+        #[unsafe(method(disconnectDotCloud:))]
+        fn disconnect_dot_cloud_action(&self, _sender: Option<&AnyObject>) {
+            self.disconnect_dot_cloud();
         }
 
         #[unsafe(method(resumeForwarding:))]
@@ -451,6 +497,7 @@ impl Controller {
 
     /// Stops the worker before the app exits. Safe to call twice.
     fn stop_for_quit(&self) {
+        self.stop_dot_for_quit();
         let worker = self.core_mut().worker.take();
         if let Some(mut w) = worker {
             w.stop();
@@ -505,6 +552,7 @@ impl Controller {
     }
 
     fn stop_worker(&self) {
+        self.end_dot_session();
         let worker = self.core_mut().worker.take();
         if let Some(mut w) = worker {
             w.stop();
@@ -524,6 +572,7 @@ impl Controller {
             .as_ref()
             .is_some_and(|worker| !worker.started_with.same_access(profile));
         if stale {
+            self.end_dot_session();
             let worker = self.core_mut().worker.take();
             drop(worker);
             self.core_mut().notice =
@@ -636,6 +685,7 @@ impl Controller {
         self.poll_pairing();
         self.poll_inventory();
         self.poll_project_catalog();
+        self.sync_dot();
         self.refresh_menu(false);
         self.follow_appearance();
     }
@@ -675,6 +725,7 @@ pub fn run() -> Result<(), String> {
             notice: None,
             check: readiness::Check::default(),
             pending_check: None,
+            dot: dot::DotFlow::new(),
         },
     );
 

@@ -250,6 +250,43 @@ pub struct DotReport {
     pub probe: Probe,
 }
 
+impl DotReport {
+    /// Applies one `DOT <label>` line. A subscription that is waiting or
+    /// expired starts over: an earlier test or reply never counts for the
+    /// next one. Refreshing a live subscription keeps them.
+    pub fn apply(&mut self, label: &str) {
+        match label {
+            "waiting" | "expired" => {
+                *self = DotReport {
+                    state: if label == "waiting" {
+                        DotState::Waiting
+                    } else {
+                        DotState::Expired
+                    },
+                    ..DotReport::default()
+                };
+            }
+            "verified" => self.state = DotState::Verified,
+            "accepted" => self.awaiting = true,
+            "cloud-replied" => {
+                self.awaiting = false;
+                self.cloud_replied = true;
+            }
+            "probe-sent" => self.probe = Probe::Sent,
+            "probe-ok" => {
+                self.probe = Probe::Ok;
+                self.cloud_replied = true;
+            }
+            "probe-failed" => self.probe = Probe::Failed,
+            _ => {
+                self.awaiting = false;
+                self.cloud_replied = true;
+                self.replied = true;
+            }
+        }
+    }
+}
+
 impl Worker {
     pub fn start(profile: &super::Profile) -> Result<Worker, &'static str> {
         let exe = std::env::current_exe().map_err(|_| "cannot locate the wx2gpt executable")?;
@@ -289,34 +326,7 @@ impl Worker {
                         } else if let Some(paused) = parse_phone(&line) {
                             *lock(&p) = Some(paused);
                         } else if let Some(label) = parse_dot(&line) {
-                            let mut r = lock(&d);
-                            match label {
-                                "waiting" | "expired" => {
-                                    r.awaiting = false;
-                                    r.state = if label == "waiting" {
-                                        DotState::Waiting
-                                    } else {
-                                        DotState::Expired
-                                    };
-                                }
-                                "verified" => r.state = DotState::Verified,
-                                "accepted" => r.awaiting = true,
-                                "cloud-replied" => {
-                                    r.awaiting = false;
-                                    r.cloud_replied = true;
-                                }
-                                "probe-sent" => r.probe = Probe::Sent,
-                                "probe-ok" => {
-                                    r.probe = Probe::Ok;
-                                    r.cloud_replied = true;
-                                }
-                                "probe-failed" => r.probe = Probe::Failed,
-                                _ => {
-                                    r.awaiting = false;
-                                    r.cloud_replied = true;
-                                    r.replied = true;
-                                }
-                            }
+                            lock(&d).apply(label);
                         }
                     }
                 }
@@ -494,6 +504,28 @@ mod tests {
             assert_eq!(parse_dot(&format!("DOT {label}\n")), Some(label));
         }
         assert_eq!(parse_health("DOT verified"), None);
+    }
+
+    #[test]
+    fn a_new_subscription_never_shows_earlier_success() {
+        let mut r = DotReport::default();
+        for label in ["verified", "probe-sent", "probe-ok", "replied"] {
+            r.apply(label);
+        }
+        assert!(r.cloud_replied && r.replied && r.probe == Probe::Ok);
+        // A refresh of the live subscription keeps what was seen.
+        r.apply("verified");
+        assert!(r.replied && r.probe == Probe::Ok);
+        // Waiting for a new one, or expired: everything starts over.
+        for label in ["waiting", "expired"] {
+            let mut r = r;
+            r.apply(label);
+            assert!(!r.cloud_replied && !r.replied && !r.awaiting);
+            assert_eq!(r.probe, Probe::None);
+            r.apply("verified");
+            assert_eq!(r.state, DotState::Verified);
+            assert!(!r.cloud_replied);
+        }
     }
 
     #[test]

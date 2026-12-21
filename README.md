@@ -15,13 +15,13 @@ There’s no need to install ChatGPT on your phone or use a remote desktop. Your
 - **[Continue a conversation](#continue-a-project-conversation)** · Open a chat you shared from your Mac and ask “What was the budget for the second option?” You can also line up the next request while Codex is still working.
 - **[Get files back](#get-changes-and-files-back)** · Turn on file delivery and ask Codex to send a finished report or a screenshot to WeChat.
 - **[Get alerts](#send-mac-alerts-to-wechat)** · Connect your backup tool to wx2gpt and your Mac can message you if a backup fails.
-- **[Chat with Dot](docs/usage/dot.md)** · Ask Dot a question in WeChat. Turn on today’s message history to pick a reply and follow up. This experimental feature requires cloud setup.
+- **[Chat with Dot](docs/usage/dot.md)** · Ask Dot a question in WeChat. Turn on today’s message history to pick a reply and follow up. The app guides you through connecting it, with no commands; this feature is experimental.
 
 You can also [send photos, audio, and video from your Mac](docs/usage/share.md) after confirming on your phone.
 
 ## Install
 
-**v0.9.7 · Apple silicon · macOS 13+**
+**v0.9.8 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
