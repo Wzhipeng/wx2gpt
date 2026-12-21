@@ -35,6 +35,31 @@ pub struct Route {
     pub allow_existing_permissions: bool,
     #[serde(default)]
     pub allow_text_reply: bool,
+    /// Optional short nickname shown on the phone instead of the alias.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+pub const MAX_LABEL_CHARS: usize = 16;
+
+/// A short local nickname: one line of plain text without paths, IDs or
+/// secrets, at most 16 characters.
+pub fn valid_label(label: &str) -> bool {
+    let n = label.chars().count();
+    (1..=MAX_LABEL_CHARS).contains(&n)
+        && label.trim() == label
+        && !label.starts_with('/')
+        && crate::redaction::label_is_clean(label)
+}
+
+impl Route {
+    pub(super) fn grant(&self) -> super::GrantRef<'_> {
+        super::GrantRef {
+            alias: &self.alias,
+            id: self.thread_id.as_deref(),
+            replies: self.allow_text_reply,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -78,6 +103,11 @@ pub fn validate(cfg: &Config, canon: &dyn Fn(&str) -> Option<String>) -> Result<
         let a = &r.alias;
         if !aliases.insert(a.clone()) {
             return Err(format!("route {a}: duplicate alias"));
+        }
+        if r.label.as_deref().is_some_and(|l| !valid_label(l)) {
+            return Err(format!(
+                "route {a}: label must be 1-{MAX_LABEL_CHARS} plain characters without paths or IDs"
+            ));
         }
         if !r.cwd.starts_with('/') || canon(&r.cwd).as_deref() != Some(r.cwd.as_str()) {
             return Err(format!(

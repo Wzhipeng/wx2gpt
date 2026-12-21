@@ -111,7 +111,116 @@ fn redact(token: &str) -> Cow<'_, str> {
     }
 }
 
+/// Chinese punctuation that ends a path or a value written inside a sentence.
+fn is_cjk_punct(c: char) -> bool {
+    matches!(
+        c,
+        '，' | '。'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '、'
+            | '（'
+            | '）'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | '【'
+            | '】'
+            | '《'
+            | '》'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+    )
+}
+
+/// Full-width letters, digits and symbols read as their ASCII forms.
+fn narrow(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        _ => c,
+    }
+}
+
+/// Masks each ASCII run of a word separately, so a path or key written
+/// straight after Chinese text ("日志见/tmp/x/a.png，") is still found. A
+/// path takes the rest of the word up to Chinese punctuation, so folder
+/// and file names in Chinese ("/Users/测试用户/报告.pdf") go with it.
+fn mask_word(word: &str) -> Cow<'_, str> {
+    if word.is_ascii() {
+        return redact(word);
+    }
+    let mut out = String::with_capacity(word.len());
+    let mut changed = false;
+    let mut rest = word;
+    while let Some(first) = rest.chars().next() {
+        let ascii = first.is_ascii();
+        let end = rest
+            .find(|c: char| c.is_ascii() != ascii)
+            .unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        rest = after;
+        if !ascii {
+            out.push_str(run);
+        } else if is_path(run.trim_matches(EDGE_PUNCT)) {
+            out.push_str("[path]");
+            changed = true;
+            rest = &rest[rest.find(is_cjk_punct).unwrap_or(rest.len())..];
+        } else {
+            let masked = redact(run);
+            changed |= masked != run;
+            out.push_str(&masked);
+        }
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(word)
+    }
+}
+
+/// A Chinese credential label's value: everything up to the next space or
+/// separator. It is a credential if it has at least four ASCII or
+/// full-width letters, digits or symbols ("示例Test23456", "１２３４５６");
+/// words alone ("已重置") are a status, not a value.
+fn credential_value(value: &str) -> bool {
+    value
+        .chars()
+        .map(narrow)
+        .take_while(|c| {
+            !c.is_whitespace() && !is_cjk_punct(*c) && !matches!(c, ',' | ';' | '"' | '\'')
+        })
+        .filter(char::is_ascii_graphic)
+        .count()
+        >= 4
+}
+
 pub const WITHHELD: &str = "[reply withheld: it may contain a credential]";
+/// Chinese credential labels. Only an assigned value with letters or
+/// digits counts, so "密码：已重置" or "密码错误" stay readable.
+const SECRET_KEYS_ZH: [&str; 8] = [
+    "密码",
+    "密钥",
+    "令牌",
+    "验证码",
+    "口令",
+    "私钥",
+    "授权码",
+    "秘钥",
+];
+/// Addresses that are themselves credentials.
+const SECRET_URLS: [&str; 6] = [
+    "hooks.slack.com/",
+    "/api/webhooks/",
+    "x-amz-signature=",
+    "x-amz-credential=",
+    "/cgi-bin/webhook/",
+    "open.feishu.cn/open-apis/bot/",
+];
 const QUERY_KEYS: [&str; 14] = [
     "token=",
     "api_key=",
@@ -133,8 +242,27 @@ const QUERY_KEYS: [&str; 14] = [
 /// entirely instead of being partially redacted.
 pub fn high_risk(text: &str) -> bool {
     let lower = text.to_lowercase();
-    if lower.contains("-----begin") || QUERY_KEYS.iter().any(|k| lower.contains(k)) {
+    if lower.contains("-----begin")
+        || QUERY_KEYS.iter().any(|k| lower.contains(k))
+        || SECRET_URLS.iter().any(|k| lower.contains(k))
+    {
         return true;
+    }
+    // "密码：CASE77777", "令牌 = abcd1234", "验证码：１２３４５６": a Chinese
+    // label, an assignment and a value (see `credential_value`).
+    for key in SECRET_KEYS_ZH {
+        for (i, _) in text.match_indices(key) {
+            let rest = text[i + key.len()..]
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`'));
+            let Some(after) = rest.strip_prefix([':', '=', '\u{ff1a}', '\u{ff1d}']) else {
+                continue;
+            };
+            let value = after
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
+            if credential_value(value) {
+                return true;
+            }
+        }
     }
     // Credentials can appear in URL user info, including non-HTTP connection strings.
     if lower.split_whitespace().any(|word| {
@@ -198,22 +326,29 @@ pub fn high_risk(text: &str) -> bool {
 
 /// True if `reply` would mask any word as a path, ID or secret.
 pub fn needs_masking(text: &str) -> bool {
-    text.split_whitespace().any(|word| redact(word) != word)
+    text.split_whitespace().any(|word| mask_word(word) != word)
 }
 
 /// Sanitizes any text before it is sent to WeChat.
 pub fn reply(text: &str) -> String {
+    screened(text).map_or_else(|| WITHHELD.to_owned(), |s| cap(&s))
+}
+
+/// Removes invisible characters and masks paths, IDs and secrets, without
+/// shortening. `None` if the text looks like it carries a credential and
+/// must be withheld as a whole.
+pub fn screened(text: &str) -> Option<String> {
     let cleaned: String = text.chars().filter(|c| !is_invisible(*c)).collect();
     if high_risk(&cleaned) {
-        return WITHHELD.to_owned();
+        return None;
     }
     let mut out = String::with_capacity(cleaned.len());
     for piece in cleaned.split_inclusive(char::is_whitespace) {
         let token = piece.trim_end_matches(char::is_whitespace);
-        out.push_str(&redact(token));
+        out.push_str(&mask_word(token));
         out.push_str(&piece[token.len()..]);
     }
-    cap(&out)
+    Some(out)
 }
 
 /// Truncates to `max` characters (never splits a code point).
@@ -368,6 +503,48 @@ mod tests {
         assert!(reply("aGVsbG8gd29ybGQgdGhpcyBpcyBsb25nIDEyMzQ1Ng==").contains("[secret]"));
         assert_eq!(reply("WX-A-LIME-0a1b2c3d"), "WX-A-LIME-0a1b2c3d");
         assert_eq!(reply("a\u{202E}b\u{0007}c\n"), "abc\n");
+    }
+
+    #[test]
+    fn finds_paths_and_labels_next_to_chinese_text() {
+        assert_eq!(
+            reply("日志见/tmp/CASE55555/preview.png，已生成。"),
+            "日志见[path]，已生成。"
+        );
+        assert_eq!(
+            reply("诊断文件在~/Downloads/CASE66666/app.log"),
+            "诊断文件在[path]"
+        );
+        for leak in [
+            "密码：CASE77777",
+            "数据库密码 = CASE77777",
+            "验证码: 482913",
+            "令牌：\"abcd1234\"",
+            "通知地址 https://hooks.slack.com/services/T0/B0/CASE",
+            "https://bucket.invalid/o?X-Amz-Signature=CASE",
+            "密码：示例Test23456",
+            "验证码：１２３４５６",
+            "口令＝ＡＢＣＤ１２３４。",
+        ] {
+            assert_eq!(reply(leak), WITHHELD, "{leak}");
+        }
+        for ok in [
+            "截止 12/15 完成",
+            "改了 src/main.rs 和 release_2026_12.txt",
+            "2 ** 3 = 8",
+            "密码错误时会提示重新输入。",
+            "密码：已重置，请重新登录。",
+            "修改了 src/gateway/copy/answer.rs。",
+            "密码：已重置，请重新登录。验证码：已发送。",
+        ] {
+            assert_eq!(reply(ok), ok, "{ok}");
+        }
+        // A path keeps going through Chinese folder and file names.
+        assert_eq!(reply("/Users/测试用户/私人/付款申请.pdf"), "[path]");
+        assert_eq!(
+            reply("日志见/tmp/用户/CASEabcdef/报告数据.png。请查看"),
+            "日志见[path]。请查看"
+        );
     }
 
     #[test]

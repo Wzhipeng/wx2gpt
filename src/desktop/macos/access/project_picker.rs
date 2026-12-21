@@ -12,10 +12,11 @@ use crate::codex::projects::{
     list_projects, list_threads_in, project_thread_ok, read_account_tag, root_is_unique,
 };
 use crate::codex::Connection;
-use crate::desktop::{self, Profile};
+use crate::desktop::{self, NewProject, Profile};
 use crate::gateway::config;
 use crate::redaction;
 
+use super::grant_options::{self, OptionFields};
 use super::projects::{alias_field, replies_checkbox};
 use super::search::Entry;
 use crate::desktop::macos::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
@@ -212,7 +213,8 @@ impl Controller {
 
     fn project_dialog(&self, catalog: ProjectCatalog, before: &Profile) {
         let mtm = self.mtm();
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 166.));
+        let height = 166. + super::grant_options::ROW_HEIGHT;
+        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., height));
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&ns("Share a Codex project"));
         let mut intro = tr("WeChat can list, continue and create conversations in the project you choose. By default WeChat receives status only.").to_owned();
@@ -238,15 +240,17 @@ impl Controller {
             .collect();
         let below = self.install_picker(
             &view,
-            166.,
+            height,
             entries,
             "Search by project or folder name",
             review,
         );
         let alias = alias_field(mtm, below - 26.);
         let text_replies = replies_checkbox(mtm, below - 58.);
+        let options = OptionFields::new(mtm, below - 90.);
         view.addSubview(&alias);
         view.addSubview(&text_replies);
+        options.add_to(&view);
         alert.setAccessoryView(Some(&view));
         let action = self.run_modal(&alert);
         let choice = self.take_picker_choice();
@@ -271,6 +275,13 @@ impl Controller {
             self.alert("Choose another alias", "Use a unique alias starting with a lowercase letter. Leave it empty for an automatic suggestion.", false);
             return;
         }
+        let options = match options.read() {
+            Ok(options) => options,
+            Err(why) => {
+                self.alert("Choose another nickname", why, false);
+                return;
+            }
+        };
         let text = text_replies.state() == STATE_ON;
         let mode = if text {
             "Filtered text replies"
@@ -287,6 +298,11 @@ impl Controller {
             tr("FUTURE conversations in this folder will be reachable too. Every conversation keeps its full Codex permissions, including any tools and file writes. Status-only mode still runs the task."),
             tr("WeChat can also create new read-only conversations here and rename conversations after a confirmation."),
         );
+        if let Some(summary) =
+            grant_options::grant_note(options.label.as_deref(), options.expires_ms)
+        {
+            description.push_str(&format!("\n\n{summary}"));
+        }
         let overlapping = before.overlapping_grants(&choice.root);
         if !overlapping.is_empty() {
             description.push_str("\n\n");
@@ -304,14 +320,13 @@ impl Controller {
         }
         let account = catalog.account.clone();
         self.change_access(before, "Share this project?", &description, |store| {
-            store.add_project_grant(
-                &name,
-                &choice.id,
-                &choice.root,
-                &choice.name,
-                text,
-                &account,
-            )
+            let project = NewProject {
+                id: &choice.id,
+                root: &choice.root,
+                name: &choice.name,
+                codex_account: &account,
+            };
+            store.add_project_grant(&name, &project, text, &options)
         });
     }
 

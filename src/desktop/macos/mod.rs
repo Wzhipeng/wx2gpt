@@ -217,6 +217,26 @@ define_class!(
             self.copy_dot_command();
         }
 
+        #[unsafe(method(resumeForwarding:))]
+        fn resume_forwarding_action(&self, _sender: Option<&AnyObject>) {
+            self.resume_forwarding();
+        }
+
+        #[unsafe(method(editMacName:))]
+        fn edit_mac_name_action(&self, _sender: Option<&AnyObject>) {
+            self.edit_mac_name();
+        }
+
+        #[unsafe(method(editNotifyLimits:))]
+        fn edit_notify_limits_action(&self, _sender: Option<&AnyObject>) {
+            self.edit_notify_limits();
+        }
+
+        #[unsafe(method(toggleDotExcerpts:))]
+        fn toggle_dot_excerpts_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_dot_excerpts();
+        }
+
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.on_tick();
@@ -445,6 +465,32 @@ impl Controller {
         }
     }
 
+    /// Saves a pause or resume the worker reported, so a restart keeps it.
+    fn poll_phone_pause(&self) {
+        let report = self
+            .core()
+            .worker
+            .as_ref()
+            .and_then(Worker::take_phone_report);
+        if let Some(paused) = report {
+            if self.meta().dispatch_paused != paused {
+                let saved = self.core().desktop.set_dispatch_paused(paused);
+                self.report(saved);
+                self.refresh_menu(true);
+            }
+        }
+    }
+
+    /// Resumes forwarding: saved first, then the running worker is told.
+    fn resume_forwarding(&self) {
+        let saved = self.core().desktop.set_dispatch_paused(false);
+        self.report(saved);
+        if let Some(worker) = self.core_mut().worker.as_mut() {
+            worker.send_resume();
+        }
+        self.refresh_menu(true);
+    }
+
     fn on_tick(&self) {
         if self.ivars().in_modal.get() {
             return;
@@ -459,6 +505,7 @@ impl Controller {
                 self.start_worker();
             }
         }
+        self.poll_phone_pause();
         self.poll_check();
         self.restore_copy_button(false);
         self.poll_pairing();

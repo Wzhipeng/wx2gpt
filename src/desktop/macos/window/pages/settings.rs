@@ -7,6 +7,7 @@ use objc2_app_kit::{NSColor, NSView};
 
 use super::super::controls::{caption, paragraph, rect, rule, text, tile};
 use super::super::layout::Layout;
+use crate::desktop::macos::settings::preferences::limits_summary;
 use crate::desktop::macos::{localization, tr, Controller};
 use crate::desktop::Profile;
 use crate::gateway::Timing;
@@ -82,7 +83,19 @@ impl Controller {
             tr("Saved on this Mac. Changing access restarts the connection."),
             &[],
         );
-        let mut items = vec![
+        let mut items = Vec::new();
+        if profile.dispatch_paused {
+            items.push(Item::Group("Forwarding paused"));
+            items.push(Item::Button {
+                icon: "pause.circle",
+                title: "Paused from WeChat",
+                hint: tr("Messages are not forwarded until you resume here.").to_owned(),
+                label: "Resume forwarding",
+                action: sel!(resumeForwarding:),
+                tag: 0,
+            });
+        }
+        items.extend([
             Item::Group("This Mac"),
             Item::Switch {
                 icon: "person.crop.circle",
@@ -107,6 +120,17 @@ impl Controller {
                 action: sel!(toggleKeepAwake:),
                 on: profile.keep_awake,
                 enabled: true,
+            },
+            Item::Button {
+                icon: "laptopcomputer",
+                title: "Name on the phone",
+                hint: profile
+                    .mac_label
+                    .clone()
+                    .unwrap_or_else(|| tr("Not set. Shown by 检查 (check).").to_owned()),
+                label: "Change…",
+                action: sel!(editMacName:),
+                tag: 0,
             },
             Item::Group("WeChat"),
             Item::Switch {
@@ -133,8 +157,16 @@ impl Controller {
                 on: profile.notifications,
                 enabled: paired,
             },
-        ];
+        ]);
         if profile.notifications {
+            items.push(Item::Button {
+                icon: "bell.slash",
+                title: "Notification limits",
+                hint: limits_summary(&profile.notify_policy),
+                label: "Change…",
+                action: sel!(editNotifyLimits:),
+                tag: 0,
+            });
             items.push(Item::Button {
                 icon: "terminal",
                 title: "Test from Terminal",
@@ -215,7 +247,7 @@ impl Controller {
                         rule(&doc, rect(text_x, y + ROW, width - text_x - 14., 1.));
                     }
                     first_in_group = false;
-                    let button_w = 124.;
+                    let button_w = 140.;
                     let text_w = control_x - button_w - 14. - text_x;
                     tile(&doc, icon, 18., y + 11., &NSColor::systemMintColor());
                     text(

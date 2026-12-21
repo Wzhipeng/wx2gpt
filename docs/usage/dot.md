@@ -34,6 +34,21 @@ None of these claims that your Tunnel or Dot account is configured correctly.
 - One subscription at a time, bound to the paired owner. A refresh must use the same callback before it expires. Another callback cannot replace or remove it. To change it, turn Dot off and on.
 - Events are sent once and never retried. A request that did not get a 2xx answer is dropped and you are told.
 
+### Today's messages (opt-in)
+
+On the **Dot** page, **Remember today's Dot messages** keeps a short excerpt of
+each Dot reply this Mac forwarded today, in memory only: at most 20, each cut
+short and screened like any reply. They are cleared at local midnight, when
+the switch is turned off, when Dot disconnects and when wx2gpt restarts. The
+list covers only Dot replies this Mac forwarded, never other Dot or cloud
+conversations.
+
+On the phone, `今日消息` (`dot inbox`) lists them, a number previews one
+(nothing is sent), and `追问` (`follow up`) sends your next messages to Dot,
+each quoting that excerpt. Dot replies that are too long or look like they
+hold a credential point you to Dot, not Codex. While forwarding is paused,
+Dot replies say only that a reply came.
+
 ### Security
 
 - Callbacks must be `https://` on `openai.com` or `chatgpt.com` (or their subdomains), on the default port, with no user info or fragment. Every DNS answer must be a public address; the connection is pinned to those addresses. No proxy, no redirects, no retries, 10 s timeouts.

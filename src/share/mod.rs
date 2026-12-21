@@ -16,7 +16,7 @@ const LIFETIME: Duration = Duration::from_secs(300);
 pub fn run(binding: &str, files: &[&str]) -> Result<(), String> {
     let bundle = Bundle::read(files)?;
     match binding {
-        "--legacy" => offer(wechat::load_account()?, bundle).map_err(str::to_owned),
+        "--legacy" => offer(Arc::new(wechat::load_account()?), bundle).map_err(str::to_owned),
         #[cfg(target_os = "macos")]
         "--desktop" => {
             use crate::desktop::{Keychain, ProfileStore};
@@ -82,9 +82,9 @@ fn wait_for_owner(client: &Client, expected: &str) -> Result<Inbound, &'static s
     Err("share expired without a matching owner request")
 }
 
-fn offer(account: Account, bundle: Bundle) -> Result<(), &'static str> {
+fn offer(account: Arc<Account>, bundle: Bundle) -> Result<(), &'static str> {
     let _lock = BindingLock::acquire(&checkpoint::account_tag(&account.bot))?;
-    let client = Client::new(Arc::new(account))?;
+    let client = Client::new(account.clone())?;
     let code = platform::hex(&platform::random::<8>()?);
     let request = wait_for_owner(&client, &format!("/receive {code}"))?;
     // The code is generated once per process and is consumed before any upload.

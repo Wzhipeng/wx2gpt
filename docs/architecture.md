@@ -41,10 +41,27 @@ Only authorized titles and paths appear in the conversation list. Access decisio
    | [Dot events](../src/dot/events/) | Opt-in desktop Dot. A verified webhook subscription receives one signed `wx.requested` event per `/dot`; one `wx_reply` answers it. |
    | [Local Dot](../src/dot/) | The optional CLI bridge keeps requests in memory. Its local socket and MCP adapter allow one answer per fetched request. |
 
-   Plain words and numbers go through the phone state machine first:
-   [phone/mod.rs](../src/gateway/phone/mod.rs) holds menus, prompts and the
-   selection with wall and monotonic timestamps and no I/O, and
-   [phone/menu.rs](../src/gateway/phone/menu.rs) renders and delivers them.
+   Plain words and numbers go through the phone layer first:
+
+   | Piece | Role |
+   | --- | --- |
+   | [intake.rs](../src/gateway/intake.rs) | Numbers each received batch. A choice only counts for text from a later batch, written after its menu was confirmed. |
+   | [phone/intent.rs](../src/gateway/phone/intent.rs) | The Chinese and English word list (`切换`, `只问`, `原文：` …). |
+   | [phone/state.rs](../src/gateway/phone/state.rs) | Selection, pause, menus, one-message forms, recents, favorites and the hold after a late result. Pure, with wall and monotonic timestamps and no I/O. |
+   | [phone/numbering.rs](../src/gateway/phone/numbering.rs), [catalog.rs](../src/gateway/phone/catalog.rs) | Numbers never reused across overlapping menus; name search. |
+   | [phone/nav.rs](../src/gateway/phone/nav.rs) | Offering, choosing, switching and refusing. A failed navigation pauses. |
+   | [words.rs](../src/gateway/phone/words.rs), [lists.rs](../src/gateway/phone/lists.rs), [edits.rs](../src/gateway/phone/edits.rs), [reports.rs](../src/gateway/phone/reports.rs), [forms.rs](../src/gateway/phone/forms.rs), [views.rs](../src/gateway/phone/views.rs) | One file per kind of action: words, lists and pages, new and rename, tasks and today, one-message inputs, and the texts. |
+   | [copy/](../src/gateway/copy/) | The one formatter for every phone message: source and state, blank line, result, one next step. Answers are screened before they are shortened. |
+   | [tasks/](../src/gateway/tasks/) | In-memory task book for `任务` and `今日`. |
+   | [forward.rs](../src/gateway/forward.rs), [dot_link.rs](../src/gateway/dot_link.rs), [health.rs](../src/gateway/health.rs) | Sending text and results, Dot, and `检查` / `暂停`. |
+
+   [ports.rs](../src/gateway/ports.rs) is the seam for tests: the outbox,
+   the Codex runner and `Access`, which rechecks the binding and each grant
+   (end date and reply mode) live. The worker remembers an access revision
+   when it starts; if the saved settings change, it stops all sends and
+   reports `access-changed`. Every write to Codex passes `write_gate` right
+   before it, after any blocking read. [tests/](../src/gateway/tests/) runs
+   whole phone conversations against fakes.
 4. [Codex](../src/codex/) owns the process connection, inventory, protocol
    checks and turn correlation. [projects.rs](../src/codex/projects.rs)
    parses projects, the account tag and project thread scope. Route policy
@@ -94,7 +111,8 @@ does not attest that a phone displayed or played the item.
 | Add a chat command | [Grammar](../src/gateway/commands.rs) and [dispatch](../src/gateway/dispatch.rs) | [Command guide](usage/commands.md) and route selection tests |
 | Adjust grant policy | [Owner grants](../src/desktop/profile/grants.rs) | [Worker setup](../src/desktop/profile/mod.rs) and [CLI validation](../src/gateway/config.rs) |
 | Change timing or request following | [Timing](../src/gateway/timing.rs) and [phone state](../src/gateway/phone/mod.rs) | Idle, expiry and `Follow` tests, [Mac timing dialog](../src/desktop/macos/settings/timing.rs) |
-| Change phone menus | [Phone state](../src/gateway/phone/mod.rs) and [menu](../src/gateway/phone/menu.rs) | [Command guide](usage/commands.md) and [phone state tests](../src/gateway/phone/tests.rs) |
+| Change phone words or menus | [Words](../src/gateway/phone/intent.rs), [state](../src/gateway/phone/state.rs) and the action files beside it | [Command guide](usage/commands.md), [phone state tests](../src/gateway/phone/tests.rs) and [flow tests](../src/gateway/tests/flows.rs) |
+| Change phone wording | [copy/](../src/gateway/copy/) and [phone/views.rs](../src/gateway/phone/views.rs) | [Copy tests](../src/gateway/copy/tests.rs) and the Mac [guide page](../src/desktop/macos/window/pages/guide.rs) |
 | Change local notifications | [Filter](../src/notify/message.rs), [limits](../src/notify/limits.rs), [service](../src/notify/service.rs) | [Notifications guide](usage/notifications.md) and [notify tests](../src/notify/tests.rs) |
 | Change Dot events | [Service](../src/dot/events/mod.rs), [webhook](../src/dot/events/webhook.rs), [MCP](../src/dot/events/mcp.rs) | [Dot guide](usage/dot.md) and events tests (fake transport) |
 | Change a menu item, page or dialog | [AppKit controller and views](../src/desktop/macos/) | [Layout tests](../src/desktop/macos/window/layout.rs), [worker lifecycle](../src/desktop/worker.rs) and [desktop guide](usage/desktop.md) |

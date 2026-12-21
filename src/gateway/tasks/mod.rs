@@ -1,0 +1,225 @@
+//! Bounded task records for the phone: who it was for, how it was sent,
+//! its state and times. Never a message body or an answer. Daily counts
+//! cover only this run of the gateway, and say since when.
+
+#[cfg(test)]
+mod tests;
+pub(super) mod views;
+
+use std::collections::VecDeque;
+
+use super::copy::Outcome;
+
+pub(super) const MAX_TASKS: usize = 50;
+
+/// How a request was addressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Via {
+    /// Plain text to the selected or default conversation.
+    Selected,
+    /// "只问" or a held message: one message elsewhere.
+    Once,
+    /// A slash command naming the conversation.
+    Command,
+    /// The first message of a new conversation.
+    New,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum State {
+    /// Being handed to Codex.
+    Submitted,
+    /// Codex acknowledged it in the conversation's queue.
+    Queued,
+    /// Its own turn is known to be running.
+    Running,
+    Succeeded,
+    Failed,
+    Stopped,
+    /// Nothing reached Codex.
+    Refused,
+    /// It may have reached Codex; the result is not known.
+    Unknown,
+}
+
+impl State {
+    pub fn finished(self) -> bool {
+        !matches!(self, State::Submitted | State::Queued | State::Running)
+    }
+
+    pub fn of(outcome: &Outcome) -> State {
+        match outcome {
+            Outcome::Answer(_)
+            | Outcome::Done
+            | Outcome::Withheld
+            | Outcome::NoAnswer
+            | Outcome::Ambiguous
+            | Outcome::Renamed => State::Succeeded,
+            Outcome::Failed => State::Failed,
+            Outcome::Stopped => State::Stopped,
+            Outcome::Unknown(_) => State::Unknown,
+            Outcome::NotSent(_) => State::Refused,
+        }
+    }
+}
+
+/// A turn code and its route, shown only in the task's detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Control {
+    pub alias: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Task {
+    pub id: u64,
+    /// The safe label of the conversation.
+    pub label: String,
+    pub via: Via,
+    pub state: State,
+    /// Unix seconds.
+    pub submitted: u64,
+    pub updated: u64,
+    pub control: Option<Control>,
+}
+
+/// Finished tasks per state for one local day.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    pub succeeded: u32,
+    pub failed: u32,
+    pub stopped: u32,
+    pub refused: u32,
+    pub unknown: u32,
+}
+
+impl Counts {
+    fn add(&mut self, state: State) {
+        match state {
+            State::Succeeded => self.succeeded += 1,
+            State::Failed => self.failed += 1,
+            State::Stopped => self.stopped += 1,
+            State::Refused => self.refused += 1,
+            State::Unknown => self.unknown += 1,
+            State::Submitted | State::Queued | State::Running => {}
+        }
+    }
+}
+
+/// Today's numbers and what they cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Summary {
+    pub counts: Counts,
+    pub active: usize,
+    /// When the gateway started, if that was today: earlier work today is
+    /// not counted.
+    pub started_today: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) struct TaskBook {
+    tasks: VecDeque<Task>,
+    next_id: u64,
+    started: u64,
+    /// The local day the gateway started on.
+    started_day: Option<i64>,
+    /// The local day `today` counts.
+    day: Option<i64>,
+    today: Counts,
+}
+
+impl TaskBook {
+    /// `started`: Unix seconds when the gateway started, on local day
+    /// `started_day`.
+    pub fn new(started: u64, started_day: Option<i64>) -> TaskBook {
+        TaskBook {
+            tasks: VecDeque::new(),
+            next_id: 1,
+            started,
+            started_day,
+            day: started_day,
+            today: Counts::default(),
+        }
+    }
+
+    pub fn begin(&mut self, label: String, via: Via, now: u64) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        if self.tasks.len() >= MAX_TASKS {
+            // Drop the oldest finished one; keep running ones listed.
+            match self.tasks.iter().rposition(|t| t.state.finished()) {
+                Some(i) => {
+                    self.tasks.remove(i);
+                }
+                None => {
+                    self.tasks.pop_back();
+                }
+            }
+        }
+        self.tasks.push_front(Task {
+            id,
+            label,
+            via,
+            state: State::Submitted,
+            submitted: now,
+            updated: now,
+            control: None,
+        });
+        id
+    }
+
+    fn task(&mut self, id: u64) -> Option<&mut Task> {
+        self.tasks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Moves a task forward. A finished task never changes again.
+    pub fn set(&mut self, id: u64, state: State, now: u64, day: Option<i64>) {
+        let Some(task) = self.task(id) else {
+            return;
+        };
+        if task.state.finished() {
+            return;
+        }
+        task.state = state;
+        task.updated = now;
+        if state.finished() {
+            task.control = None;
+            self.roll_day(day);
+            self.today.add(state);
+        }
+    }
+
+    pub fn set_control(&mut self, id: u64, control: Option<Control>) {
+        if let Some(task) = self.task(id) {
+            if !task.state.finished() {
+                task.control = control;
+            }
+        }
+    }
+
+    /// `day`: the local calendar day number, compared as a whole.
+    fn roll_day(&mut self, day: Option<i64>) {
+        if day != self.day {
+            self.day = day;
+            self.today = Counts::default();
+        }
+    }
+
+    /// Newest first.
+    pub fn list(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.iter()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Task> {
+        self.tasks.iter().find(|t| t.id == id)
+    }
+
+    pub fn summary(&mut self, day: Option<i64>) -> Summary {
+        self.roll_day(day);
+        Summary {
+            counts: self.today,
+            active: self.tasks.iter().filter(|t| !t.state.finished()).count(),
+            started_today: (day.is_some() && day == self.started_day).then_some(self.started),
+        }
+    }
+}

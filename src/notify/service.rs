@@ -17,9 +17,11 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::limits::{Limiter, Verdict};
-use super::message::{self, Reject};
+use super::limits::{Limiter, Policy, Verdict};
+use super::message::{self, Kind, Reject};
+use crate::gateway::PhoneLanguage;
 use crate::platform::ipc::read_complete_line;
+use crate::platform::local_time::LocalTime;
 use crate::platform::{self, lock, private_fs};
 use crate::wechat::Delivery;
 
@@ -31,9 +33,14 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longer than one WeChat send (30 s) plus a queued one.
 pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(75);
 
-/// Rechecks the opt-in and the binding before every request.
+/// Rechecks the opt-in, the binding and the saved limits before every
+/// request. `None` means notifications are off.
 pub trait Gate: Send + Sync {
-    fn allowed(&self) -> bool;
+    fn policy(&self) -> Option<Policy>;
+
+    fn allowed(&self) -> bool {
+        self.policy().is_some()
+    }
 }
 
 /// Sends one text to the paired owner. Never retried.
@@ -50,6 +57,7 @@ impl Sender for crate::wechat::Client {
 pub struct Service {
     gate: Arc<dyn Gate>,
     sender: Arc<dyn Sender>,
+    lang: PhoneLanguage,
     limiter: Mutex<Limiter>,
 }
 
@@ -58,15 +66,17 @@ fn error(code: &str) -> Value {
 }
 
 impl Service {
-    pub fn new(gate: Arc<dyn Gate>, sender: Arc<dyn Sender>) -> Service {
+    pub fn new(gate: Arc<dyn Gate>, sender: Arc<dyn Sender>, lang: PhoneLanguage) -> Service {
         Service {
             gate,
             sender,
+            lang,
             limiter: Mutex::new(Limiter::default()),
         }
     }
 
-    /// `{"op":"check"}` or `{"op":"send","source":null|"Label","text":"…"}`.
+    /// `{"op":"check"}` or
+    /// `{"op":"send","source":null|"Label","kind":"info|alert|recovered","text":"…"}`.
     /// Extra keys are rejected. Responses carry only fixed codes.
     pub fn handle(&self, line: &[u8], now: u64) -> Value {
         let Ok(Value::Object(req)) = serde_json::from_slice::<Value>(line) else {
@@ -80,37 +90,46 @@ impl Service {
                     error("off")
                 }
             }
-            Some("send") if req.len() == 3 => {
+            Some("send") if req.len() == 4 => {
                 let source = match req.get("source") {
                     Some(Value::Null) => None,
                     Some(Value::String(s)) => Some(s.as_str()),
                     _ => return error("bad_request"),
                 };
-                let Some(text) = req.get("text").and_then(Value::as_str) else {
+                let kind = req
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(Kind::from_code);
+                let (Some(kind), Some(text)) = (kind, req.get("text").and_then(Value::as_str))
+                else {
                     return error("bad_request");
                 };
-                self.send(source, text, now)
+                self.send(source, kind, text, now)
             }
             _ => error("bad_request"),
         }
     }
 
-    fn send(&self, source: Option<&str>, text: &str, now: u64) -> Value {
+    fn send(&self, source: Option<&str>, kind: Kind, text: &str, now: u64) -> Value {
         let notice = match message::prepare(source, text.as_bytes()) {
             Ok(notice) => notice,
             Err(reject) => return error(reject.code()),
         };
         // One send at a time, so limits hold for concurrent callers.
         let mut limiter = lock(&self.limiter);
-        if !self.gate.allowed() {
+        let Some(policy) = self.gate.policy() else {
             return error("off");
+        };
+        if kind != Kind::Alert && policy.quiet_at(LocalTime::at(now / 1000).map(|t| t.minute)) {
+            return error(Verdict::Quiet.code());
         }
-        let digest: [u8; 32] = Sha256::digest(notice.text.as_bytes()).into();
-        match limiter.check(&digest, now) {
+        let digest = digest(kind, &notice);
+        match limiter.check(&digest, now, policy.hourly_cap) {
             Verdict::Allow => {}
             other => return error(other.code()),
         }
-        let delivery = self.sender.send(&notice.text);
+        let repeats = limiter.take_repeats(&digest);
+        let delivery = self.sender.send(&notice.render(kind, self.lang, repeats));
         let blocks_repeat = delivery != Delivery::Failed;
         limiter.record(blocks_repeat.then_some(digest), now);
         match delivery {
@@ -119,6 +138,17 @@ impl Service {
             Delivery::Failed => error("failed"),
         }
     }
+}
+
+/// Identity of a notification for duplicates: kind, source and body.
+fn digest(kind: Kind, notice: &message::Notice) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(kind.code().as_bytes());
+    h.update([0]);
+    h.update(notice.source.as_deref().unwrap_or_default().as_bytes());
+    h.update([0]);
+    h.update(notice.body.join("\n").as_bytes());
+    h.finalize().into()
 }
 
 /// Removes the socket file when the worker stops.

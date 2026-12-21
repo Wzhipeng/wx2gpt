@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::platform;
 use crate::wechat::checkpoint::CheckpointStore;
-use crate::wechat::{self, Client, Inbound, PollError};
+use crate::wechat::{self, Client, PollError};
 
+use super::intake::{Arrival, Envelope, Intake};
 use super::runtime::{health, stopping};
 
 const POLL_TIMEOUT: Duration = Duration::from_secs(45);
@@ -29,12 +30,13 @@ fn sleep_unless_stopping(d: Duration) {
     }
 }
 
-/// Long-poller: validate, claim durably with the next cursor, then hand off.
+/// Long-poller: validate, claim durably with the next cursor, then hand off
+/// with the number of the batch that held each message.
 pub(super) fn poll_loop(
     client: &Client,
     mut store: CheckpointStore,
-    tx: &SyncSender<Inbound>,
-    started: u64,
+    tx: &SyncSender<Envelope>,
+    (intake, started): (&Intake, u64),
 ) -> &'static str {
     let account = client.account();
     let mut business_errors = 0;
@@ -61,6 +63,7 @@ pub(super) fn poll_loop(
                 business_errors = 0;
                 set_online(true, &mut online);
                 let now = platform::now_ms();
+                let received = intake.received(now);
                 let claimed = |k: &str| store.is_claimed(k);
                 let mut batch = wechat::select_new(
                     &updates.msgs,
@@ -86,7 +89,11 @@ pub(super) fn poll_loop(
                     }
                 }
                 for (_, message) in batch {
-                    if stopping() || tx.send(message).is_err() {
+                    let arrival = Arrival {
+                        batch: received,
+                        created_ms: message.create_ms,
+                    };
+                    if stopping() || tx.send(Envelope { message, arrival }).is_err() {
                         return "stopped";
                     }
                 }

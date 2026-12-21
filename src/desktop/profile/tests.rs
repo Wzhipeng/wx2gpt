@@ -1,7 +1,7 @@
-use super::grants::suggest_alias;
+use super::grants::{suggest_alias, Expiry, GrantOptions};
 use super::*;
-use crate::platform::lock;
 use crate::platform::private_fs::testdir::TempDir;
+use crate::platform::{self, lock};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -37,7 +37,13 @@ fn pairing_isolation_and_forget() {
     let s = MemSecrets::default();
     assert!(d.worker_setup(&s).is_err());
     assert!(d
-        .add_grant("web", "11111111-1111-4111-8111-111111111111", "/", false)
+        .add_grant(
+            "web",
+            "11111111-1111-4111-8111-111111111111",
+            "/",
+            false,
+            &GrantOptions::default()
+        )
         .is_err());
 
     d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
@@ -56,23 +62,48 @@ fn pairing_isolation_and_forget() {
         .is_err());
 
     let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
-    d.add_grant("web", "11111111-1111-4111-8111-111111111111", &cwd, false)
-        .unwrap();
+    d.add_grant(
+        "web",
+        "11111111-1111-4111-8111-111111111111",
+        &cwd,
+        false,
+        &GrantOptions::default(),
+    )
+    .unwrap();
     assert!(d
-        .add_grant("safe", "22222222-2222-4222-8222-222222222222", &cwd, false)
+        .add_grant(
+            "safe",
+            "22222222-2222-4222-8222-222222222222",
+            &cwd,
+            false,
+            &GrantOptions::default()
+        )
         .is_err());
     assert!(d
-        .add_grant("web", "22222222-2222-4222-8222-222222222222", &cwd, false)
+        .add_grant(
+            "web",
+            "22222222-2222-4222-8222-222222222222",
+            &cwd,
+            false,
+            &GrantOptions::default()
+        )
         .is_err());
     assert!(d
-        .add_grant("other", "11111111-1111-4111-8111-111111111111", &cwd, false)
+        .add_grant(
+            "other",
+            "11111111-1111-4111-8111-111111111111",
+            &cwd,
+            false,
+            &GrantOptions::default()
+        )
         .is_err());
     assert!(d
         .add_grant(
             "x",
             "22222222-2222-4222-8222-222222222222",
             "/nonexistent-wx2gpt",
-            false
+            false,
+            &GrantOptions::default()
         )
         .is_err());
 
@@ -112,6 +143,8 @@ fn grants_are_owner_bound() {
         cwd,
         allow_text_reply: true,
         owner_tag: checkpoint::owner_tag("a-im-bot", "someone-else"),
+        label: None,
+        expires_ms: None,
     });
     d.save(&meta).unwrap();
     assert!(d.load().unwrap().active_grants().is_empty());
@@ -160,7 +193,13 @@ fn permissions_and_identity_changes_invalidate_the_worker() {
     store.set_flags(Some(true), Some(true)).unwrap();
     assert!(before.same_access(&store.load().unwrap()));
     store
-        .add_grant("desk", "11111111-1111-4111-8111-111111111111", "/", false)
+        .add_grant(
+            "desk",
+            "11111111-1111-4111-8111-111111111111",
+            "/",
+            false,
+            &GrantOptions::default(),
+        )
         .unwrap();
     let granted = store.load().unwrap();
     assert!(!before.same_access(&granted));
@@ -256,7 +295,7 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
         .unwrap();
     let before = store.load().unwrap();
     assert!(!before.notifications, "off after a new pairing");
-    assert!(!store.notifications_allowed("e-im-bot", "owner"));
+    assert!(store.notify_policy("e-im-bot", "owner").is_none());
     store.set_notifications(true).unwrap();
     let on = store.load().unwrap();
     assert!(on.notifications);
@@ -264,9 +303,9 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
         before.same_access(&on),
         "no restart: the worker rechecks it live"
     );
-    assert!(store.notifications_allowed("e-im-bot", "owner"));
-    assert!(!store.notifications_allowed("e-im-bot", "other"));
-    assert!(!store.notifications_allowed("x-im-bot", "owner"));
+    assert!(store.notify_policy("e-im-bot", "owner").is_some());
+    assert!(store.notify_policy("e-im-bot", "other").is_none());
+    assert!(store.notify_policy("x-im-bot", "owner").is_none());
     // Old profiles without the field stay off.
     let raw = private_fs::read_private(&t.0.join(META_NAME), 1 << 20).unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
@@ -277,7 +316,7 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
     store.set_notifications(true).unwrap();
     store.forget(&secrets).unwrap();
     assert!(!store.load().unwrap().notifications);
-    assert!(!store.notifications_allowed("e-im-bot", "owner"));
+    assert!(store.notify_policy("e-im-bot", "owner").is_none());
     store
         .save_binding(&secrets, &confirmed("e-im-bot", "owner"), 11)
         .unwrap();
@@ -307,9 +346,13 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
         }
         fn get(&self, a: &str) -> Result<String, &'static str> {
             let cwd = config::real_canon("/").unwrap();
-            let _ = self
-                .0
-                .add_grant("late", "11111111-1111-4111-8111-111111111111", &cwd, false);
+            let _ = self.0.add_grant(
+                "late",
+                "11111111-1111-4111-8111-111111111111",
+                &cwd,
+                false,
+                &GrantOptions::default(),
+            );
             self.1.get(a)
         }
         fn delete(&self, a: &str) -> Result<(), &'static str> {
@@ -318,4 +361,126 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
     }
     let racing = Racing(&store, &secrets);
     assert!(store.worker_start(&racing).is_err());
+}
+
+const WEB: &str = "11111111-1111-4111-8111-111111111111";
+
+fn paired() -> (TempDir, ProfileStore, MemSecrets, String) {
+    let t = TempDir::new();
+    let d = ProfileStore::at(&t.0).unwrap();
+    let s = MemSecrets::default();
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+        .unwrap();
+    let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
+    (t, d, s, cwd)
+}
+
+#[test]
+fn grants_carry_a_checked_nickname_and_an_end() {
+    let (_t, d, s, cwd) = paired();
+    let week = GrantOptions {
+        label: Some(" 支付 ".into()),
+        expires_ms: Expiry::Week.until(platform::now_ms()),
+    };
+    d.add_grant("web", WEB, &cwd, true, &week).unwrap();
+    let meta = d.load().unwrap();
+    let grant = meta.active_grants()[0];
+    assert_eq!(grant.label.as_deref(), Some("支付"));
+    assert!(grant.expires_ms.is_some_and(|end| end > platform::now_ms()));
+    assert_eq!(
+        d.worker_setup(&s).unwrap().routes[1].label.as_deref(),
+        Some("支付")
+    );
+    for bad in [
+        GrantOptions {
+            label: Some("/Users/x".into()),
+            expires_ms: None,
+        },
+        GrantOptions {
+            label: None,
+            expires_ms: Some(1),
+        },
+    ] {
+        assert!(d
+            .add_grant(
+                "other",
+                "22222222-2222-4222-8222-222222222222",
+                &cwd,
+                false,
+                &bad
+            )
+            .is_err());
+    }
+    // An expired grant is inert everywhere.
+    let mut meta = d.load().unwrap();
+    meta.grants[0].expires_ms = Some(1);
+    d.save(&meta).unwrap();
+    assert!(d.load().unwrap().active_grants().is_empty());
+    assert_eq!(d.worker_setup(&s).unwrap().routes.len(), 1);
+}
+
+#[test]
+fn desktop_access_rechecks_the_saved_grant_and_reply_policy() {
+    use crate::gateway::{Access, GrantRef};
+    let (_t, d, s, cwd) = paired();
+    d.add_grant("web", WEB, &cwd, true, &GrantOptions::default())
+        .unwrap();
+    let access = DesktopAccess {
+        store: d.clone(),
+        bot: "a-im-bot".into(),
+        owner: "owner1".into(),
+    };
+    let web = |replies| GrantRef {
+        alias: "web",
+        id: Some(WEB),
+        replies,
+    };
+    assert!(access.bound());
+    assert!(access.granted(web(true)));
+    let before = access.revision();
+    let mut meta = d.load().unwrap();
+    meta.grants[0].allow_text_reply = false;
+    d.save(&meta).unwrap();
+    assert!(!access.granted(web(true)), "narrowed to status only");
+    assert!(access.granted(web(false)));
+    assert_ne!(access.revision(), before);
+    assert!(!access.granted(GrantRef {
+        alias: "web",
+        id: Some("22222222-2222-4222-8222-222222222222"),
+        replies: false,
+    }));
+    d.revoke_grant("web").unwrap();
+    assert!(!access.granted(web(false)));
+    d.forget(&s).unwrap();
+    assert!(!access.bound());
+}
+
+#[test]
+fn phone_preferences_are_saved_and_checked() {
+    let (_t, d, s, _) = paired();
+    d.set_mac_label(Some("办公室")).unwrap();
+    assert!(d.set_mac_label(Some("~/secret/path")).is_err());
+    d.set_dispatch_paused(true).unwrap();
+    let policy = NotifyPolicy {
+        hourly_cap: 3,
+        quiet: Some((22 * 60, 7 * 60)),
+    };
+    d.set_notify_policy(policy).unwrap();
+    assert!(d
+        .set_notify_policy(NotifyPolicy {
+            hourly_cap: 0,
+            quiet: None,
+        })
+        .is_err());
+    let setup = d.worker_setup(&s).unwrap();
+    assert_eq!(setup.mac_label.as_deref(), Some("办公室"));
+    assert!(setup.dispatch_paused);
+    assert_eq!(
+        d.notify_policy("a-im-bot", "owner1"),
+        None,
+        "notifications are off"
+    );
+    d.set_notifications(true).unwrap();
+    assert_eq!(d.notify_policy("a-im-bot", "owner1"), Some(policy));
+    assert_eq!(d.notify_policy("a-im-bot", "someone-else"), None);
 }

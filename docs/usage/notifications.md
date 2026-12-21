@@ -28,7 +28,7 @@ treated as a notification command.
 ## Command
 
 ```text
-wx2gpt notify --stdin [--source LABEL] [--dry-run]
+wx2gpt notify --stdin [--source LABEL] [--kind info|alert|recovered] [--dry-run]
 wx2gpt notify --check
 ```
 
@@ -36,7 +36,11 @@ wx2gpt notify --check
   recipient option: the message always goes to the single paired owner.
 - `--source` is an optional short label of up to 24 characters: ASCII letters
   and digits, Han characters (for example `备份`), single spaces and `- _ .`,
-  starting with a letter. It is shown before the title.
+  starting with a letter. It is shown on the first line; without it the
+  line says `本机` (`This Mac`).
+- `--kind` is `info` (default), `alert` or `recovered`. It sets the state
+  word on the first line (`通知`, `告警`, `已恢复`) and decides whether quiet
+  hours hold the notification back.
 - `--check` asks the running app whether notifications are available. It
   reads and sends nothing.
 - `--dry-run` checks the text and reports availability separately. It sends
@@ -51,11 +55,20 @@ contains the text, the source or any identifier.
 | 2 | Usage error or unusable input: empty, larger than 4 KiB, not UTF-8, control or escape characters, invisible or direction-changing characters, bad `--source`. | Fix the caller. |
 | 3 | Refused: the text may contain a credential, link, path or identifier. | Send a summary without it. |
 | 4 | Unavailable: not paired, notifications off, or wx2gpt not running. The message says which. | Turn it on or start wx2gpt. |
-| 5 | Suppressed: the same text within 10 minutes, less than 15 s since the last one, or more than 10 in an hour. Nothing was sent. | Wait; do not loop. |
+| 5 | Suppressed: the same text within 10 minutes, less than 15 s since the last one, over the hourly limit, or not an alert during quiet hours. Nothing was sent. | Wait; do not loop. |
 | 6 | Unknown: the request reached wx2gpt but the result is unclear. It may have been sent. | **Do not retry.** |
 | 7 | Failed: WeChat rejected the send. | Check the connection; a later, different text may work. |
 
 ## What is sent
+
+A notification reads like every other wx2gpt message: the source and a
+state on the first line, a blank line, then the text.
+
+```text
+备份　告警
+
+最近一次备份失败。
+```
 
 - The first non-empty line is the title, cut at 80 characters. Up to seven
   more lines follow, each cut at 160 characters. Longer input keeps six of
@@ -74,9 +87,20 @@ contains the text, the source or any identifier.
   the pairing is still the same bot and owner, then applies the duplicate and
   rate limits, then sends once without a reply context. Sends are never
   retried. Delivery without a recent chat is not guaranteed by the server.
+- Repeats of the same text within 10 minutes are not sent; the next time it
+  is sent, one line says how many times it came in between.
 - Bodies are never logged or stored. The limiter keeps only hashes and times
   in memory, so limits hold across separate `notify` invocations until
   wx2gpt stops.
+
+## Quiet hours and the hourly limit
+
+**Settings → Notification limits → Change…** sets both. Quiet hours are off
+by default; choose 22:00–07:00, 23:00–08:00 or 21:00–09:00. During quiet
+hours only `--kind alert` is sent; other kinds exit with 5 and are not
+queued for later. If the Mac clock cannot be read, quiet hours count as
+active. The hourly limit is 10 by default and can be set from 1 to 20. Both
+take effect for the next notification without reconnecting.
 
 ## Recipe: a monitor job
 

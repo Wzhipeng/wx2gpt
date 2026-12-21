@@ -33,6 +33,8 @@ pub enum Health {
     Keychain,
     Locked,
     Folder,
+    /// Saved access changed while connected; Start reconnects with it.
+    AccessChanged,
     Failed,
 }
 
@@ -48,6 +50,7 @@ impl Health {
             Health::Keychain => "Keychain unavailable",
             Health::Locked => "Connection locked",
             Health::Folder => "Folder unavailable",
+            Health::AccessChanged => "Settings changed elsewhere",
             Health::Failed => "Stopped after an error",
         }
     }
@@ -64,6 +67,7 @@ pub fn parse_health(line: &str) -> Option<Health> {
         "keychain" => Health::Keychain,
         "locked" => Health::Locked,
         "folder" => Health::Folder,
+        "access-changed" => Health::AccessChanged,
         "failed" => Health::Failed,
         _ => return None,
     })
@@ -98,6 +102,19 @@ pub fn parse_dot(line: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+/// Forwarding paused from the phone (`PHONE paused`) or resumed
+/// (`PHONE active`), as reported by the worker.
+pub fn parse_phone(line: &str) -> Option<bool> {
+    match line.trim_end().strip_prefix("PHONE ")? {
+        "paused" => Some(true),
+        "active" => Some(false),
+        _ => None,
+    }
+}
+
+/// The app resumes forwarding with this exact line.
+pub const RESUME_LINE: &str = "PHONE-RESUME";
 
 /// Only fixed labels cross the process boundary. Never forward paths or credentials.
 pub fn failure_label(error: &str) -> &'static str {
@@ -134,6 +151,8 @@ pub fn worker_main() -> Result<(), String> {
                     Ok(_) => {
                         if let Some((digest, expires)) = parse_activation(&line) {
                             crate::dot::events::set_activation(digest, expires);
+                        } else if line.trim_end() == RESUME_LINE {
+                            gateway::resume_dispatch();
                         } else if let Some(timing) = gateway::Timing::parse_line(&line) {
                             gateway::timing::set_current(timing);
                         }
@@ -188,6 +207,8 @@ pub struct Worker {
     stdin: Option<ChildStdin>,
     health: Arc<Mutex<Health>>,
     dot: Arc<Mutex<DotReport>>,
+    /// The latest pause report from the worker, taken once by the app.
+    phone: Arc<Mutex<Option<bool>>>,
     awake: Option<Child>,
 }
 
@@ -223,6 +244,8 @@ impl Worker {
         let h = health.clone();
         let dot = Arc::new(Mutex::new(DotReport::default()));
         let d = dot.clone();
+        let phone = Arc::new(Mutex::new(None));
+        let p = phone.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -235,6 +258,8 @@ impl Worker {
                             if *last != Health::Revoked {
                                 *last = state;
                             }
+                        } else if let Some(paused) = parse_phone(&line) {
+                            *lock(&p) = Some(paused);
                         } else if let Some(label) = parse_dot(&line) {
                             let mut r = lock(&d);
                             match label {
@@ -267,6 +292,7 @@ impl Worker {
             stdin,
             health,
             dot,
+            phone,
             awake: None,
         };
         worker.set_awake(profile.keep_awake);
@@ -322,6 +348,23 @@ impl Worker {
         };
         timing.valid()
             && stdin.write_all(timing.to_line().as_bytes()).is_ok()
+            && stdin.flush().is_ok()
+    }
+
+    /// A pause or resume reported since the last call.
+    pub fn take_phone_report(&self) -> Option<bool> {
+        lock(&self.phone).take()
+    }
+
+    /// Resumes forwarding after a pause from the phone.
+    pub fn send_resume(&mut self) -> bool {
+        use std::io::Write;
+        let Some(stdin) = self.stdin.as_mut() else {
+            return false;
+        };
+        stdin
+            .write_all(format!("{RESUME_LINE}\n").as_bytes())
+            .is_ok()
             && stdin.flush().is_ok()
     }
 
@@ -391,6 +434,10 @@ mod tests {
             assert_eq!(parse_activation(&bad), None, "{bad}");
         }
         assert_eq!(parse_dot("DOT verified\n"), Some("verified"));
+        assert_eq!(parse_phone("PHONE paused\n"), Some(true));
+        assert_eq!(parse_phone("PHONE active"), Some(false));
+        assert_eq!(parse_phone("PHONE resume"), None);
+        assert_eq!(parse_health("PHONE paused"), None);
         assert_eq!(parse_dot("DOT secret"), None);
         assert_eq!(parse_health("DOT verified"), None);
     }

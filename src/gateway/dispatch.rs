@@ -1,87 +1,77 @@
-//! Route selection, owner commands and per-route admission.
+//! One inbound message at a time: slash commands, phone words, pending
+//! inputs and where ordinary text goes.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
-use crate::gateway::commands::{self, Command};
-use crate::gateway::config::RouteMode;
 use crate::platform::{self, lock};
-use crate::wechat::{self, Inbound};
+use crate::wechat;
 
-use super::phone::{self, Plain, Stamp, Target};
-use super::{BusyGuard, Gateway, RouteSlot, WorkGuard};
+use super::commands::{self, Command};
+use super::config::RouteMode;
+use super::copy::{Message, PhoneLanguage};
+use super::intake::{Arrival, Envelope};
+use super::phone::{self, Ended, Input, Item, Plain, Purpose, Stamp, Target, Why};
+use super::tasks::Via;
+use super::Gateway;
 
 impl Gateway {
-    pub(super) fn dispatch(self: &Arc<Self>, message: Inbound) {
+    pub(super) fn dispatch(self: &Arc<Self>, envelope: Envelope) {
         println!("INBOUND");
-        if !wechat::fresh(message.create_ms, platform::now_ms(), 0) {
-            // A slow send or sleep may have aged messages already in the queue.
-            lock(&self.phone).reset();
+        if !self.access_current() {
             return;
         }
+        self.forget_ended_grants();
+        let Envelope { message, arrival } = envelope;
+        let now = Stamp::now();
+        lock(&self.phone).observe_clock(now);
         let context = message.context;
-        if message.oversize {
-            lock(&self.phone).reset();
-            self.say(
-                &context,
-                &format!(
-                    "Message too long; the limit is {} bytes.",
-                    wechat::MAX_INBOUND_TEXT
-                ),
-            );
-            return;
-        }
-        let command = commands::parse(&message.text);
-        // Never carry a previous target's permissions through a failed switch.
-        if matches!(
-            command,
-            Command::Use(_) | Command::Leave | Command::Usage(_) | Command::Unknown
-        ) {
-            lock(&self.phone).reset();
-        }
-        match command {
-            Command::Plain => {
-                let text = message.text.trim();
-                if let Some(word) = phone::word(text) {
-                    self.handle_word(word, context);
-                } else if !self.handle_form(text, &context) {
-                    self.send_plain(text.to_owned(), context);
+        if !wechat::fresh(message.create_ms, platform::now_ms(), 0) || message.oversize {
+            // A slow send or sleep may have aged it, or it is too long. Its
+            // meaning is unknown, so nothing that follows may act on a guess.
+            {
+                let mut phone = lock(&self.phone);
+                phone.clear_pending();
+                phone.pause(Why::Dropped, now);
+            }
+            let line = if message.oversize {
+                match self.lang {
+                    PhoneLanguage::Chinese => {
+                        format!("消息太长，上限 {} 字节。", wechat::MAX_INBOUND_TEXT)
+                    }
+                    PhoneLanguage::English => {
+                        format!("Too long; the limit is {} bytes.", wechat::MAX_INBOUND_TEXT)
+                    }
                 }
-            }
-            Command::Menu => self.show_root_menu(&context),
-            Command::Say(text) => {
-                lock(&self.phone).cancel_inputs();
-                self.send_plain(text, context);
-            }
-            Command::Use(alias) => {
-                if self.project(&alias).is_some() {
-                    self.open_project(&alias, context);
-                } else {
-                    self.select_route(&alias, &context);
-                }
-            }
-            Command::Leave => {
-                let msg = match &self.default_alias {
-                    Some(d) => format!(
-                        "{} [{}]",
-                        self.t(
-                            "已清除选择。纯文本发送到",
-                            "Selection cleared. Plain text goes to"
-                        ),
-                        self.target_label(&Target::Route(d.clone()))
-                    ),
-                    None => "Selection cleared. Plain text is not forwarded.".to_owned(),
-                };
-                self.say(&context, &msg);
-            }
-            Command::Unknown => self.say(
-                &context,
+            } else {
                 self.t(
-                    "未知指令。发送 /help 或 菜单。",
-                    "Unknown command. Send /help.",
-                ),
-            ),
-            Command::Usage(u) => self.say(&context, u),
+                    "这条消息到得太晚，没有处理。",
+                    "This message arrived too late to handle.",
+                )
+                .to_owned()
+            };
+            let resume = lock(&self.phone).resume(Stamp::now());
+            return self.say(
+                &context,
+                &self
+                    .not_sent(&line)
+                    .next(self.paused_next(Why::Dropped, resume)),
+            );
+        }
+        match commands::parse(&message.text) {
+            Command::Plain => match phone::parse(&message.text) {
+                Some(intent) => self.handle_intent(intent, context, arrival),
+                None => self.plain(message.text.trim().to_owned(), context, arrival),
+            },
+            Command::Say(text) => self.plain(text, context, arrival),
+            Command::Menu => self.handle_intent(phone::Intent::Switch, context, arrival),
+            Command::Leave => self.handle_intent(phone::Intent::Exit, context, arrival),
+            Command::Use(alias) => self.use_alias(&alias, context),
+            Command::Usage(usage) => self.refuse_command(&usage.line(self.lang), &context),
+            Command::Unknown => {
+                self.refuse_command(self.t("不认识这个指令。", "Unknown command."), &context)
+            }
             Command::Help => {
                 let mut text = commands::help(
                     self.t(commands::HELP_ZH, commands::HELP),
@@ -91,58 +81,16 @@ impl Gateway {
                     text.push('\n');
                     text.push_str(self.t(commands::DOT_HELP_ZH, commands::DOT_HELP));
                 }
-                self.say(&context, &text);
+                let _ = self.reply(&context, &text);
             }
-            Command::Routes => self.say(&context, &self.routes_text()),
+            Command::Routes => {
+                let _ = self.reply(&context, &self.routes_text());
+            }
             Command::Status(None) => {
-                let mut lines = vec![self.status_text()];
-                lines.extend(self.routes.iter().map(|s| status_line(s)));
-                lines.extend(
-                    self.projects
-                        .iter()
-                        .map(|p| format!("{}: project {}", p.alias, p.name)),
-                );
-                self.say(&context, &lines.join("\n"));
+                let _ = self.reply(&context, &self.status_text());
             }
-            Command::Status(Some(alias)) => match (self.slot(&alias), self.project(&alias)) {
-                (Some(s), _) => self.say(&context, &status_line(&s)),
-                (None, Some(p)) => self.say(
-                    &context,
-                    &format!(
-                        "{}: project {}. {}",
-                        p.alias,
-                        p.name,
-                        self.t("发送 菜单 选择会话。", "Send menu to pick a conversation.")
-                    ),
-                ),
-                _ => self.say(
-                    &context,
-                    self.t(
-                        "未知的别名。发送 /projects 查看。",
-                        "Unknown alias. Send /routes.",
-                    ),
-                ),
-            },
-            Command::Ask { alias, text } => match (self.slot(&alias), self.project(&alias)) {
-                (Some(s), _) => self.ask(s, text, context),
-                (None, Some(_)) => self.say(
-                    &context,
-                    &format!(
-                        "{} /use {alias}",
-                        self.t(
-                            "项目需要先选择会话。发送 菜单 或",
-                            "Pick a conversation in this project first. Send menu or"
-                        )
-                    ),
-                ),
-                _ => self.say(
-                    &context,
-                    self.t(
-                        "未知的别名。发送 /projects 查看。",
-                        "Unknown alias. Send /routes.",
-                    ),
-                ),
-            },
+            Command::Status(Some(alias)) => self.alias_status(&alias, &context),
+            Command::Ask { alias, text } => self.ask_command(&alias, text, context),
             Command::Steer { alias, code, text } => {
                 self.control(&alias, &code, Some(text), context)
             }
@@ -151,82 +99,128 @@ impl Gateway {
         }
     }
 
-    /// Ordinary text goes to the confirmed selection or the default route only.
-    fn send_plain(self: &Arc<Self>, text: String, context: String) {
-        let now = Stamp::now();
-        let target = {
-            let mut phone = lock(&self.phone);
-            if phone.loading {
-                drop(phone);
-                self.say(
-                    &context,
-                    self.t(
-                        "列表正在加载，这条消息没有发送。请稍后再选。",
-                        "A list is loading; this message was not sent. Choose again shortly.",
-                    ),
-                );
-                return;
-            }
-            phone.plain(self.default_alias.as_deref(), now)
-        };
-        match target {
-            Plain::Target(target) => self.send_to(target, text, context),
-            Plain::Expired(ended) => {
-                if self
-                    .default_alias
-                    .as_ref()
-                    .is_some_and(|d| matches!(&ended.target, Target::Route(a) if a == d))
-                {
-                    // Same destination either way.
-                    return self.send_to(ended.target, text, context);
-                }
-                self.expired_selection(ended, context);
-            }
-            Plain::None => self.say(
-                &context,
-                self.t(
-                    "没有选择会话。发送 菜单，或 /ask 别名 内容。",
-                    "No route selected. Use /use ALIAS or /ask ALIAS TEXT; send /help.",
-                ),
-            ),
+    /// A failed command: nothing is sent, and no earlier destination stays
+    /// armed through it.
+    fn refuse_command(&self, line: &str, context: &str) {
+        lock(&self.phone).pause(Why::Dropped, Stamp::now());
+        self.say(context, &self.not_sent(line).next(self.help_next()));
+    }
+
+    fn help_next(&self) -> String {
+        match self.lang {
+            PhoneLanguage::Chinese => format!("发{}看用法。", self.q("帮助")),
+            PhoneLanguage::English => format!("Send {} for usage.", self.q("help")),
         }
     }
 
-    fn send_to(self: &Arc<Self>, target: Target, text: String, context: String) {
-        match target {
-            Target::Route(alias) => match self.slot(&alias) {
-                Some(s) => self.ask(s, text, context),
-                None => {
-                    lock(&self.phone).reset();
-                    self.say(
-                        &context,
-                        self.t(
-                            "该会话已不可用，已清除选择。",
-                            "That route is no longer available. Selection cleared.",
-                        ),
-                    );
-                }
+    /// Ordinary text: a pending input first, then a held short follow-up,
+    /// then the confirmed destination. Never a guess, never a fallback.
+    pub(super) fn plain(self: &Arc<Self>, text: String, context: String, a: Arrival) {
+        let now = Stamp::now();
+        let revision = self.access.revision();
+        let input = {
+            let mut phone = lock(&self.phone);
+            if phone.loading {
+                None
+            } else {
+                Some(phone.input(a, now, revision))
+            }
+        };
+        let refusal = match input {
+            None => self.not_sent(self.t(
+                "列表还在加载，请稍候再选。",
+                "A list is still loading; choose shortly.",
+            )),
+            Some(Input::None) => return self.forward_plain(text, context, a),
+            Some(Input::Form(form)) => return self.handle_form(form, text, context),
+            Some(Input::Stale) => self
+                .not_sent(self.t(
+                    "上一个菜单或提示已过期，或没有确认送达。",
+                    "The last menu or prompt expired or was not delivered.",
+                ))
+                .next(self.paused_next(Why::Switching, lock(&self.phone).resume(Stamp::now()))),
+            Some(Input::Early) => self.not_sent(self.t(
+                "这条早于菜单送达，请重新发送。",
+                "This was sent before the menu arrived; send it again.",
+            )),
+            Some(Input::Choosing) => self
+                .not_sent(self.t("正在选择会话。", "A choice is pending."))
+                .next(match self.lang {
+                    PhoneLanguage::Chinese => format!("回复编号选择，或发{}。", self.q("取消")),
+                    PhoneLanguage::English => {
+                        format!("Reply with a number, or send {}.", self.q("cancel"))
+                    }
+                }),
+            Some(Input::Preview) => self.preview_hint(),
+        };
+        self.say(&context, &refusal);
+    }
+
+    fn forward_plain(self: &Arc<Self>, text: String, context: String, a: Arrival) {
+        let now = Stamp::now();
+        let (held, plain) = {
+            let mut phone = lock(&self.phone);
+            let held = phone.take_hold(&text, a, now);
+            let plain = if held.is_some() {
+                None
+            } else {
+                Some(phone.plain(a, now))
+            };
+            (held, plain)
+        };
+        if let Some(late) = held {
+            return self.offer_hold(late, &context);
+        }
+        match plain {
+            Some(Plain::Target(target)) => self.deliver_to(target, text, context, Via::Selected),
+            Some(Plain::Default) => match &self.default_alias {
+                Some(d) => self.deliver_to(Target::Route(d.clone()), text, context, Via::Selected),
+                None => self.say(
+                    &context,
+                    &self
+                        .not_sent(self.t("没有选中会话。", "No conversation is selected."))
+                        .next(match self.lang {
+                            PhoneLanguage::Chinese => {
+                                format!("发{}选择，或用 /ask 别名 内容。", self.q("切换"))
+                            }
+                            PhoneLanguage::English => format!(
+                                "Send {} to choose, or use /ask ALIAS TEXT.",
+                                self.q("switch")
+                            ),
+                        }),
+                ),
             },
-            Target::Thread(t) => {
-                if self.project(&t.project).is_none() {
-                    lock(&self.phone).reset();
-                    self.say(
-                        &context,
-                        self.t(
-                            "项目授权已撤销，已清除选择。",
-                            "The project grant was revoked. Selection cleared.",
-                        ),
-                    );
-                    return;
-                }
-                let gateway = self.clone();
-                let work = WorkGuard::begin(self, t.thread_id.clone());
-                thread::spawn(move || {
-                    let outcome = gateway.run_project_thread(&t, &text, &context, &work);
-                    gateway.say(&context, &format!("{} {outcome}", gateway.thread_label(&t)));
-                });
+            Some(Plain::Early) => self.say(
+                &context,
+                &self.not_sent(self.t(
+                    "这条早于切换生效，请重新发送。",
+                    "This was sent before the switch took effect; send it again.",
+                )),
+            ),
+            Some(Plain::Paused(why)) => {
+                let resume = lock(&self.phone).resume(Stamp::now());
+                self.say(&context, &self.paused_message(why, resume));
+            }
+            Some(Plain::Ended(ended)) => self.expired_selection(ended, context),
+            None => {}
+        }
+    }
+
+    /// A short message right after a late result from another conversation:
+    /// the user picks where it goes; it is never delivered on a guess.
+    fn offer_hold(&self, late: Target, context: &str) {
+        let current = lock(&self.phone)
+            .selection(Stamp::now())
+            .or_else(|| self.default_alias.clone().map(Target::Route));
+        let mut entries = vec![Item::Target(late)];
+        if let Some(current) = current {
+            if !entries.contains(&Item::Target(current.clone())) {
+                entries.push(Item::Target(current));
             }
         }
+        self.offer_menu(Purpose::Hold, entries, None, context, |items| {
+            self.menu_text(&Purpose::Hold, items)
+        });
     }
 
     /// The selection ended after its idle time. The text is never sent. If
@@ -235,41 +229,37 @@ impl Gateway {
     /// selection is offered back after fresh permission checks, once the
     /// notice is confirmed delivered and nothing changed meanwhile. The user
     /// sends again explicitly.
-    fn expired_selection(self: &Arc<Self>, ended: phone::Ended, context: String) {
-        let minutes = ended.ttl.as_secs() / 60;
+    fn expired_selection(self: &Arc<Self>, ended: Ended, context: String) {
         let label = self.target_label(&ended.target);
-        let has_safe = self.default_alias.is_some();
-        let refused = match (self.lang, has_safe) {
-            (super::PhoneLanguage::Chinese, true) => format!(
-                "[{label}] 选择已结束（空闲上限 {minutes} 分钟）；这条消息没有发送。重新发送将发往安全聊天，或发送 菜单 重新选择。"
-            ),
-            (super::PhoneLanguage::Chinese, false) => format!(
-                "[{label}] 选择已结束（空闲上限 {minutes} 分钟）；这条消息没有发送。请用 /use 别名 重新选择，或 /ask 别名 内容。"
-            ),
-            (super::PhoneLanguage::English, true) => format!(
-                "[{label}] The selection ended (idle limit {minutes} min); this message was not sent. Sending again goes to the safe chat, or send menu to choose."
-            ),
-            (super::PhoneLanguage::English, false) => format!(
-                "[{label}] The selection ended (idle limit {minutes} min); this message was not sent. Use /use ALIAS to select again, or /ask ALIAS TEXT."
-            ),
-        };
+        let minutes = ended.ttl.as_secs() / 60;
+        let refused = self
+            .not_sent(&match self.lang {
+                PhoneLanguage::Chinese => {
+                    format!("{}空闲 {minutes} 分钟，已结束。", self.q(&label))
+                }
+                PhoneLanguage::English => {
+                    format!("{} ended after {minutes} idle min.", self.q(&label))
+                }
+            })
+            .next(self.paused_next(Why::Ended, None));
         let slot = match &ended.target {
             Target::Route(alias) => match self.slot(alias) {
                 Some(s) if s.config.thread_id.is_some() => Some(s),
                 _ => return self.say(&context, &refused),
             },
             Target::Thread(_) => None,
+            Target::Topic(_) => return self.say(&context, &refused),
         };
         let Some(deadline) = ended.deadline else {
             return self.say(&context, &refused);
         };
-        if self.loading.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !self.still_granted(&ended.target) || self.loading.swap(true, Ordering::SeqCst) {
             return self.say(&context, &refused);
         }
-        let epoch = lock(&self.phone).begin_load();
+        let epoch = lock(&self.phone).begin_load(Stamp::now());
         let gateway = self.clone();
         thread::spawn(move || {
-            let _loading = super::phone::LoadingGuard(&gateway);
+            let _loading = phone::LoadingGuard(&gateway);
             let turns = match (&ended.target, &slot) {
                 (Target::Thread(t), _) => gateway.verified_thread_turns(t),
                 (Target::Route(_), Some(slot)) => gateway.verified_route_turns(slot),
@@ -290,213 +280,134 @@ impl Gateway {
             let Some(since) = resume else {
                 return gateway.say(&context, &refused);
             };
-            let notice = match gateway.lang {
-                super::PhoneLanguage::Chinese => format!(
-                    "[{label}] 这条消息没有发送。Codex 显示该会话在空闲期限到达时仍在运行，选择已保留；请重新发送。"
-                ),
-                super::PhoneLanguage::English => format!(
-                    "[{label}] This message was not sent. Codex shows this conversation was still running at the idle limit, so the selection continues; please send it again."
-                ),
-            };
-            if gateway.reply(&context, &notice) == crate::wechat::Delivery::Confirmed {
+            let notice = gateway
+                .not_sent(gateway.t(
+                    "空闲时限到时 Codex 仍在运行，已保留这个会话。",
+                    "Codex was still running at the idle limit, so this conversation stays selected.",
+                ))
+                .next(gateway.t("请重新发送。", "Please send it again."));
+            if let Some(boundary) = gateway.send_marked(&context, &notice) {
                 let mut phone = lock(&gateway.phone);
-                if phone.epoch == epoch && phone.selection.is_none() {
-                    phone.select(ended.target, ended.key, since, ended.ttl);
+                if phone.epoch == epoch {
+                    phone.activate(ended.target, ended.key, boundary, since, ended.ttl);
                 }
             }
         });
     }
 
-    fn routes_text(&self) -> String {
-        if self.routes.is_empty()
-            && self.projects.is_empty()
-            && self.dot.is_none()
-            && self.events.is_none()
-        {
-            return self.t("没有配置任何会话。", "No routes configured.").into();
+    /// `/ask ALIAS TEXT`: one message to a configured route.
+    fn ask_command(self: &Arc<Self>, alias: &str, text: String, context: String) {
+        if self.slot(alias).is_some() {
+            return self.deliver_to(Target::Route(alias.to_owned()), text, context, Via::Command);
         }
-        let mut out = self.t("可用：", "Routes:").to_owned();
-        if let Some(default) = self.default_alias.as_deref() {
-            let active = lock(&self.phone).plain_target(Some(default), Stamp::now());
-            if let Some(target) = active {
-                out.push_str(&format!(
-                    "\n{} [{}]",
-                    self.t("纯文本发送到", "Plain text goes to"),
-                    self.target_label(&target)
-                ));
-            }
-            out.push_str(&match self.lang {
-                super::PhoneLanguage::Chinese => format!(
-                    "\n发送 菜单 浏览，或 /use 别名 选择（空闲 {} 分钟后结束）。",
-                    self.timing().idle_minutes
-                ),
-                super::PhoneLanguage::English => format!(
-                    "\nSend menu to browse, or /use ALIAS to select (ends after {} min without activity).",
-                    self.timing().idle_minutes
-                ),
-            });
-        }
-        let mode = |text: bool| {
-            if text {
-                self.t("文字回复", "text replies")
-            } else {
-                self.t("仅状态", "status only")
-            }
+        let msg = match self.project(alias) {
+            Some(_) => self
+                .not_sent(self.t(
+                    "项目要先选一个会话。",
+                    "Choose a conversation in the project first.",
+                ))
+                .next(match self.lang {
+                    PhoneLanguage::Chinese => format!("发{}。", self.q(&format!("切到 {alias}"))),
+                    PhoneLanguage::English => {
+                        format!("Send {}.", self.q(&format!("switch to {alias}")))
+                    }
+                }),
+            None => self.unknown_alias(),
         };
-        for s in &self.routes {
-            let kind = match s.config.mode {
-                RouteMode::Managed => self.t("只读聊天", "managed, read-only"),
-                RouteMode::Existing => self.t("已有会话", "existing conversation"),
-            };
-            out.push_str(&format!(
-                "\n- {} ({kind}, {})",
-                s.config.alias,
-                mode(s.config.allow_text_reply)
-            ));
-        }
-        for p in &self.projects {
-            out.push_str(&format!(
-                "\n- {} ({} {}, {})",
-                p.alias,
-                self.t("项目", "project"),
-                p.name,
-                mode(p.allow_text_reply)
-            ));
-        }
-        if self.dot.is_some() || self.events.is_some() {
-            out.push_str(self.t("\n- /dot 已开启", "\n- /dot is enabled"));
-        }
-        out
+        self.say(&context, &msg);
     }
 
-    fn ask(self: &Arc<Self>, slot: Arc<RouteSlot>, text: String, context: String) {
-        {
-            let mut runtime = lock(&slot.runtime);
-            if runtime.busy {
-                drop(runtime);
-                self.say(
-                    &context,
-                    &format!(
-                        "[{}] {}",
-                        slot.config.alias,
-                        self.t(
-                            "正在处理上一条请求，请稍后再发。",
-                            "busy with a pending request; try later."
-                        )
-                    ),
-                );
-                return;
-            }
-            runtime.busy = true;
-        }
-        let gateway = self.clone();
-        let work = WorkGuard::begin(
-            self,
-            self.work_key(&Target::Route(slot.config.alias.clone())),
-        );
-        thread::spawn(move || {
-            let _guard = BusyGuard(slot.clone());
-            let outcome = match slot.config.mode {
-                RouteMode::Existing => gateway.run_existing(&slot, &text, &context, &work),
-                RouteMode::Managed => gateway.run_managed(&slot, &text, &context, &work),
-            };
-            gateway.say(&context, &format!("[{}] {outcome}", slot.config.alias));
-        });
+    pub(super) fn unknown_alias(&self) -> Message {
+        self.not_sent(self.t("没有这个别名。", "No such alias."))
+            .next(match self.lang {
+                PhoneLanguage::Chinese => format!("发 /routes 查看，或发{}。", self.q("切换")),
+                PhoneLanguage::English => {
+                    format!("Send /routes to list them, or {}.", self.q("switch"))
+                }
+            })
     }
 
-    pub(super) fn dot_request(self: &Arc<Self>, text: String, context: String) {
-        if let Some(events) = &self.events {
-            if !events.connected() {
-                self.say(
-                    &context,
-                    self.t(
-                        "[dot] Dot 尚未连接。请在 Mac 的 wx2gpt「Dot」页完成订阅验证。",
-                        "[dot] Dot is not connected. Finish the subscription check on the Dot page of wx2gpt on the Mac.",
-                    ),
-                );
-                return;
-            }
-            let events = events.clone();
-            let gateway = self.clone();
-            thread::spawn(move || {
-                let msg = match events.submit(&text, &context) {
-                    Ok(()) => gateway
-                        .t(
-                            "[dot] 已发送给 Dot，回复会发到这里（10 分钟内有效）。",
-                            "[dot] sent to Dot. The reply comes here (valid for 10 minutes).",
-                        )
-                        .to_owned(),
-                    Err(e) => format!("[dot] {e}"),
+    fn alias_status(&self, alias: &str, context: &str) {
+        let msg = match (self.slot(alias), self.project(alias)) {
+            (Some(slot), _) => {
+                let label = self.route_label(alias);
+                let runtime = lock(&slot.runtime);
+                let state = match (slot.config.mode, runtime.busy) {
+                    (_, true) => self.t("处理中", "busy"),
+                    (RouteMode::Managed, false) => self.t("空闲", "idle"),
+                    // The bridge cannot see what the desktop conversation is doing.
+                    (RouteMode::Existing, false) => {
+                        self.t("没有本桥的请求", "no request from here")
+                    }
                 };
-                gateway.say(&context, &msg);
-            });
-            return;
-        }
-        let Some(hub) = &self.dot else {
-            self.say(&context, self.t(
-                "[dot] Dot 未开启。可在 Mac 的 wx2gpt「Dot」页开启。发送 菜单 查看可用会话。",
-                "[dot] No local agent connected. Cloud Dot is not connected through wx2gpt. Send /projects for available conversations.",
-            ));
-            return;
-        };
-        match hub.enqueue(text, context.clone(), platform::now_ms()) {
-            Ok(_) => self.say(
-                &context,
-                "[dot] queued for the local Dot agent; expires in 10 minutes.",
-            ),
-            Err(e) => self.say(&context, &format!("[dot] {e}")),
-        }
-    }
-
-    pub(super) fn sweep_dot(&self) {
-        let mut expired = Vec::new();
-        if let Some(hub) = &self.dot {
-            expired.extend(hub.expire(platform::now_ms()));
-        }
-        if let Some(events) = &self.events {
-            expired.extend(events.expire());
-        }
-        for context in expired {
-            self.say(
-                &context,
-                self.t(
-                    "[dot] 已过期，未收到回复。",
-                    "[dot] expired without a reply.",
+                Message::status(self.lang, &label, state)
+            }
+            (None, Some(p)) => Message::head(format!(
+                "{} · {}",
+                self.t("项目", "Project"),
+                self.project_label(&p.alias)
+            ))
+            .next(match self.lang {
+                PhoneLanguage::Chinese => format!("发{}选会话。", self.q(&format!("切到 {alias}"))),
+                PhoneLanguage::English => format!(
+                    "Send {} to choose a conversation.",
+                    self.q(&format!("switch to {alias}"))
                 ),
-            );
-        }
+            }),
+            (None, None) => self.unknown_alias(),
+        };
+        self.say(context, &msg);
     }
-}
 
-fn status_line(slot: &RouteSlot) -> String {
-    let runtime = lock(&slot.runtime);
-    let alias = &slot.config.alias;
-    match slot.config.mode {
-        // The bridge cannot see what the desktop conversation is doing.
-        RouteMode::Existing => {
-            let bridge = if runtime.busy {
-                "pending request"
+    /// `/routes`: every configured destination with its key and mode.
+    fn routes_text(&self) -> String {
+        let gap = self.lang.state_gap();
+        let mode = |managed: bool, text: bool| {
+            let kind = if managed {
+                self.t("只读对话", "read-only chat")
             } else {
-                "available"
+                self.t("原会话权限", "own permissions")
             };
-            format!("{alias}: existing, bridge {bridge}; desktop activity unknown")
+            let reply = if text {
+                self.t("回传文字", "text replies")
+            } else {
+                self.t("只回传状态", "status only")
+            };
+            format!("{kind} · {reply}")
+        };
+        let mut rows: Vec<String> = self
+            .routes
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} ({}){gap}{}",
+                    self.route_label(&s.config.alias),
+                    s.config.alias,
+                    mode(
+                        s.config.mode == RouteMode::Managed,
+                        s.config.allow_text_reply
+                    )
+                )
+            })
+            .collect();
+        rows.extend(self.projects.iter().map(|p| {
+            format!(
+                "{} · {} ({}){gap}{}",
+                self.t("项目", "Project"),
+                self.project_label(&p.alias),
+                p.alias,
+                mode(false, p.allow_text_reply)
+            )
+        }));
+        if self.dot.is_some() || self.events.is_some() {
+            rows.push(format!("{} (/dot)", self.t("小点", "Dot")));
         }
-        RouteMode::Managed => {
-            let state = match (&runtime.active, runtime.busy) {
-                (Some(a), _) => format!("running turn {}", a.code),
-                (None, true) => "starting".to_owned(),
-                (None, false) => "idle".to_owned(),
-            };
-            let session = if runtime
-                .session
-                .as_ref()
-                .is_some_and(|s| !s.connection.is_closed())
-            {
-                "session live"
-            } else {
-                "no session"
-            };
-            format!("{alias}: managed, {session}, {state}")
+        let msg = Message::head(self.t("可用的会话", "Routes"));
+        if rows.is_empty() {
+            msg.line(self.t("还没有授权任何会话。", "Nothing is granted yet."))
+                .render()
+        } else {
+            msg.section(rows.join("\n")).render()
         }
     }
 }

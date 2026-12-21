@@ -8,6 +8,71 @@ use super::{Grant, Profile, ProfileStore, ProjectGrant, SAFE_ALIAS};
 
 pub const MAX_GRANTS: usize = 16;
 pub const MAX_PROJECT_GRANTS: usize = 8;
+pub use config::valid_label;
+
+/// A Codex project as listed for sharing.
+#[derive(Debug, Clone, Copy)]
+pub struct NewProject<'a> {
+    pub id: &'a str,
+    pub root: &'a str,
+    pub name: &'a str,
+    /// Salted digest of the Codex user and workspace.
+    pub codex_account: &'a str,
+}
+
+/// How long a new grant lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Expiry {
+    #[default]
+    Never,
+    Day,
+    Week,
+    Month,
+}
+
+impl Expiry {
+    pub const ALL: [Expiry; 4] = [Expiry::Never, Expiry::Day, Expiry::Week, Expiry::Month];
+
+    /// The end in Unix ms, counted from `now_ms`.
+    pub fn until(self, now_ms: u64) -> Option<u64> {
+        let days = match self {
+            Expiry::Never => return None,
+            Expiry::Day => 1,
+            Expiry::Week => 7,
+            Expiry::Month => 30,
+        };
+        Some(now_ms + days * 24 * 3600 * 1000)
+    }
+}
+
+/// Optional nickname and end of a new grant.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrantOptions {
+    pub label: Option<String>,
+    pub expires_ms: Option<u64>,
+}
+
+impl GrantOptions {
+    fn checked(&self) -> Result<(Option<String>, Option<u64>), &'static str> {
+        let label = self
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty());
+        if label.is_some_and(|l| !valid_label(l)) {
+            return Err("nickname must be 1-16 plain characters without paths or IDs");
+        }
+        if self.expires_ms.is_some_and(|ms| ms <= platform::now_ms()) {
+            return Err("the end of the grant must be in the future");
+        }
+        Ok((label.map(str::to_owned), self.expires_ms))
+    }
+}
+
+/// Not expired at `now_ms`.
+fn live(expires_ms: Option<u64>, now_ms: u64) -> bool {
+    expires_ms.is_none_or(|end| now_ms < end)
+}
 
 impl Profile {
     /// Disambiguate conversations in the same folder while staying within the alias limit.
@@ -40,15 +105,16 @@ impl Profile {
         out
     }
 
-    /// Project grants of the current owner (others are inert).
+    /// Unexpired project grants of the current owner (others are inert).
     pub fn active_project_grants(&self) -> Vec<&ProjectGrant> {
         let Some(b) = &self.binding else {
             return Vec::new();
         };
         let tag = checkpoint::owner_tag(&b.bot, &b.owner);
+        let now = platform::now_ms();
         self.project_grants
             .iter()
-            .filter(|g| g.owner_tag == tag)
+            .filter(|g| g.owner_tag == tag && live(g.expires_ms, now))
             .collect()
     }
 
@@ -61,13 +127,17 @@ impl Profile {
             .collect()
     }
 
-    /// Grants that belong to the current binding's owner (others are inert).
+    /// Unexpired grants of the current binding's owner (others are inert).
     pub fn active_grants(&self) -> Vec<&Grant> {
         let Some(b) = &self.binding else {
             return Vec::new();
         };
         let tag = checkpoint::owner_tag(&b.bot, &b.owner);
-        self.grants.iter().filter(|g| g.owner_tag == tag).collect()
+        let now = platform::now_ms();
+        self.grants
+            .iter()
+            .filter(|g| g.owner_tag == tag && live(g.expires_ms, now))
+            .collect()
     }
 }
 
@@ -100,7 +170,9 @@ impl ProfileStore {
         thread_id: &str,
         cwd: &str,
         allow_text_reply: bool,
+        options: &GrantOptions,
     ) -> Result<(), &'static str> {
+        let (label, expires_ms) = options.checked()?;
         let mut meta = self.load()?;
         let b = meta.binding.clone().ok_or("pair WeChat first")?;
         if !config::valid_alias(alias) || alias == SAFE_ALIAS {
@@ -115,7 +187,10 @@ impl ProfileStore {
             return Err("conversation directory is missing or not canonical");
         }
         let tag = checkpoint::owner_tag(&b.bot, &b.owner);
-        meta.grants.retain(|g| g.owner_tag == tag);
+        // Expired grants are dropped here, so the conversation can be granted again.
+        let now = platform::now_ms();
+        meta.grants
+            .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
         if meta
             .grants
             .iter()
@@ -136,6 +211,8 @@ impl ProfileStore {
             cwd: cwd.to_owned(),
             allow_text_reply,
             owner_tag: tag,
+            label,
+            expires_ms,
         });
         self.save(&meta)
     }
@@ -145,12 +222,17 @@ impl ProfileStore {
     pub fn add_project_grant(
         &self,
         alias: &str,
-        project_id: &str,
-        root: &str,
-        name: &str,
+        project: &NewProject<'_>,
         allow_text_reply: bool,
-        codex_account: &str,
+        options: &GrantOptions,
     ) -> Result<(), &'static str> {
+        let NewProject {
+            id: project_id,
+            root,
+            name,
+            codex_account,
+        } = *project;
+        let (label, expires_ms) = options.checked()?;
         let mut meta = self.load()?;
         let b = meta.binding.clone().ok_or("pair WeChat first")?;
         if !config::valid_alias(alias) || alias == SAFE_ALIAS {
@@ -168,8 +250,12 @@ impl ProfileStore {
             return Err("Codex account unavailable");
         }
         let tag = checkpoint::owner_tag(&b.bot, &b.owner);
-        meta.grants.retain(|g| g.owner_tag == tag);
-        meta.project_grants.retain(|g| g.owner_tag == tag);
+        // Expired grants are dropped here, so the conversation can be granted again.
+        let now = platform::now_ms();
+        meta.grants
+            .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
+        meta.project_grants
+            .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
         if meta.taken_aliases().contains(&alias)
             || meta
                 .project_grants
@@ -189,6 +275,8 @@ impl ProfileStore {
             allow_text_reply,
             owner_tag: tag,
             codex_account: codex_account.to_owned(),
+            label,
+            expires_ms,
         });
         self.save(&meta)
     }

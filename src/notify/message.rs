@@ -3,6 +3,7 @@
 //! refused instead of partially redacted. The patterns are best effort; they
 //! lower the risk of a monitor leaking something, they cannot rule it out.
 
+use crate::gateway::copy::{Message, PhoneLanguage};
 use crate::redaction;
 
 /// Raw bytes accepted on stdin. Larger input is refused, not truncated.
@@ -13,7 +14,41 @@ pub const MAX_LINES: usize = 8;
 pub const MAX_TITLE_CHARS: usize = 80;
 pub const MAX_LINE_CHARS: usize = 160;
 pub const MAX_SOURCE_CHARS: usize = 24;
-pub const PREFIX: &str = "[notification]";
+
+/// How much a notification matters. Only alerts pass quiet hours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Info,
+    Alert,
+    Recovered,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Info, Kind::Alert, Kind::Recovered];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Kind::Info => "info",
+            Kind::Alert => "alert",
+            Kind::Recovered => "recovered",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.code() == code)
+    }
+
+    /// The state word on the first line. Task results never use these, so
+    /// a notification never reads like a Codex answer.
+    pub fn word(self, lang: PhoneLanguage) -> &'static str {
+        match self {
+            Kind::Info => lang.pick("通知", "notice"),
+            Kind::Alert => lang.pick("告警", "alert"),
+            Kind::Recovered => lang.pick("已恢复", "recovered"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reject {
@@ -71,11 +106,37 @@ impl Reject {
     }
 }
 
-/// A notification ready to send. Never logged or persisted.
+/// A checked notification body. Never logged or persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    pub text: String,
-    pub lines: usize,
+    pub source: Option<String>,
+    /// The title first; a final "…" line when longer input was cut.
+    pub body: Vec<String>,
+}
+
+impl Notice {
+    pub fn lines(&self) -> usize {
+        self.body.len()
+    }
+
+    /// The phone text: "备份　告警", a blank line, then the body, and a
+    /// count of suppressed repeats if there were any.
+    pub fn render(&self, kind: Kind, lang: PhoneLanguage, repeats: u32) -> String {
+        let source = self
+            .source
+            .as_deref()
+            .unwrap_or(lang.pick("本机", "This Mac"));
+        let msg = Message::status(lang, source, kind.word(lang)).section(self.body.join("\n"));
+        let msg = if repeats > 0 {
+            msg.section(match lang {
+                PhoneLanguage::Chinese => format!("（同样的通知之前又出现了 {repeats} 次）"),
+                PhoneLanguage::English => format!("(The same notice came {repeats} more times.)"),
+            })
+        } else {
+            msg
+        };
+        msg.render()
+    }
 }
 
 /// Emoji presentation selectors, as in "⚠️". Removed before screening.
@@ -144,10 +205,10 @@ fn clip(line: &str, max: usize) -> String {
     }
 }
 
-/// Checks the raw input and source, then builds the phone text:
-/// `[notification] Source: title` (title cut at 80 characters) and up to
-/// seven more lines of at most 160 characters. Longer input keeps six of
-/// them and ends with a "…" line, so the result never exceeds eight lines.
+/// Checks the raw input and source, then keeps the title (cut at 80
+/// characters) and up to seven more lines of at most 160 characters.
+/// Longer input keeps six of them and ends with a "…" line, so the body
+/// never exceeds eight lines.
 pub fn prepare(source: Option<&str>, raw: &[u8]) -> Result<Notice, Reject> {
     if source.is_some_and(|s| !source_ok(s)) {
         return Err(Reject::BadSource);
@@ -195,26 +256,19 @@ pub fn prepare(source: Option<&str>, raw: &[u8]) -> Result<Notice, Reject> {
     let Some((title, rest)) = lines.split_first() else {
         return Err(Reject::Empty);
     };
-    let mut out = match source {
-        Some(source) => format!("{PREFIX} {source}: {}", clip(title.trim(), MAX_TITLE_CHARS)),
-        None => format!("{PREFIX} {}", clip(title.trim(), MAX_TITLE_CHARS)),
-    };
+    let mut body = vec![clip(title.trim(), MAX_TITLE_CHARS)];
     let cut = rest.len() >= MAX_LINES;
     let keep = if cut { MAX_LINES - 2 } else { rest.len() };
-    for line in &rest[..keep] {
-        out.push('\n');
-        out.push_str(&clip(line, MAX_LINE_CHARS));
-    }
+    body.extend(rest[..keep].iter().map(|line| clip(line, MAX_LINE_CHARS)));
     if cut {
-        out.push_str("\n…");
+        body.push("…".to_owned());
     }
-    let shown = 1 + keep + usize::from(cut);
-    // Defense in depth: the final text must still pass the filter.
-    if sensitive(&out) {
+    // Defense in depth: the kept text must still pass the filter.
+    if sensitive(&body.join("\n")) {
         return Err(Reject::Sensitive);
     }
     Ok(Notice {
-        text: out,
-        lines: shown,
+        source: source.map(str::to_owned),
+        body,
     })
 }

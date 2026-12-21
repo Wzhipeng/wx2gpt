@@ -9,8 +9,11 @@
 //! `wx_reply` with that ID answers the original WeChat chat. Nothing about
 //! the WeChat context or owner leaves this Mac.
 
+mod excerpts;
 pub mod mcp;
 pub mod webhook;
+
+pub use excerpts::{Excerpt, Excerpts, MAX_EXCERPT_CHARS, MAX_TITLE_CHARS};
 
 use std::fs::{self, Permissions};
 use std::io::{BufReader, ErrorKind, Write};
@@ -42,6 +45,16 @@ const MAX_PENDING: usize = 4;
 const MAX_SOCKET_CONNS: usize = 4;
 const MAX_SOCKET_LINE: u64 = 64 << 10;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Why a Dot request was not handed over. Never retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitError {
+    NotConnected,
+    TooMany,
+    /// Dot did not accept it.
+    NotAccepted,
+    Local,
+}
 
 /// JSON-RPC error codes used by events/subscribe.
 pub const INVALID_PARAMS: i64 = -32602;
@@ -471,21 +484,21 @@ impl Service {
     /// Sends one `/dot` request as a signed event. Never retried. The
     /// request becomes answerable only after a 2xx answer, and only while
     /// the same subscription is still live.
-    pub fn submit(&self, text: &str, context: &str) -> Result<(), &'static str> {
-        const NOT_CONNECTED: &str = "Dot is not connected";
-        let request_id = format!("req_{}", platform::hex(&platform::random::<16>()?));
-        let event_id = format!("evt_{}", platform::hex(&platform::random::<16>()?));
+    pub fn submit(&self, text: &str, context: &str) -> Result<(), SubmitError> {
+        let random = || platform::random::<16>().map_err(|_| SubmitError::Local);
+        let request_id = format!("req_{}", platform::hex(&random()?));
+        let event_id = format!("evt_{}", platform::hex(&random()?));
         let now = now_secs();
         let (live, generation) = {
             let mut inner = lock(&self.inner);
             let live = match &inner.live {
                 Some(l) if now < l.refresh_before => l.clone(),
-                _ => return Err(NOT_CONNECTED),
+                _ => return Err(SubmitError::NotConnected),
             };
             let now_ms = platform::now_ms();
             inner.pending.retain(|r| !expired(r, now_ms));
             if inner.pending.len() >= MAX_PENDING {
-                return Err("too many pending Dot requests");
+                return Err(SubmitError::TooMany);
             }
             let generation = inner.generation;
             inner.pending.push(Request {
@@ -505,7 +518,7 @@ impl Service {
             "data": { "request_id": request_id, "text": text },
             "cursor": null
         }))
-        .map_err(|_| "encode failed")?;
+        .map_err(|_| SubmitError::Local)?;
         let sent = (self.post)(&live.dest, &live.key, &live.id, &event_id, now, &body).is_ok();
         let mut inner = lock(&self.inner);
         let current = inner.generation == generation;
@@ -522,9 +535,9 @@ impl Service {
                     inner.pending.remove(i);
                 }
                 Err(if sent {
-                    NOT_CONNECTED
+                    SubmitError::NotConnected
                 } else {
-                    "Dot did not accept the request; it was not retried"
+                    SubmitError::NotAccepted
                 })
             }
         }

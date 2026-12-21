@@ -37,9 +37,7 @@ impl Status {
             }
             Self::SignIn => "Open ChatGPT on this Mac and sign in to Codex, then check again.",
             Self::Unavailable => "Open or update ChatGPT, confirm Codex works and try again.",
-            Self::Ready => {
-                "The local account is available. Test a reply in WeChat to check the model."
-            }
+            Self::Ready => "Test a reply in WeChat.",
         }
     }
 }

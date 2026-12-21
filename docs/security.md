@@ -46,11 +46,36 @@ The following controls reduce risk. Review each grant before enabling it.
 - **Replies**: every outgoing text is filtered. Bodies that look like they
   contain credentials are withheld entirely: PEM blocks, `Bearer` tokens,
   `key: value` / `key = value` secrets, cookies, credentials in URL user info or queries, and known
-  key prefixes such as `sk-` or `ghp_`, even inside other text. Remaining
-  local paths, UUIDs and long opaque strings are redacted, and replies are
-  capped at 1500 characters. This filter is best effort and does not
+  key prefixes such as `sk-` or `ghp_`, even inside other text. Chinese
+  labels count too: `密码`, `验证码`, `令牌` and similar followed by `：` or
+  `=` and a value with at least four letters, digits or symbols, including
+  full-width ones (`验证码：１２３４５６`); a plain status such as `密码错误` or
+  `密码：已重置` is kept. Webhook and signed-storage addresses are withheld.
+  Remaining local paths, UUIDs and long opaque strings are redacted; a path
+  written straight after Chinese text is found, and Chinese folder and file
+  names after it are masked with it. The whole text is screened before
+  Markdown is removed and before it is shortened (answers to 1200
+  characters, with a note to read the rest in Codex or Dot). This filter is best effort and does not
   guarantee that nothing sensitive is sent. Keep `allow_text_reply` off
   unless you need it.
+
+## Access while connected
+
+- The worker checks the binding and the grant, including its end date and
+  reply mode, when a request is accepted, again right before each write to
+  Codex (after any slow read), and again before a result is sent back. A
+  result for a grant that ended or was narrowed is not sent.
+- When the worker starts it records a revision of the binding, all grants and
+  the Dot consent. If the saved settings change while it runs, it stops
+  sending anything, including menus and status, and asks for a reconnect on
+  the Mac. A grant that reaches its end date on its own is removed from every
+  phone list, recent and favorite at the next message.
+- `暂停` from the phone is saved. Until **Resume forwarding** is clicked on
+  the Mac, no new request, Dot message or result body is sent; running tasks
+  report only their state.
+- Navigation that fails, a menu choice in the same batch as its menu, a
+  number for an expired or replaced menu and an unconfirmed switch all leave
+  forwarding paused rather than guessing where text should go.
 
 ## Local notifications
 

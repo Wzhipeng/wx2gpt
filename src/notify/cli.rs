@@ -9,17 +9,19 @@ use std::process::ExitCode;
 
 use serde_json::{json, Value};
 
-use super::message::{self, Reject};
+use super::message::{self, Kind, Reject};
 use super::service::{self, Failure};
 use crate::desktop::ProfileStore;
 
 pub const USAGE: &str = "usage:
-  wx2gpt notify --stdin [--source LABEL] [--dry-run]
+  wx2gpt notify --stdin [--source LABEL] [--kind info|alert|recovered] [--dry-run]
   wx2gpt notify --check
 
-Sends one short text from stdin to your own paired WeChat as a [notification].
+Sends one short text from stdin to your own paired WeChat as a local notice,
+headed by its source and kind, e.g. \"Backup  alert\".
 Needs Local notifications on in wx2gpt Settings and wx2gpt running.
 --source   a short plain label, e.g. Backup or 备份 (letters, digits, space, - _ .)
+--kind     info (default), alert (passes quiet hours) or recovered
 --dry-run  check the text and availability; send nothing
 --check    check availability only; read and send nothing
 
@@ -28,7 +30,7 @@ exit status:
   2  usage error or unusable input (empty, too large, control characters)
   3  refused: the text may contain a credential, link, path or identifier
   4  unavailable: not paired, notifications off or wx2gpt not running
-  5  suppressed: duplicate text or rate limit; nothing was sent
+  5  suppressed: duplicate, quiet hours or rate limit; nothing was sent
   6  unknown: the send may or may not have happened; do not retry
   7  failed: WeChat rejected the send";
 
@@ -61,6 +63,7 @@ enum Mode {
     Check,
     Send {
         source: Option<String>,
+        kind: Kind,
         dry_run: bool,
     },
 }
@@ -69,20 +72,31 @@ fn parse(args: &[&str]) -> Option<Mode> {
     if args == ["--check"] {
         return Some(Mode::Check);
     }
-    let (mut stdin, mut dry_run, mut source) = (false, false, None);
+    let (mut stdin, mut dry_run, mut source, mut kind) = (false, false, None, None);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match *arg {
             "--stdin" if !stdin => stdin = true,
             "--dry-run" if !dry_run => dry_run = true,
             "--source" if source.is_none() => source = Some((*it.next()?).to_owned()),
-            other => match other.strip_prefix("--source=") {
-                Some(value) if source.is_none() => source = Some(value.to_owned()),
-                _ => return None,
-            },
+            "--kind" if kind.is_none() => kind = Some(Kind::from_code(it.next()?)?),
+            other => {
+                if let Some(value) = other.strip_prefix("--source=").filter(|_| source.is_none()) {
+                    source = Some(value.to_owned());
+                } else if let Some(value) = other.strip_prefix("--kind=").filter(|_| kind.is_none())
+                {
+                    kind = Some(Kind::from_code(value)?);
+                } else {
+                    return None;
+                }
+            }
         }
     }
-    stdin.then_some(Mode::Send { source, dry_run })
+    stdin.then_some(Mode::Send {
+        source,
+        kind: kind.unwrap_or_default(),
+        dry_run,
+    })
 }
 
 pub(super) fn reject_exit(reject: Reject) -> Exit {
@@ -105,6 +119,7 @@ fn refusal(resp: &Value) -> Option<Outcome> {
             "NOTIFY_SUPPRESSED too soon after the last one",
         ),
         "rate_limited" => (Exit::Suppressed, "NOTIFY_SUPPRESSED hourly limit"),
+        "quiet" => (Exit::Suppressed, "NOTIFY_SUPPRESSED quiet hours"),
         "busy" => (Exit::Suppressed, "NOTIFY_SUPPRESSED busy"),
         "failed" => (Exit::Failed, "NOTIFY_FAILED"),
         "bad_request" => (Exit::Usage, "NOTIFY_INVALID"),
@@ -193,14 +208,18 @@ pub fn main(args: &[&str]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(Exit::Usage as u8);
     };
-    let (source, dry_run) = match mode {
+    let (source, kind, dry_run) = match mode {
         Mode::Check => {
             return finish(match available() {
                 Ok(_) => (Exit::Ok, "NOTIFY_AVAILABLE"),
                 Err(outcome) => outcome,
             })
         }
-        Mode::Send { source, dry_run } => (source, dry_run),
+        Mode::Send {
+            source,
+            kind,
+            dry_run,
+        } => (source, kind, dry_run),
     };
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
@@ -226,8 +245,8 @@ pub fn main(args: &[&str]) -> ExitCode {
         // Two separate answers: is the text valid, and could it be sent now.
         let size = format!(
             "lines={} chars={}",
-            notice.lines,
-            notice.text.chars().count()
+            notice.lines(),
+            notice.body.iter().map(|l| l.chars().count()).sum::<usize>()
         );
         return match available() {
             Ok(_) => {
@@ -246,7 +265,7 @@ pub fn main(args: &[&str]) -> ExitCode {
     };
     // prepare() accepted it, so it is UTF-8. The worker filters it again.
     let text = String::from_utf8_lossy(&raw);
-    let req = json!({ "op": "send", "source": source, "text": text });
+    let req = json!({ "op": "send", "source": source, "kind": kind.code(), "text": text });
     finish(match service::request(&path, &req) {
         Ok(resp) => send_outcome(&resp),
         Err(reason) => failure(reason),
@@ -264,20 +283,30 @@ mod tests {
             parse(&["--stdin"]),
             Some(Mode::Send {
                 source: None,
+                kind: Kind::Info,
                 dry_run: false
             })
         );
         assert_eq!(
-            parse(&["--source", "Backup", "--stdin", "--dry-run"]),
+            parse(&[
+                "--source",
+                "Backup",
+                "--stdin",
+                "--dry-run",
+                "--kind",
+                "alert"
+            ]),
             Some(Mode::Send {
                 source: Some("Backup".into()),
+                kind: Kind::Alert,
                 dry_run: true
             })
         );
         assert_eq!(
-            parse(&["--stdin", "--source=Slack"]),
+            parse(&["--stdin", "--source=Slack", "--kind=recovered"]),
             Some(Mode::Send {
                 source: Some("Slack".into()),
+                kind: Kind::Recovered,
                 dry_run: false
             })
         );
@@ -290,6 +319,8 @@ mod tests {
             &["--stdin", "hello"],
             &["--check", "--stdin"],
             &["--stdin", "--source", "A", "--source", "B"],
+            &["--stdin", "--kind", "urgent"],
+            &["--stdin", "--kind", "info", "--kind", "alert"],
         ] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
@@ -312,6 +343,7 @@ mod tests {
                 Exit::Suppressed,
             ),
             (json!({"ok": false, "error": "busy"}), Exit::Suppressed),
+            (json!({"ok": false, "error": "quiet"}), Exit::Suppressed),
             (json!({"ok": false, "error": "failed"}), Exit::Failed),
             (json!({"ok": false, "error": "sensitive"}), Exit::Refused),
             (json!({"ok": false, "error": "control"}), Exit::Usage),

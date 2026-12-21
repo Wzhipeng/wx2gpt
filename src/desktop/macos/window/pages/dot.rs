@@ -194,6 +194,44 @@ impl Controller {
             tr("Setup: in your tunnel, add a stdio MCP server that runs the copied command, then subscribe to wx.requested with webhook delivery and the activation code. Dot answers each request once."),
             rect(b.x, b.top() - card_h - 70., b.w, 58.),
         );
+        self.excerpts_row(view, l, card_h + 82., meta.dot_excerpts);
+    }
+
+    /// The opt-in switch for 今日消息 and 追问, in its own card.
+    fn excerpts_row(&self, view: &NSView, l: &Layout, below: f64, on: bool) {
+        let b = l.body;
+        let row = 58.;
+        let y = b.top() - below - row;
+        card(view, rect(b.x, y, b.w, row));
+        let text_w = b.w - 66. - 70.;
+        tile(
+            view,
+            "tray.full",
+            b.x + 18.,
+            y + 11.,
+            &NSColor::systemMintColor(),
+        );
+        let title = "Remember today's Dot messages";
+        text(
+            view,
+            tr(title),
+            rect(b.x + 66., y + 30., text_w, 20.),
+            13.5,
+            0.26,
+        );
+        caption(
+            view,
+            tr("Up to 20 short excerpts in memory for 今日消息 and 追问. Cleared at midnight."),
+            rect(b.x + 66., y + 10., text_w, 18.),
+        );
+        self.switch(
+            view,
+            (b.right() - 60., y + 17.),
+            title,
+            sel!(toggleDotExcerpts:),
+            true,
+            on,
+        );
     }
 
     pub(in crate::desktop::macos) fn toggle_dot_events(&self) {
@@ -239,6 +277,29 @@ impl Controller {
         } else {
             self.refresh_menu(true);
         }
+    }
+
+    /// Opt-in memory of today's Dot messages for 今日消息 and 追问.
+    pub(in crate::desktop::macos) fn toggle_dot_excerpts(&self) {
+        let before = self.meta();
+        if before.binding.is_none() || !before.dot_events {
+            return;
+        }
+        let enable = !before.dot_excerpts;
+        let (title, body) = if enable {
+            (
+                "Remember today's Dot messages?",
+                "wx2gpt keeps up to 20 short excerpts of Dot replies in memory, on this Mac only, so you can read them again with 今日消息 and ask a follow-up with 追问. They are cleared at midnight, when the clock or time zone changes, and when wx2gpt stops.",
+            )
+        } else {
+            (
+                "Stop remembering Dot messages?",
+                "Excerpts kept in memory are cleared now.",
+            )
+        };
+        self.change_access(&before, title, tr(body), |store| {
+            store.set_dot_excerpts(enable)
+        });
     }
 
     /// Shows a one-time code. Only its digest reaches the worker.

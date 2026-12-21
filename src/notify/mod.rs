@@ -8,8 +8,8 @@
 //! - The CLI talks to the running worker over an owner-only Unix socket in
 //!   the private desktop directory. There is no network listener.
 //! - The worker re-filters every text, rechecks the opt-in and binding, then
-//!   applies duplicate and rate limits before one send without a reply
-//!   context. Sends are never retried.
+//!   applies quiet hours (alerts pass), duplicate coalescing and the hourly
+//!   cap before one send without a reply context. Sends are never retried.
 //! - Notifications never reach Codex or Dot and do not change phone routing
 //!   or timers.
 
@@ -20,4 +20,5 @@ pub mod service;
 #[cfg(test)]
 mod tests;
 
+pub use limits::Policy;
 pub use service::{serve, Gate, Service};

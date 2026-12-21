@@ -13,99 +13,73 @@ use crate::codex::projects::{
     self, list_projects, list_threads_in, project_thread_ok, read_account_tag, read_project,
     root_is_unique, safe_title,
 };
-use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEOUT};
+use crate::codex::{self, CallError, Connection, TurnTracker, CALL_TIMEOUT};
 use crate::gateway::config;
 use crate::platform::{self, lock};
 
+use super::existing::{lost_tracking, Queued};
+use crate::gateway::copy::{Message, NotSent, Outcome, Unknown};
 use crate::gateway::phone::{Stamp, Target, ThreadRef, MAX_SNAPSHOT};
 use crate::gateway::runtime::stopping;
+use crate::gateway::tasks::{State, Via};
 use crate::gateway::timing::{Follow, Seen, Step};
 use crate::gateway::{Gateway, ProjectRoute, WorkGuard};
 
 const EVENT_WAIT: Duration = Duration::from_secs(2);
 
 impl Gateway {
-    pub(in crate::gateway) fn thread_label(&self, t: &ThreadRef) -> String {
-        format!("[{} · {}]", t.project, t.title)
-    }
-
     /// Rechecks the Codex account, the project and its single root. Returns
     /// whether legacy threads without a project ID may be addressed.
-    fn verify_project(&self, conn: &Connection, p: &ProjectRoute) -> Result<bool, &'static str> {
+    fn verify_project(&self, conn: &Connection, p: &ProjectRoute) -> Result<bool, NotSent> {
         match read_account_tag(conn) {
             Ok(Some(tag)) if platform::ct_eq(&tag, &p.codex_account) => {}
-            Ok(_) => {
-                return Err(self.t(
-                    "本机 Codex 账号或工作区已变化，项目授权已停用；未发送任何内容。",
-                    "the Codex account or workspace changed; the project grant is paused and nothing was sent.",
-                ))
-            }
-            Err(_) => {
-                return Err(self.t(
-                    "无法确认 Codex 账号；未发送任何内容。",
-                    "could not confirm the Codex account; nothing was sent.",
-                ))
-            }
+            Ok(_) => return Err(NotSent::AccountChanged),
+            Err(_) => return Err(NotSent::VerifyFailed),
         }
-        let project = read_project(conn, &p.project_id).map_err(|_| {
-            self.t(
-                "项目已不存在或无法读取；未发送任何内容。",
-                "the project is missing or unreadable; nothing was sent.",
-            )
-        })?;
+        let project = read_project(conn, &p.project_id).map_err(|_| NotSent::ProjectMissing)?;
         if project.single_root(&config::real_canon) != Some(p.root.as_str()) {
-            return Err(self.t(
-                "项目目录已变化；请在 Mac 上重新授权。未发送任何内容。",
-                "the project folder changed; grant it again on the Mac. Nothing was sent.",
-            ));
+            return Err(NotSent::FolderChanged);
         }
-        let all = list_projects(conn).map_err(|_| {
-            self.t(
-                "无法读取项目列表；未发送任何内容。",
-                "could not read the project list; nothing was sent.",
-            )
-        })?;
+        let all = list_projects(conn).map_err(|_| NotSent::ListFailed)?;
         Ok(root_is_unique(&all, &p.project_id, &p.root))
     }
 
-    fn spawn_connection(&self, events: bool) -> Result<Arc<Connection>, &'static str> {
-        let conn = Connection::spawn(events).map_err(|_| {
-            self.t(
-                "Codex 不可用；未发送任何内容。",
-                "Codex is unavailable; nothing was sent.",
-            )
-        })?;
+    fn spawn_connection(&self, events: bool) -> Result<Arc<Connection>, NotSent> {
+        let conn = Connection::spawn(events).map_err(|_| NotSent::CodexUnavailable)?;
         self.track(&conn);
         Ok(conn)
     }
 
-    /// The project's current conversations, newest first as Codex lists them.
+    /// The project's current conversations, newest first as Codex lists
+    /// them. A status-only project shows no titles, since Codex may derive
+    /// them from prompts.
     pub(in crate::gateway) fn load_project_threads(
         &self,
         p: &ProjectRoute,
-    ) -> Result<Vec<ThreadRef>, &'static str> {
+    ) -> Result<Vec<ThreadRef>, NotSent> {
         let conn = self.spawn_connection(false)?;
         let legacy_ok = self.verify_project(&conn, p)?;
         let mut out = Vec::new();
-        let untitled = self.t("（未命名）", "(untitled)");
+        let generic = self.t("会话", "Conversation");
+        let untitled = self.t("未命名", "Untitled");
         list_threads_in(&conn, &p.root, |t| {
             if project_thread_ok(t, &p.project_id, &p.root, legacy_ok) {
                 if let Some(id) = t.get("id").and_then(Value::as_str) {
+                    let title = if p.allow_text_reply {
+                        safe_title(t).unwrap_or_else(|| untitled.to_owned())
+                    } else {
+                        generic.to_owned()
+                    };
                     out.push(ThreadRef {
                         project: p.alias.clone(),
                         thread_id: id.to_owned(),
-                        title: safe_title(t).unwrap_or_else(|| untitled.to_owned()),
+                        title,
                     });
                 }
             }
             out.len() < MAX_SNAPSHOT
         })
-        .map_err(|_| {
-            self.t(
-                "无法读取会话列表。",
-                "could not list the project's conversations.",
-            )
-        })?;
+        .map_err(|_| NotSent::ListFailed)?;
         let mut titles: Vec<String> = out.iter().map(|t| t.title.clone()).collect();
         projects::disambiguate(&mut titles);
         for (thread, title) in out.iter_mut().zip(titles) {
@@ -134,12 +108,8 @@ impl Gateway {
         conn: &Connection,
         p: &ProjectRoute,
         thread_id: &str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), NotSent> {
         let legacy_ok = self.verify_project(conn, p)?;
-        let refused = self.t(
-            "会话已不在该项目或已归档；未发送任何内容。",
-            "the conversation is no longer in this project or was archived; nothing was sent.",
-        );
         match conn.call(
             "thread/read",
             json!({ "threadId": thread_id }),
@@ -153,7 +123,7 @@ impl Gateway {
                     &p.root,
                     legacy_ok,
                 ) => {}
-            _ => return Err(refused),
+            _ => return Err(NotSent::NotInProject),
         }
         let mut listed = false;
         list_threads_in(conn, &p.root, |t| {
@@ -163,8 +133,8 @@ impl Gateway {
             }
             true
         })
-        .map_err(|_| refused)?;
-        listed.then_some(()).ok_or(refused)
+        .map_err(|_| NotSent::ListFailed)?;
+        listed.then_some(()).ok_or(NotSent::NotInProject)
     }
 
     /// The turns of a project conversation after a fresh check of the
@@ -188,30 +158,32 @@ impl Gateway {
         text: &str,
         context: &str,
         work: &WorkGuard,
-    ) -> String {
+    ) -> Outcome {
         let Some(p) = self.project(&t.project).cloned() else {
-            return self
-                .t("项目授权已撤销。", "the project grant was revoked.")
-                .into();
+            return Outcome::NotSent(NotSent::Revoked);
         };
         let _busy = match self.claim_thread(&t.thread_id) {
             Ok(guard) => guard,
-            Err(msg) => return msg.into(),
+            Err(why) => return Outcome::NotSent(why),
         };
         let conn = match self.spawn_connection(false) {
             Ok(c) => c,
-            Err(msg) => return msg.into(),
+            Err(why) => return Outcome::NotSent(why),
         };
-        if let Err(msg) = self.verify_thread(&conn, &p, &t.thread_id) {
-            return msg.into();
+        if let Err(why) = self.verify_thread(&conn, &p, &t.thread_id) {
+            return Outcome::NotSent(why);
         }
-        let allow = self.thread_text_allowed(&p, &t.thread_id);
+        let label = self.target_label(&Target::Thread(t.clone()));
         self.submit_queued(
             &conn,
             &t.thread_id,
             text,
-            (&self.thread_label(t), allow),
-            context,
+            Queued {
+                label: &label,
+                grant: p.grant(),
+                allow_text_reply: self.thread_text_allowed(&p, &t.thread_id),
+                context,
+            },
             work,
         )
     }
@@ -225,210 +197,183 @@ impl Gateway {
         text: &str,
         context: &str,
         epoch: u64,
-    ) -> String {
+    ) -> (String, Outcome) {
+        let fallback = format!(
+            "{} · {}",
+            self.project_label(alias),
+            self.t("新会话", "new conversation")
+        );
         let Some(p) = self.project(alias).cloned() else {
-            return self
-                .t("项目授权已撤销。", "the project grant was revoked.")
-                .into();
+            return (fallback, Outcome::NotSent(NotSent::Revoked));
         };
         // Bound creation before thread/start: one at a time per project, and
         // within the global cap of in-flight requests.
         let mut reservation = match self.claim_thread(&format!("new:{}", p.alias)) {
             Ok(guard) => guard,
-            Err(msg) => return msg.into(),
+            Err(why) => return (fallback, Outcome::NotSent(why)),
         };
         let conn = match self.spawn_connection(true) {
             Ok(c) => c,
-            Err(msg) => return msg.into(),
+            Err(why) => return (fallback, Outcome::NotSent(why)),
         };
-        if let Err(msg) = self.verify_project(&conn, &p) {
-            return msg.into();
+        if let Err(why) = self.verify_project(&conn, &p) {
+            return (fallback, Outcome::NotSent(why));
         }
-        if stopping() {
-            return "stopped before submission.".into();
+        if let Err(why) = self.write_gate(p.grant()) {
+            return (fallback, Outcome::NotSent(why));
         }
         let started = conn.call(
             "thread/start",
             projects::project_start_params(&p.project_id, &p.root),
             CALL_TIMEOUT,
         );
-        let thread_id = match started {
-            Ok(r) => match projects::verify_project_started(&r, &p.project_id, &p.root) {
-                Some(id) => id,
-                None => {
-                    conn.kill();
-                    return self
-                        .t(
-                            "新会话未通过校验，已停止；未发送消息。",
-                            "the new conversation failed verification; nothing was sent.",
-                        )
-                        .into();
-                }
-            },
-            Err(_) => {
-                conn.kill();
-                return self
-                    .t(
-                        "无法新建会话；未发送消息。",
-                        "the conversation could not be created; nothing was sent.",
-                    )
-                    .into();
-            }
+        let verified = started
+            .ok()
+            .and_then(|r| projects::verify_project_started(&r, &p.project_id, &p.root));
+        let Some(thread_id) = verified else {
+            conn.kill();
+            return (fallback, Outcome::NotSent(NotSent::CreateFailed));
         };
         if !reservation.rekey(&thread_id) {
             conn.kill();
-            return self
-                .t(
-                    "新会话 ID 冲突，已停止；未发送消息。",
-                    "the new conversation ID is already in use; nothing was sent.",
-                )
-                .into();
+            return (fallback, Outcome::NotSent(NotSent::CreateFailed));
         }
-        if stopping() {
-            return "stopped before submission.".into();
+        let thread = ThreadRef {
+            project: p.alias.clone(),
+            thread_id: thread_id.clone(),
+            title: self.t("新会话", "new conversation").to_owned(),
+        };
+        let target = Target::Thread(thread);
+        let label = self.target_label(&target);
+        if let Err(why) = self.write_gate(p.grant()) {
+            conn.kill();
+            return (label, Outcome::NotSent(why));
         }
         // From here the new conversation has a question in progress.
-        let work = WorkGuard::begin(self, thread_id.clone());
+        let work = WorkGuard::begin(self, thread_id.clone(), label.clone(), Via::New);
         let params = json!({ "threadId": thread_id, "input": codex::input(text) });
         let started = conn.call("turn/start", params, CALL_TIMEOUT);
         if !matches!(started, Err(CallError::Rpc)) {
             work.accept();
         }
         let turn_id = match started {
-            Ok(r) => match codex::started_turn_id(&r) {
-                Some(t) => t,
-                None => {
-                    conn.kill();
-                    return "turn start was not confirmed. Not retried; check Codex.".into();
-                }
-            },
-            Err(CallError::Rpc) => return "Codex rejected the turn.".into(),
-            Err(_) => {
-                conn.kill();
-                return "turn start status unknown. Not retried; check Codex.".into();
+            Ok(r) => codex::started_turn_id(&r),
+            Err(CallError::Rpc) => {
+                let outcome = Outcome::NotSent(NotSent::Rejected);
+                work.finish(&outcome);
+                return (label, outcome);
             }
+            Err(_) => None,
+        };
+        let Some(turn_id) = turn_id else {
+            conn.kill();
+            let outcome = Outcome::Unknown(Unknown::NoAck);
+            work.finish(&outcome);
+            return (label, outcome);
         };
         println!("PROJECT_THREAD_CREATED");
-        let thread = ThreadRef {
-            project: p.alias.clone(),
-            thread_id: thread_id.clone(),
-            title: self.t("新会话", "new conversation").to_owned(),
+        work.progress(State::Running);
+        // Only say plain text continues here if the user has not moved on.
+        let current = lock(&self.phone).epoch == epoch;
+        let notice = Message::head(&label).line(self.t(
+            "已新建只读会话，正在处理第一条。",
+            "Created a read-only conversation and started your first message.",
+        ));
+        let notice = if current {
+            notice.line(self.t(
+                "之后的消息会继续发到这里。",
+                "Plain text now continues here.",
+            ))
+        } else {
+            notice
         };
-        let delivery = self.reply(
-            context,
-            &format!(
-                "{} {}",
-                self.thread_label(&thread),
-                self.t(
-                    "已新建会话（只读、不需要审批），并开始处理第一条消息。之后的纯文本会继续发到这里。",
-                    "created a new read-only conversation and started your first message. Plain text now continues here.",
-                )
-            ),
-        );
-        if delivery == crate::wechat::Delivery::Confirmed {
+        if let Some(boundary) = self.send_marked(context, &notice).filter(|_| current) {
             let idle = self.timing().idle();
             let mut phone = lock(&self.phone);
             if phone.epoch == epoch {
-                phone.select(
-                    Target::Thread(thread.clone()),
-                    thread_id.clone(),
-                    Stamp::now(),
-                    idle,
-                );
+                phone.activate(target, thread_id.clone(), boundary, Stamp::now(), idle);
             }
         }
-        let allow = p.allow_text_reply;
-        let label = self.thread_label(&thread);
-        let mut tracker = TurnTracker::new(&thread_id, &turn_id);
-        // Our own child runs this turn: alive and not ended means running.
+        let outcome = self.follow_new_turn(
+            &conn,
+            &thread_id,
+            &turn_id,
+            &label,
+            context,
+            p.allow_text_reply,
+        );
+        work.finish(&outcome);
+        (label, outcome)
+    }
+
+    /// Follows the first turn of a conversation we created: our own child
+    /// runs it, so alive and not ended means running.
+    fn follow_new_turn(
+        &self,
+        conn: &Connection,
+        thread_id: &str,
+        turn_id: &str,
+        label: &str,
+        context: &str,
+        allow_text_reply: bool,
+    ) -> Outcome {
+        let mut tracker = TurnTracker::new(thread_id, turn_id);
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
         loop {
             if stopping() {
-                return "stopped following.".into();
+                return Outcome::Unknown(Unknown::Stopping);
             }
             match follow.observe(Instant::now(), Seen::Active) {
                 Step::Wait => {}
                 Step::Notice => {
                     let minutes = follow.elapsed_minutes(Instant::now());
-                    self.say(context, &self.still_working(&label, minutes));
+                    self.say(context, &self.still_working(label, minutes));
                 }
                 Step::Lost(why) => {
                     conn.kill();
-                    return self.lost_tracking(why);
+                    return lost_tracking(why);
                 }
             }
             if let Some(ev) = conn.next_event(EVENT_WAIT) {
                 tracker.observe(&ev);
-                match tracker.outcome() {
-                    None => continue,
-                    Some(TurnEnd::Completed(Some(answer))) => {
-                        return self.completion_with(allow, &answer)
-                    }
-                    Some(TurnEnd::Completed(None)) => {
-                        return "completed, but no final answer was reported.".into()
-                    }
-                    Some(TurnEnd::Ambiguous) => {
-                        return "completed with an ambiguous final answer.".into()
-                    }
-                    Some(TurnEnd::Interrupted) => return "stopped.".into(),
-                    Some(TurnEnd::Failed) => return "the turn failed.".into(),
+                if let Some(end) = tracker.outcome() {
+                    return self.turn_outcome(end, allow_text_reply);
                 }
             }
             if conn.is_closed() {
-                return self
-                    .t(
-                        "Codex 会话已关闭，无法继续跟踪，结果未知。不会重试，请在 Codex 中查看。",
-                        "the Codex session closed; tracking stopped and the result is unknown. Not retried; check Codex.",
-                    )
-                    .into();
+                return Outcome::Unknown(Unknown::Disconnected);
             }
         }
     }
 
     /// Sets a confirmed title on a project conversation. Once, never retried.
-    pub(in crate::gateway) fn rename_thread(&self, t: &ThreadRef, title: &str) -> String {
+    pub(in crate::gateway) fn rename_thread(&self, t: &ThreadRef, title: &str) -> Outcome {
         let Some(p) = self.project(&t.project).cloned() else {
-            return self
-                .t("项目授权已撤销。", "the project grant was revoked.")
-                .into();
+            return Outcome::NotSent(NotSent::Revoked);
         };
         let _busy = match self.claim_thread(&t.thread_id) {
             Ok(guard) => guard,
-            Err(msg) => return msg.into(),
+            Err(why) => return Outcome::NotSent(why),
         };
         let conn = match self.spawn_connection(false) {
             Ok(c) => c,
-            Err(msg) => return msg.into(),
+            Err(why) => return Outcome::NotSent(why),
         };
-        if let Err(msg) = self.verify_thread(&conn, &p, &t.thread_id) {
-            return msg.into();
+        if let Err(why) = self.verify_thread(&conn, &p, &t.thread_id) {
+            return Outcome::NotSent(why);
         }
-        if stopping() {
-            return "stopped before submission.".into();
+        if let Err(why) = self.write_gate(p.grant()) {
+            return Outcome::NotSent(why);
         }
         let params = json!({ "threadId": t.thread_id, "name": title });
         match conn.call("thread/name/set", params, CALL_TIMEOUT) {
             Ok(_) => {
                 println!("PROJECT_THREAD_RENAMED");
-                let mut phone = lock(&self.phone);
-                if let Some(sel) = &mut phone.selection {
-                    if let Target::Thread(sel) = &mut sel.target {
-                        if sel.thread_id == t.thread_id {
-                            sel.title = title.to_owned();
-                        }
-                    }
-                }
-                self.t("已改名。", "renamed.").into()
+                lock(&self.phone).retitle(&t.thread_id, title);
+                Outcome::Renamed
             }
-            Err(CallError::Rpc) => self
-                .t("Codex 拒绝了改名。", "Codex rejected the rename.")
-                .into(),
-            Err(_) => self
-                .t(
-                    "改名结果未知，未重试；请在 Codex 中查看。",
-                    "rename status unknown. Not retried; check Codex.",
-                )
-                .into(),
+            Err(CallError::Rpc) => Outcome::NotSent(NotSent::Rejected),
+            Err(_) => Outcome::Unknown(Unknown::NoAck),
         }
     }
 }

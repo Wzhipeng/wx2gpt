@@ -11,7 +11,10 @@ use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEO
 use crate::gateway::config::RouteMode;
 use crate::platform::{self, lock};
 
+use super::existing::lost_tracking;
+use crate::gateway::copy::{Message, NotSent, Outcome, Unknown};
 use crate::gateway::runtime::stopping;
+use crate::gateway::tasks::{Control, State};
 use crate::gateway::timing::{Follow, Seen, Step};
 use crate::gateway::{ActiveTurn, Gateway, ManagedSession, RouteSlot, WorkGuard};
 
@@ -65,58 +68,36 @@ impl Drop for ControlPermit {
 }
 
 impl Gateway {
-    /// Returns the live managed session, creating and verifying one if needed.
-    fn managed_session(
-        &self,
-        slot: &RouteSlot,
-    ) -> Result<(ManagedSession, &'static str), &'static str> {
+    /// Returns the live managed session, creating and verifying one if
+    /// needed. `true` if an earlier session was lost and replaced.
+    fn managed_session(&self, slot: &RouteSlot) -> Result<(ManagedSession, bool), NotSent> {
         let had_previous = {
             let runtime = lock(&slot.runtime);
             match &runtime.session {
-                Some(s) if !s.connection.is_closed() => return Ok((s.clone(), "")),
+                Some(s) if !s.connection.is_closed() => return Ok((s.clone(), false)),
                 Some(_) => true,
                 None => false,
             }
         };
         lock(&slot.runtime).session = None;
-        let connection = Connection::spawn(true).map_err(|_| {
-            self.t(
-                "Codex 不可用；没有开始。",
-                "Codex is unavailable; nothing was started.",
-            )
-        })?;
+        let connection = Connection::spawn(true).map_err(|_| NotSent::CodexUnavailable)?;
         self.track(&connection);
+        self.write_gate(slot.config.grant())?;
         let r = connection
             .call(
                 "thread/start",
                 codex::managed_start_params(&slot.config.cwd),
                 CALL_TIMEOUT,
             )
-            .map_err(|_| {
-                self.t(
-                    "无法启动只读会话；未发送任何内容。",
-                    "managed session could not be started; nothing was sent.",
-                )
-            })?;
-        let thread_id = codex::verify_started(&r, &slot.config.cwd).ok_or(self.t(
-            "只读会话未通过校验；未发送任何内容。",
-            "managed session failed verification; nothing was sent.",
-        ))?;
+            .map_err(|_| NotSent::CreateFailed)?;
+        let thread_id = codex::verify_started(&r, &slot.config.cwd).ok_or(NotSent::VerifyFailed)?;
         let session = ManagedSession {
             connection,
             thread_id,
         };
         lock(&slot.runtime).session = Some(session.clone());
         println!("MANAGED_SESSION_STARTED");
-        let note = if had_previous {
-            self.t(
-                "上一个会话已结束，已开始新会话。",
-                "previous managed session ended; new session. ",
-            )
-        } else {
-            self.t("已开始新会话。", "new managed session. ")
-        };
-        Ok((session, note))
+        Ok((session, had_previous))
     }
 
     pub(in crate::gateway) fn run_managed(
@@ -125,24 +106,29 @@ impl Gateway {
         text: &str,
         context: &str,
         work: &WorkGuard,
-    ) -> String {
+    ) -> Outcome {
         let alias = &slot.config.alias;
+        let label = self.route_label(alias);
         let Ok(code) = platform::turn_code() else {
-            return self
-                .t(
-                    "本机错误；未发送任何内容。",
-                    "local error; nothing was sent.",
-                )
-                .into();
+            return Outcome::NotSent(NotSent::LocalError);
         };
-        let (session, note) = match self.managed_session(slot) {
-            Ok(s) => s,
-            Err(msg) => return msg.into(),
+        let session = match self.managed_session(slot) {
+            Ok((session, replaced)) => {
+                if replaced {
+                    self.say(
+                        context,
+                        &Message::head(&label).line(self.t(
+                            "上一段对话已结束，这条在新对话里处理。",
+                            "The previous chat ended; this message starts a new one.",
+                        )),
+                    );
+                }
+                session
+            }
+            Err(why) => return Outcome::NotSent(why),
         };
-        if stopping() {
-            return self
-                .t("已在提交前停止。", "stopped before submission.")
-                .into();
+        if let Err(why) = self.write_gate(slot.config.grant()) {
+            return Outcome::NotSent(why);
         }
         let params = json!({ "threadId": session.thread_id, "input": codex::input(text) });
         let started = session.connection.call("turn/start", params, CALL_TIMEOUT);
@@ -154,22 +140,13 @@ impl Gateway {
                 Some(t) => t,
                 None => {
                     self.discard_session(slot);
-                    return self.t("未确认任务已开始；已关闭该会话，不会重试。", "turn start was not confirmed; the managed session was closed. Not retried.").into();
+                    return Outcome::Unknown(Unknown::NoAck);
                 }
             },
-            Err(CallError::Rpc) => {
-                return self
-                    .t("Codex 拒绝了这次任务。", "Codex rejected the turn.")
-                    .into()
-            }
+            Err(CallError::Rpc) => return Outcome::NotSent(NotSent::Rejected),
             Err(_) => {
                 self.discard_session(slot);
-                return self
-                    .t(
-                        "任务是否开始未知；已关闭该会话，不会重试。",
-                        "turn start status unknown; the managed session was closed. Not retried.",
-                    )
-                    .into();
+                return Outcome::Unknown(Unknown::NoAck);
             }
         };
         lock(&slot.runtime).active = Some(ActiveTurn {
@@ -177,11 +154,11 @@ impl Gateway {
             code: code.clone(),
         });
         println!("MANAGED_TURN_STARTED");
-        let started = match self.lang {
-            crate::gateway::PhoneLanguage::Chinese => format!("[{alias}] {note}已开始处理，代码 {code}。可发送 /steer {alias} {code} 内容 调整，或 /stop {alias} {code} 停止。"),
-            crate::gateway::PhoneLanguage::English => format!("[{alias}] {note}Turn started, code {code}. Use /steer {alias} {code} TEXT or /stop {alias} {code}."),
-        };
-        self.say(context, &started);
+        work.progress(State::Running);
+        work.control(Some(Control {
+            alias: alias.clone(),
+            code,
+        }));
         let mut tracker = TurnTracker::new(&session.thread_id, &turn_id);
         // The session is our own child process: while it is alive and the
         // turn has not ended, the turn is known to be running. No deadline
@@ -190,62 +167,45 @@ impl Gateway {
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
         loop {
             if stopping() {
-                return self.t("已停止跟踪。", "stopped following.").into();
+                return Outcome::Unknown(Unknown::Stopping);
             }
             match follow.observe(Instant::now(), Seen::Active) {
                 Step::Wait => {}
                 Step::Notice => {
                     let minutes = follow.elapsed_minutes(Instant::now());
-                    self.say(context, &self.still_working(&format!("[{alias}]"), minutes));
+                    self.say(context, &self.still_working(&label, minutes));
                 }
                 Step::Lost(why) => {
                     self.discard_session(slot);
-                    return self.lost_tracking(why);
+                    return lost_tracking(why);
                 }
             }
             if let Some(ev) = session.connection.next_event(EVENT_WAIT) {
                 tracker.observe(&ev);
-                match tracker.outcome() {
-                    None => continue,
-                    Some(TurnEnd::Completed(Some(answer))) => {
-                        return self.completion(slot, &answer)
-                    }
-                    Some(TurnEnd::Completed(None)) => {
-                        return self
-                            .t(
-                                "已完成，但没有最终回答。",
-                                "completed, but no final answer was reported.",
-                            )
-                            .into()
-                    }
-                    Some(TurnEnd::Ambiguous) => {
-                        return self
-                            .t(
-                                "已完成，但最终回答不唯一。",
-                                "completed with an ambiguous final answer.",
-                            )
-                            .into()
-                    }
-                    Some(TurnEnd::Interrupted) => return self.t("已停止。", "stopped.").into(),
-                    Some(TurnEnd::Failed) => {
-                        return self.t("任务失败。", "the turn failed.").into()
-                    }
+                if let Some(end) = tracker.outcome() {
+                    return self.turn_outcome(end, slot.config.allow_text_reply);
                 }
             }
             if session.connection.is_closed() {
                 lock(&slot.runtime).session = None;
-                return self
-                    .t(
-                        "Codex 会话已关闭，无法继续跟踪，结果未知。不会重试。",
-                        "the Codex session closed; tracking stopped and the result is unknown. Not retried.",
-                    )
-                    .into();
+                return Outcome::Unknown(Unknown::Disconnected);
             }
         }
     }
 
-    /// Closes a managed session whose state is untracked, so a later /ask can
-    /// never merge into an unknown turn. The next /ask starts a fresh session.
+    /// How a followed turn ended.
+    pub(in crate::gateway) fn turn_outcome(&self, end: TurnEnd, allow_text_reply: bool) -> Outcome {
+        match end {
+            TurnEnd::Completed(Some(answer)) => self.finished(allow_text_reply, answer),
+            TurnEnd::Completed(None) => Outcome::NoAnswer,
+            TurnEnd::Ambiguous => Outcome::Ambiguous,
+            TurnEnd::Interrupted => Outcome::Stopped,
+            TurnEnd::Failed => Outcome::Failed,
+        }
+    }
+
+    /// Closes a managed session whose state is untracked, so a later
+    /// request can never merge into an unknown turn.
     fn discard_session(&self, slot: &RouteSlot) {
         let session = lock(&slot.runtime).session.take();
         if let Some(s) = session {
@@ -253,6 +213,7 @@ impl Gateway {
         }
     }
 
+    /// `/steer` and `/stop` for the running turn of a managed route.
     pub(in crate::gateway) fn control(
         self: &Arc<Self>,
         alias: &str,
@@ -261,43 +222,53 @@ impl Gateway {
         context: String,
     ) {
         let Some(slot) = self.slot(alias) else {
-            self.say(&context, "Unknown alias. Send /routes.");
-            return;
+            return self.say(&context, &self.unknown_alias());
+        };
+        let label = self.route_label(alias);
+        let refuse = |line: &str| {
+            Message::status(self.lang, &label, self.t("没有发送", "not sent")).line(line)
         };
         let target = {
             let runtime = lock(&slot.runtime);
             match check_control(slot.config.mode, runtime.active.as_ref(), code) {
-                Ok(active) => match &runtime.session {
-                    Some(s) => Ok((s.clone(), active.turn_id.clone())),
-                    None => Err("no live managed session."),
-                },
-                Err(ControlError::NotManaged) => Err("controls only apply to managed routes."),
-                Err(ControlError::NoActiveTurn) => Err("no running turn."),
-                Err(ControlError::WrongCode) => Err("turn code does not match the running turn."),
+                Ok(active) => runtime
+                    .session
+                    .as_ref()
+                    .map(|s| (s.clone(), active.turn_id.clone()))
+                    .ok_or(self.t("没有进行中的任务。", "Nothing is running.")),
+                Err(ControlError::NotManaged) => Err(self.t(
+                    "只有安全聊天这类只读会话可以调整或停止。",
+                    "Only read-only chats like the safe chat can be steered or stopped.",
+                )),
+                Err(ControlError::NoActiveTurn) => {
+                    Err(self.t("没有进行中的任务。", "Nothing is running."))
+                }
+                Err(ControlError::WrongCode) => Err(self.t(
+                    "代码和进行中的任务不一致。发「任务」看详情。",
+                    "The code does not match the running task. Send tasks for details.",
+                )),
             }
         };
         let (session, turn_id) = match target {
             Ok(t) => t,
-            Err(msg) => {
-                self.say(&context, &format!("[{alias}] {msg}"));
-                return;
-            }
+            Err(line) => return self.say(&context, &refuse(line)),
         };
+        // Steering writes to Codex; stopping a running task is always allowed.
+        if steer.is_some() {
+            if let Err(why) = self.write_gate(slot.config.grant()) {
+                return self.say(&context, &refuse(why.line(self.lang)));
+            }
+        }
         let Some(worker) = ControlPermit::acquire() else {
-            self.say(
-                &context,
-                &format!("[{alias}] too many control requests in flight; try again shortly."),
-            );
-            return;
+            return self.say(&context, &refuse(NotSent::TooMany.line(self.lang)));
         };
         let gateway = self.clone();
-        let alias = alias.to_owned();
         thread::spawn(move || {
             let _worker = worker;
             if stopping() {
                 return;
             }
-            let msg = match steer {
+            let (state, line) = match steer {
                 Some(text) => {
                     let params = json!({
                         "threadId": session.thread_id,
@@ -309,10 +280,20 @@ impl Gateway {
                             if r.get("turnId").and_then(|v| v.as_str())
                                 == Some(turn_id.as_str()) =>
                         {
-                            "steer accepted by the running turn."
+                            (
+                                gateway.t("已调整", "steered"),
+                                gateway
+                                    .t("进行中的任务收到了补充。", "The running task received it."),
+                            )
                         }
-                        Err(CallError::Rpc) => "steer rejected (the turn may have ended).",
-                        _ => "steer status unknown. Not retried.",
+                        Err(CallError::Rpc) => (
+                            gateway.t("没有发送", "not sent"),
+                            gateway.t("任务可能已经结束。", "The task may have ended."),
+                        ),
+                        _ => (
+                            gateway.t("结果未知", "result unknown"),
+                            gateway.t("没有收到确认，不会重试。", "Not confirmed; not retried."),
+                        ),
                     }
                 }
                 None => {
@@ -321,13 +302,26 @@ impl Gateway {
                         .connection
                         .call("turn/interrupt", params, CALL_TIMEOUT)
                     {
-                        Ok(_) => "stop requested; waiting for the turn to end.",
-                        Err(CallError::Rpc) => "stop rejected (the turn may have ended).",
-                        Err(_) => "stop status unknown. Not retried.",
+                        Ok(_) => (
+                            gateway.t("正在停止", "stopping"),
+                            gateway.t("停下后会通知你。", "You will hear when it stops."),
+                        ),
+                        Err(CallError::Rpc) => (
+                            gateway.t("没有停止", "not stopped"),
+                            gateway.t("任务可能已经结束。", "The task may have ended."),
+                        ),
+                        Err(_) => (
+                            gateway.t("结果未知", "result unknown"),
+                            gateway.t("没有收到确认，不会重试。", "Not confirmed; not retried."),
+                        ),
                     }
                 }
             };
-            gateway.say(&context, &format!("[{alias}] {msg}"));
+            let label = gateway.route_label(&slot.config.alias);
+            gateway.say(
+                &context,
+                &Message::status(gateway.lang, &label, state).line(line),
+            );
         });
     }
 }

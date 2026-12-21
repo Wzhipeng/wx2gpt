@@ -7,17 +7,27 @@
 
 mod commands;
 pub mod config;
+pub(crate) mod copy;
 mod dispatch;
+mod dot_link;
+mod forward;
+mod health;
+mod intake;
+mod labels;
 mod phone;
 mod polling;
+mod ports;
 mod routes;
 mod runtime;
+mod tasks;
 #[cfg(test)]
 mod tests;
 pub mod timing;
+mod wiring;
 
-pub use phone::PhoneLanguage;
-pub use runtime::{request_stop, run, run_setup};
+pub use copy::PhoneLanguage;
+pub use ports::{Access, GrantRef};
+pub use runtime::{request_stop, resume_dispatch, run, run_setup};
 pub use timing::Timing;
 
 use std::collections::HashSet;
@@ -28,9 +38,14 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::codex::Connection;
 use crate::dot::{self, Hub};
 use crate::gateway::config::Route;
-use crate::platform::lock;
+use crate::platform::local_time::LocalTime;
+use crate::platform::{self, lock};
 use crate::redaction;
-use crate::wechat::{self, Client, Delivery};
+use crate::wechat::{self, Delivery};
+
+use copy::{Message, Outcome};
+use intake::Intake;
+use ports::{Outbox, Runner};
 
 /// A granted Codex project (desktop only). Conversations are found and
 /// rechecked at use; none are stored.
@@ -40,8 +55,20 @@ pub struct ProjectRoute {
     pub project_id: String,
     pub root: String,
     pub name: String,
+    /// Optional short local nickname shown on the phone.
+    pub label: Option<String>,
     pub allow_text_reply: bool,
     pub codex_account: String,
+}
+
+impl ProjectRoute {
+    fn grant(&self) -> GrantRef<'_> {
+        GrantRef {
+            alias: &self.alias,
+            id: Some(&self.project_id),
+            replies: self.allow_text_reply,
+        }
+    }
 }
 
 /// Everything a gateway run needs, independent of where it was loaded from.
@@ -54,12 +81,20 @@ pub struct GatewaySetup {
     /// Opt-in Dot through MCP Events (desktop only).
     pub dot_events: Option<crate::dot::events::EventsSetup>,
     pub dot_enabled: bool,
+    /// Opt-in: remember short excerpts of today's Dot messages in memory.
+    pub dot_excerpts: bool,
     /// Opt-in local notifications (desktop only). The gate rechecks the
     /// saved opt-in and binding before each one.
-    pub notify: Option<std::sync::Arc<dyn crate::notify::Gate>>,
+    pub notify: Option<Arc<dyn crate::notify::Gate>>,
+    /// Fresh access checks at dispatch and before each result.
+    pub access: Arc<dyn Access>,
     /// Route for plain text when nothing is selected (desktop "safe" only).
     pub default_alias: Option<String>,
-    pub account: wechat::Account,
+    /// Optional friendly name of this Mac, shown by the health check.
+    pub mac_label: Option<String>,
+    /// Forwarding was paused from the phone and not yet resumed on the Mac.
+    pub dispatch_paused: bool,
+    pub account: Arc<wechat::Account>,
     /// Private directory holding state.json (and dot.sock if enabled).
     pub state_dir: PathBuf,
 }
@@ -103,19 +138,36 @@ impl Drop for BusyGuard {
 const MAX_BUSY_THREADS: usize = 4;
 
 struct Gateway {
-    client: Client,
+    outbox: Arc<dyn Outbox>,
+    access: Arc<dyn Access>,
+    runner: Arc<dyn Runner>,
+    intake: Arc<Intake>,
     routes: Vec<Arc<RouteSlot>>,
     projects: Vec<ProjectRoute>,
+    /// Unambiguous phone names for routes and projects, by alias.
+    names: labels::Names,
     lang: PhoneLanguage,
     dot: Option<Arc<Hub>>,
     events: Option<Arc<crate::dot::events::Service>>,
+    /// Today's Dot excerpts, when opted in.
+    topics: Option<Mutex<crate::dot::events::Excerpts>>,
+    notify: Option<Arc<dyn crate::notify::Gate>>,
     children: Mutex<Vec<Weak<Connection>>>,
     default_alias: Option<String>,
+    mac_label: Option<String>,
     phone: Mutex<phone::PhoneState>,
+    tasks: Mutex<tasks::TaskBook>,
+    /// Paused from the phone; only the Mac resumes it.
+    dispatch_paused: AtomicBool,
     /// Conversation IDs with a pending bridge request, across every route kind.
     busy_threads: Mutex<HashSet<String>>,
     /// One background menu load at a time.
     loading: AtomicBool,
+    /// Access as saved when this run started. Any later change to the
+    /// binding, grants or Dot consent stops all sends until a reconnect.
+    access_revision: u64,
+    /// The saved access no longer matches; the run is ending.
+    stale: AtomicBool,
 }
 
 /// Releases a conversation's busy mark however the worker ends.
@@ -142,22 +194,36 @@ impl Drop for ThreadGuard<'_> {
     }
 }
 
-/// Marks one accepted question for a conversation key. Dropping it records
-/// the final state (answer, error, cancel or lost tracking), which starts a
-/// full idle period for that conversation only.
+/// The local day and its midnight, for daily counts.
+fn local_day() -> Option<i64> {
+    LocalTime::now().map(|t| t.day)
+}
+
+fn now_secs() -> u64 {
+    platform::now_ms() / 1000
+}
+
+/// One accepted question for a conversation key, and its task record.
+/// Dropping it records the final state, which starts a full idle period for
+/// that conversation only. A task that ends without an outcome is unknown.
 struct WorkGuard {
     gateway: Arc<Gateway>,
     key: String,
+    task: u64,
     accepted: AtomicBool,
+    finished: AtomicBool,
 }
 
 impl WorkGuard {
-    fn begin(gateway: &Arc<Gateway>, key: String) -> WorkGuard {
+    fn begin(gateway: &Arc<Gateway>, key: String, label: String, via: tasks::Via) -> WorkGuard {
         lock(&gateway.phone).begin_work(&key, phone::Stamp::now());
+        let task = lock(&gateway.tasks).begin(label, via, now_secs());
         WorkGuard {
             gateway: gateway.clone(),
             key,
+            task,
             accepted: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
         }
     }
 
@@ -166,10 +232,29 @@ impl WorkGuard {
     fn accept(&self) {
         self.accepted.store(true, Ordering::SeqCst);
     }
+
+    /// Queued or running, as proven by Codex.
+    fn progress(&self, state: tasks::State) {
+        lock(&self.gateway.tasks).set(self.task, state, now_secs(), local_day());
+    }
+
+    /// Controls for a running managed turn, shown in the task's detail.
+    fn control(&self, control: Option<tasks::Control>) {
+        lock(&self.gateway.tasks).set_control(self.task, control);
+    }
+
+    fn finish(&self, outcome: &Outcome) {
+        self.finished.store(true, Ordering::SeqCst);
+        let state = tasks::State::of(outcome);
+        lock(&self.gateway.tasks).set(self.task, state, now_secs(), local_day());
+    }
 }
 
 impl Drop for WorkGuard {
     fn drop(&mut self) {
+        if !self.finished.load(Ordering::SeqCst) {
+            self.finish(&Outcome::Unknown(copy::Unknown::Stopping));
+        }
         let idle = self.gateway.timing().idle();
         let accepted = self.accepted.load(Ordering::SeqCst);
         lock(&self.gateway.phone).end_work(&self.key, phone::Stamp::now(), idle, accepted);
@@ -178,7 +263,7 @@ impl Drop for WorkGuard {
 
 impl dot::Sink for Gateway {
     fn deliver(&self, context: &str, text: &str) -> Delivery {
-        self.reply(context, &format!("[dot] {}", redaction::reply(text)))
+        self.deliver_dot_reply(context, text)
     }
 }
 
@@ -186,16 +271,31 @@ impl Gateway {
     /// Sends one reply to the originating context, filtered again as a whole
     /// (model and Dot text are also filtered before being wrapped). Never retried.
     fn reply(&self, context: &str, text: &str) -> Delivery {
-        if runtime::stopping() {
+        if runtime::stopping() || !self.access_current() {
             return Delivery::Failed;
         }
-        let d = self.client.send(context, &redaction::reply(text));
+        let d = self.outbox.send(context, &redaction::reply(text));
         println!("REPLY_{}", d.label().to_ascii_uppercase());
         d
     }
 
-    fn say(&self, context: &str, text: &str) {
-        let _ = self.reply(context, text);
+    fn send(&self, context: &str, message: &Message) -> Delivery {
+        self.reply(context, &message.render())
+    }
+
+    /// Sends text that later input must come after. Returns the boundary
+    /// only once WeChat confirms delivery.
+    fn reply_marked(&self, context: &str, text: &str) -> Option<intake::Boundary> {
+        let sent_ms = platform::now_ms();
+        (self.reply(context, text) == Delivery::Confirmed).then(|| self.intake.after(sent_ms))
+    }
+
+    fn send_marked(&self, context: &str, message: &Message) -> Option<intake::Boundary> {
+        self.reply_marked(context, &message.render())
+    }
+
+    fn say(&self, context: &str, message: &Message) {
+        let _ = self.send(context, message);
     }
 
     fn slot(&self, alias: &str) -> Option<Arc<RouteSlot>> {
@@ -221,6 +321,11 @@ impl Gateway {
         self.lang.pick(zh, en)
     }
 
+    /// A word to send, quoted for the phone language: 「切换」.
+    fn q(&self, word: &str) -> String {
+        self.lang.quote(word)
+    }
+
     /// Current preferences; a saved change applies from the next use.
     fn timing(&self) -> Timing {
         timing::current()
@@ -237,31 +342,7 @@ impl Gateway {
                     None => format!("route:{alias}"),
                 }
             }
-        }
-    }
-
-    /// How long a selection lasts, in the current language.
-    fn idle_line(&self) -> String {
-        let m = self.timing().idle_minutes;
-        match self.lang {
-            PhoneLanguage::Chinese => format!(
-                "空闲 {m} 分钟后结束（处理中不计）。/leave 或 退出 返回安全聊天。"
-            ),
-            PhoneLanguage::English => format!(
-                "Ends after {m} min without activity (time while it works does not count). /leave or exit to stop."
-            ),
-        }
-    }
-
-    /// The single optional still-working notice for one request.
-    fn still_working(&self, label: &str, minutes: u64) -> String {
-        match self.lang {
-            PhoneLanguage::Chinese => {
-                format!("{label} 仍在处理（已 {minutes} 分钟）。如仍能跟踪，完成后会把结果发到这里。")
-            }
-            PhoneLanguage::English => format!(
-                "{label} still working ({minutes} min so far). The result is sent here when it finishes, as long as it can still be tracked."
-            ),
+            phone::Target::Topic(_) => "dot".to_owned(),
         }
     }
 
@@ -269,38 +350,95 @@ impl Gateway {
         self.projects.iter().find(|p| p.alias == alias)
     }
 
+    /// Whether the target is still configured and its grant is still valid
+    /// in the saved settings, checked fresh. Dot topics need Dot and the
+    /// same binding.
+    fn still_granted(&self, target: &phone::Target) -> bool {
+        match target {
+            phone::Target::Route(alias) => self
+                .slot(alias)
+                .is_some_and(|s| self.access.granted(s.config.grant())),
+            phone::Target::Thread(t) => self.project_granted(&t.project),
+            phone::Target::Topic(_) => {
+                self.events.is_some() && self.topics.is_some() && self.access.bound()
+            }
+        }
+    }
+
+    /// Forgets every remembered place whose grant has ended since, so status,
+    /// menus, back and cancel only ever offer places that still work.
+    fn forget_ended_grants(&self) {
+        let remembered = lock(&self.phone).remembered();
+        let ended: Vec<_> = remembered
+            .into_iter()
+            .filter(|t| !self.still_granted(t))
+            .collect();
+        if ended.is_empty() {
+            return;
+        }
+        let mut phone = lock(&self.phone);
+        for target in &ended {
+            phone.forget(target, phone::Stamp::now());
+        }
+    }
+
+    fn project_granted(&self, alias: &str) -> bool {
+        self.project(alias)
+            .is_some_and(|p| self.access.granted(p.grant()))
+    }
+
+    /// The last check before each write to Codex, after every blocking read:
+    /// still running, forwarding not paused, and the grant unchanged.
+    fn write_gate(&self, grant: GrantRef<'_>) -> Result<(), copy::NotSent> {
+        if runtime::stopping() {
+            Err(copy::NotSent::Stopping)
+        } else if self.dispatch_paused() {
+            Err(copy::NotSent::Paused)
+        } else if !self.access.granted(grant) {
+            Err(copy::NotSent::Revoked)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Marks a conversation busy. Refuses duplicates and enforces the cap.
-    fn claim_thread(&self, thread_id: &str) -> Result<ThreadGuard<'_>, &'static str> {
+    fn claim_thread(&self, thread_id: &str) -> Result<ThreadGuard<'_>, copy::NotSent> {
         let mut busy = lock(&self.busy_threads);
         if busy.contains(thread_id) {
-            return Err(self.t(
-                "该会话已有一条请求在处理，请等结果后再发。",
-                "busy with a pending request; wait for the result.",
-            ));
+            return Err(copy::NotSent::Busy);
         }
         if busy.len() >= MAX_BUSY_THREADS {
-            return Err(self.t(
-                "进行中的请求过多，请稍后再试。",
-                "too many requests in flight; try later.",
-            ));
+            return Err(copy::NotSent::TooMany);
         }
         busy.insert(thread_id.to_owned());
         Ok(ThreadGuard(self, thread_id.to_owned()))
     }
 
-    fn completion(&self, slot: &RouteSlot, text: &str) -> String {
-        self.completion_with(slot.config.allow_text_reply, text)
+    /// The saved binding and access still match this run. Once they do not,
+    /// nothing more is sent or handled; the Mac reconnects with the new
+    /// settings.
+    fn access_current(&self) -> bool {
+        if self.stale.load(Ordering::SeqCst) {
+            return false;
+        }
+        let current = self.access.bound() && self.access.revision() == self.access_revision;
+        if !current {
+            self.stale.store(true, Ordering::SeqCst);
+        }
+        current
     }
 
-    fn completion_with(&self, allow_text_reply: bool, text: &str) -> String {
+    /// Forwarding was paused from the phone.
+    fn dispatch_paused(&self) -> bool {
+        self.dispatch_paused.load(Ordering::SeqCst)
+    }
+
+    /// Answer text if this conversation may send it, otherwise status only.
+    fn finished(&self, allow_text_reply: bool, answer: String) -> Outcome {
         if allow_text_reply {
-            format!("{}\n{}", self.t("完成：", "done:"), redaction::reply(text))
+            Outcome::Answer(answer)
         } else {
-            self.t(
-                "已完成（仅状态：不发送回答文字。可在 Mac 上开启过滤后的文字回复）。",
-                "done (text replies are disabled for this route).",
-            )
-            .into()
+            Outcome::Done
         }
     }
 }

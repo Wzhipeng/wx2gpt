@@ -5,30 +5,92 @@ finalized, undeleted, unquoted, single-item, at most 4000 bytes, created at
 most 120 s ago and not before the gateway started. Group messages are
 ignored. Anything else that starts with `/` is answered "Unknown command".
 
-Desktop app (default language Simplified Chinese, English in Settings):
+## Everyday words (desktop app)
+
+Phone replies are in Simplified Chinese by default; turn on **Settings →
+WeChat replies in English** for English. Both sets of words always work.
 
 ```
-菜单 | menu | /menu       numbered menu of chats and shared projects
-1..999                    choose from the last delivered menu (menu timeout, default 5 min)
-下一页 | 下页 | next       next page of a project list (page size, default 8)
-新建 | new                new conversation in the open project; next message is its first prompt
-改名 | 重命名 | rename    rename the selected project conversation
-确认 | confirm            confirm a rename
-状态 | status             selection and pending state
-返回 | back               back to the root menu
-退出 | exit               back to safe chat
-/say TEXT                 send TEXT literally (a number or a menu word)
+切换 | 菜单 | switch | menu   numbered menu: recent chats, projects, favorites
+1..999                       choose from the last delivered menu
+切到 NAME | switch to NAME   find a shared chat or project by its name or nickname
+只问 | ask once              the next message only goes to the chosen chat, then back
+上一个 | previous            go back to the chat used before
+最近 | recent                the last 3 chats you used
+收藏 | favorite              keep the current chat as a favorite (up to 5)
+常用 | favorites             choose from your favorites
+取消收藏 | unfavorite         remove the current chat from favorites
+下一页 | 上一页 | next        page through a project list
+新建 | new                   new conversation in the open project
+改名 | rename                rename the selected project conversation (confirm with 确认)
+任务 | tasks                 recent tasks; reply with a number for details
+今日 | today                 today's summary
+状态 | status                where text goes now and what is running
+检查 | check                 a short health check of this Mac
+暂停 | pause                 pause all forwarding; only the Mac can resume
+取消 | cancel                close a menu or prompt
+返回 | back                  back to the previous list
+退出 | exit                  back to the safe chat
+帮助 | help                  this list, short
+原文：TEXT | literal: TEXT   send TEXT as ordinary text, even a word or a number
 ```
+
+With Dot turned on: `小点` (`dot`) sends the next message to Dot; `今日消息`
+(`dot inbox`) lists today's Dot replies if **Remember today's Dot messages** is
+on; a number previews one; `追问` (`follow up`) then asks about it.
+
+### What a reply looks like
+
+Every message starts with where it comes from and its state, then a blank
+line, the result and at most one next step. There is no Markdown, no codes
+and no IDs.
+
+```text
+商城 · 支付异常　已完成
+
+支付测试全部通过。
+
+当前仍在聊「数据平台 · 昨日报表」。
+```
+
+The last line appears only when a result arrives after you switched away.
+It says where your text goes now; the result never moves your selection.
+A short message sent right after such a result is held and you are asked
+which chat it was for, so nothing is guessed.
+
+### Safety rules for words and numbers
 
 A word or number counts only as the whole message, with surrounding spaces
-ignored. Full-width digits work. A number is used only against a menu that
-WeChat confirmed as delivered, is younger than the menu timeout it was sent with and was not
-replaced, and it is bound to that menu's items, never to their position in
-a newer list. Otherwise the number is refused and never sent as a prompt.
-A clock change, restart, a new menu, `/use`, `/leave` or any access change
-invalidates menus and pending prompts. A prompt (`new`, `rename`) that was
-not delivered or has expired swallows the next message with a warning.
-Lists show only filtered titles; never paths, ids or previews.
+and a trailing `。` or `？` ignored. Full-width digits work. Ordinary sentences
+that contain a word are ordinary text. A number is used only against a menu
+that WeChat confirmed as delivered and that was written before you replied;
+a number sent in the same batch as the menu, or after it expired (5 minutes
+by default) or was replaced, is refused and never sent as a prompt. Numbers
+are never reused between overlapping menus.
+
+While you are choosing, and after any navigation word that fails (an unknown
+name, Dot off, nothing to follow up), forwarding is paused: plain text is
+not sent anywhere until you choose, cancel or exit. A one-message choice
+(`只问`, `小点`) returns to the previous chat afterwards, if it is still
+shared.
+
+`暂停` stops every new request, Dot message and result body until you click
+**Resume forwarding** on the Mac. Running tasks continue and report only
+their state; their answers are not sent later.
+
+### How long things are kept
+
+Recents, favorites, tasks and the today summary are kept in memory and
+cleared when wx2gpt restarts. Dot excerpts are kept only if you turn them on,
+at most 20, and are cleared at local midnight or when Dot is turned off.
+Ending a grant removes that chat from every list at once.
+
+### Pictures and files
+
+Only text is forwarded. Pictures, voice, files, stickers, quotes and replies
+to a message are dropped without a reply, because WeChat gives the bot no
+safe way to read them; describe or paste the relevant text instead. Text
+longer than 4000 bytes is refused with a notice rather than cut.
 
 All commands:
 
@@ -40,7 +102,7 @@ All commands:
 /steer ALIAS CODE TEXT    managed, in-flight turn with matching code only
 /stop ALIAS CODE          managed, in-flight turn with matching code only
 /menu                     numbered menu (desktop)
-/say TEXT                 literal text (desktop)
+/say TEXT                 literal text (desktop; same as 原文：TEXT)
 /dot TEXT                 only if Dot is enabled
 /use ALIAS                send later plain text to ALIAS until idle (default 15 min)
 /leave                    clear the /use selection

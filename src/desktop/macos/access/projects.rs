@@ -15,6 +15,7 @@ use crate::gateway::config;
 use crate::platform::{self, lock};
 use crate::redaction;
 
+use super::grant_options::{self, OptionFields};
 use super::search::Entry;
 
 use crate::desktop::macos::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
@@ -146,7 +147,8 @@ impl Controller {
 
     fn grant_dialog(&self, list: Vec<Conversation>, before: &desktop::Profile) {
         let mtm = self.mtm();
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., 166.));
+        let height = 166. + super::grant_options::ROW_HEIGHT;
+        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., height));
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&ns("Add a Codex conversation"));
         alert.setInformativeText(&ns(
@@ -166,15 +168,17 @@ impl Controller {
             .collect();
         let below = self.install_picker(
             &view,
-            166.,
+            height,
             entries,
             "Search by project, conversation or folder",
             review,
         );
         let alias = alias_field(mtm, below - 26.);
         let text_replies = replies_checkbox(mtm, below - 58.);
+        let options = OptionFields::new(mtm, below - 90.);
         view.addSubview(&alias);
         view.addSubview(&text_replies);
+        options.add_to(&view);
         alert.setAccessoryView(Some(&view));
         let action = self.run_modal(&alert);
         let choice = self.take_picker_choice();
@@ -197,6 +201,13 @@ impl Controller {
             self.alert("Choose another alias", "Use a unique alias starting with a lowercase letter. Leave it empty for an automatic suggestion.", false);
             return;
         }
+        let options = match options.read() {
+            Ok(options) => options,
+            Err(why) => {
+                self.alert("Choose another nickname", why, false);
+                return;
+            }
+        };
         let text = text_replies.state() == STATE_ON;
         let mode = if text {
             "Filtered text replies"
@@ -204,13 +215,18 @@ impl Controller {
             "Status only"
         };
         let folder = redaction::terminal_safe(&conv.cwd, 260);
-        let description = format!(
-            "{}\n{}\n\n/use {name}  ·  {}\n\n{}",
-            conv.label, folder, tr(mode),
+        let mut description = format!("{}\n{}\n\n/use {name}  ·  {}", conv.label, folder, tr(mode));
+        if let Some(summary) =
+            grant_options::grant_note(options.label.as_deref(), options.expires_ms)
+        {
+            description.push_str(&format!("\n{summary}"));
+        }
+        description.push_str(&format!(
+            "\n\n{}",
             tr("Messages from your WeChat account will run with this conversation’s full Codex permissions, including any tools and file writes. Status-only mode still runs the task.")
-        );
+        ));
         self.change_access(before, "Grant this conversation?", &description, |store| {
-            store.add_grant(&name, &conv.id, &conv.cwd, text)
+            store.add_grant(&name, &conv.id, &conv.cwd, text, &options)
         });
     }
 

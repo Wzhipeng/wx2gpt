@@ -3,68 +3,77 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
+use super::limits::Policy;
 use super::limits::{Limiter, Verdict, DUPLICATE_MS, MAX_PER_WINDOW, MIN_GAP_MS, WINDOW_MS};
-use super::message::{prepare, source_ok, Reject, MAX_INPUT, MAX_LINES, PREFIX};
+use super::message::{prepare, source_ok, Kind, Reject, MAX_INPUT, MAX_LINES};
 use super::service::{Gate, Sender, Service};
+use crate::gateway::PhoneLanguage;
 use crate::platform::lock;
 use crate::wechat::Delivery;
 
+const ZH: PhoneLanguage = PhoneLanguage::Chinese;
+
+fn shown(source: Option<&str>, raw: &str) -> String {
+    prepare(source, raw.as_bytes())
+        .unwrap()
+        .render(Kind::Info, ZH, 0)
+}
+
 #[test]
-fn formats_a_short_prefixed_text() {
-    let n = prepare(
-        Some("Backup"),
-        b"Nightly backup finished\nDuration 12 min\n",
-    )
-    .unwrap();
+fn a_notice_names_its_source_and_kind_apart_from_task_results() {
     assert_eq!(
-        n.text,
-        format!("{PREFIX} Backup: Nightly backup finished\nDuration 12 min")
-    );
-    assert_eq!(n.lines, 2);
-    let n = prepare(
-        None,
-        b"\r\n\n  Build passed  \r\n\n\n\nAll 42 checks green\n\n",
-    )
-    .unwrap();
-    assert_eq!(
-        n.text,
-        format!("{PREFIX} Build passed\n\nAll 42 checks green")
+        prepare(Some("备份"), "最近一次备份失败。".as_bytes())
+            .unwrap()
+            .render(Kind::Alert, ZH, 0),
+        "备份　告警\n\n最近一次备份失败。"
     );
     assert_eq!(
-        prepare(None, "构建完成".as_bytes()).unwrap().text,
-        format!("{PREFIX} 构建完成")
+        shown(Some("Backup"), "Nightly backup finished\nDuration 12 min\n"),
+        "Backup　通知\n\nNightly backup finished\nDuration 12 min"
+    );
+    assert_eq!(
+        shown(
+            None,
+            "\r\n\n  Build passed  \r\n\n\n\nAll 42 checks green\n\n"
+        ),
+        "本机　通知\n\nBuild passed\n\nAll 42 checks green"
+    );
+    assert_eq!(
+        prepare(Some("CI"), b"Build fixed").unwrap().render(
+            Kind::Recovered,
+            PhoneLanguage::English,
+            2
+        ),
+        "CI: recovered\n\nBuild fixed\n\n(The same notice came 2 more times.)"
     );
     // Emoji presentation selectors are dropped, not rejected.
     assert_eq!(
-        prepare(Some("监控"), "⚠\u{FE0F} CPU high".as_bytes())
-            .unwrap()
-            .text,
-        format!("{PREFIX} 监控: ⚠ CPU high")
+        shown(Some("监控"), "⚠\u{FE0F} CPU high"),
+        "监控　通知\n\n⚠ CPU high"
     );
     // Unicode line and paragraph separators are line breaks.
-    assert_eq!(
-        prepare(None, "a\u{2028}b\u{2029}c".as_bytes())
-            .unwrap()
-            .text,
-        format!("{PREFIX} a\nb\nc")
-    );
+    assert_eq!(shown(None, "a\u{2028}b\u{2029}c"), "本机　通知\n\na\nb\nc");
+    // No kind word is a task state.
+    for kind in Kind::ALL {
+        assert!(!["已完成", "处理中", "结果未知", "没有发送"].contains(&kind.word(ZH)));
+    }
 }
 
 #[test]
 fn limits_lines_and_length() {
     let many: String = (1..=20).map(|i| format!("line {i}\n")).collect();
     let n = prepare(None, many.as_bytes()).unwrap();
-    assert_eq!(n.lines, MAX_LINES);
-    assert_eq!(n.text.lines().count(), MAX_LINES, "the … line counts");
-    assert!(n.text.ends_with("\nline 7\n…"));
+    assert_eq!(n.lines(), MAX_LINES);
+    assert_eq!(n.body.last().map(String::as_str), Some("…"));
+    assert_eq!(n.body[MAX_LINES - 2], "line 7");
     // Exactly eight lines fit without a cut.
     let eight: String = (1..=8).map(|i| format!("line {i}\n")).collect();
     let n = prepare(None, eight.as_bytes()).unwrap();
-    assert_eq!(n.text.lines().count(), 8);
-    assert!(n.text.ends_with("line 8"));
+    assert_eq!(n.lines(), 8);
+    assert_eq!(n.body.last().map(String::as_str), Some("line 8"));
     let long = "word ".repeat(100);
     let n = prepare(None, long.as_bytes()).unwrap();
-    assert!(n.text.chars().count() < 120, "title is clipped");
+    assert!(n.body[0].chars().count() < 120, "title is clipped");
     assert_eq!(
         prepare(None, &vec![b'a'; MAX_INPUT + 1]),
         Err(Reject::TooLarge)
@@ -106,6 +115,8 @@ fn fails_closed_on_likely_secrets_links_and_identifiers() {
         "AbCdEf0123456789AbCdEf0123456789xyz",
         "mail someone@example.invalid",
         "visit www.example.invalid",
+        "日志见/tmp/CASE55555/preview.png",
+        "密码：CASE77777",
     ] {
         assert_eq!(
             prepare(None, raw.as_bytes()),
@@ -152,32 +163,35 @@ fn source_is_a_short_plain_label() {
 fn limiter_suppresses_duplicates_and_floods() {
     let mut l = Limiter::default();
     let (a, b) = ([1u8; 32], [2u8; 32]);
-    assert_eq!(l.check(&a, 0), Verdict::Allow);
+    assert_eq!(l.check(&a, 0, MAX_PER_WINDOW), Verdict::Allow);
     l.record(Some(a), 0);
-    assert_eq!(l.check(&b, 1000), Verdict::TooSoon);
-    assert_eq!(l.check(&a, MIN_GAP_MS), Verdict::Duplicate);
-    assert_eq!(l.check(&b, MIN_GAP_MS), Verdict::Allow);
-    assert_eq!(l.check(&a, DUPLICATE_MS), Verdict::Allow);
+    assert_eq!(l.check(&b, 1000, MAX_PER_WINDOW), Verdict::TooSoon);
+    assert_eq!(l.check(&a, MIN_GAP_MS, MAX_PER_WINDOW), Verdict::Duplicate);
+    assert_eq!(l.check(&b, MIN_GAP_MS, MAX_PER_WINDOW), Verdict::Allow);
+    assert_eq!(l.check(&a, DUPLICATE_MS, MAX_PER_WINDOW), Verdict::Allow);
     // A definite failure blocks only by rate, not by text.
     let mut l = Limiter::default();
     l.record(None, 0);
-    assert_eq!(l.check(&a, MIN_GAP_MS), Verdict::Allow);
+    assert_eq!(l.check(&a, MIN_GAP_MS, MAX_PER_WINDOW), Verdict::Allow);
     // Hourly cap, then recovery.
     let mut l = Limiter::default();
     for i in 0..MAX_PER_WINDOW as u64 {
         let d = [i as u8 + 10; 32];
-        assert_eq!(l.check(&d, i * MIN_GAP_MS), Verdict::Allow);
+        assert_eq!(l.check(&d, i * MIN_GAP_MS, MAX_PER_WINDOW), Verdict::Allow);
         l.record(Some(d), i * MIN_GAP_MS);
     }
     let late = MAX_PER_WINDOW as u64 * MIN_GAP_MS;
-    assert_eq!(l.check(&b, late), Verdict::HourlyLimit);
-    assert_eq!(l.check(&b, WINDOW_MS + MIN_GAP_MS), Verdict::Allow);
+    assert_eq!(l.check(&b, late, MAX_PER_WINDOW), Verdict::HourlyLimit);
+    assert_eq!(
+        l.check(&b, WINDOW_MS + MIN_GAP_MS, MAX_PER_WINDOW),
+        Verdict::Allow
+    );
 }
 
-struct Switch(AtomicBool);
+struct Switch(AtomicBool, Mutex<Policy>);
 impl Gate for Switch {
-    fn allowed(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+    fn policy(&self) -> Option<Policy> {
+        self.0.load(Ordering::SeqCst).then(|| *lock(&self.1))
     }
 }
 
@@ -195,17 +209,23 @@ impl Sender for Phone {
 }
 
 fn service(on: bool, result: Delivery) -> (Service, Arc<Switch>, Arc<Phone>) {
-    let gate = Arc::new(Switch(AtomicBool::new(on)));
+    let policy = Policy {
+        hourly_cap: MAX_PER_WINDOW,
+        quiet: None,
+    };
+    let gate = Arc::new(Switch(AtomicBool::new(on), Mutex::new(policy)));
     let phone = Arc::new(Phone {
         sent: Mutex::new(Vec::new()),
         calls: AtomicUsize::new(0),
         result,
     });
-    (Service::new(gate.clone(), phone.clone()), gate, phone)
+    (Service::new(gate.clone(), phone.clone(), ZH), gate, phone)
 }
 
 fn send(s: &Service, source: Option<&str>, text: &str, now: u64) -> serde_json::Value {
-    let line = serde_json::to_vec(&json!({"op": "send", "source": source, "text": text})).unwrap();
+    let line =
+        serde_json::to_vec(&json!({"op": "send", "source": source, "kind": "info", "text": text}))
+            .unwrap();
     s.handle(&line, now)
 }
 
@@ -217,10 +237,7 @@ fn service_rechecks_opt_in_filters_and_limits() {
         send(&s, Some("Backup"), "Backup done", 0),
         json!({"ok": true, "delivery": "accepted"})
     );
-    assert_eq!(
-        lock(&phone.sent)[0],
-        format!("{PREFIX} Backup: Backup done")
-    );
+    assert_eq!(lock(&phone.sent)[0], "Backup　通知\n\nBackup done");
     assert_eq!(
         send(&s, Some("Backup"), "Backup done", MIN_GAP_MS)["error"],
         "duplicate"
@@ -244,8 +261,8 @@ fn service_rechecks_opt_in_filters_and_limits() {
     gate.0.store(true, Ordering::SeqCst);
     for bad in [
         &br#"{"op":"send","text":"x"}"#[..],
-        br#"{"op":"send","source":null,"text":"x","to":"someone"}"#,
-        br#"{"op":"send","source":1,"text":"x"}"#,
+        br#"{"op":"send","source":null,"kind":"info","text":"x","to":"someone"}"#,
+        br#"{"op":"send","source":1,"kind":"info","text":"x"}"#,
         br#"{"op":"check","x":1}"#,
         br#"{"op":"exec"}"#,
         b"not json",
@@ -287,7 +304,7 @@ fn owner_only_socket_round_trip() {
     assert_eq!(super::cli::check_outcome(&check).0, super::cli::Exit::Ok);
     let sent = super::service::request(
         &path,
-        &json!({"op": "send", "source": "CI", "text": "Build passed"}),
+        &json!({"op": "send", "source": "CI", "kind": "info", "text": "Build passed"}),
     )
     .unwrap();
     assert_eq!(sent["delivery"], "accepted");
@@ -301,4 +318,49 @@ fn owner_only_socket_round_trip() {
     drop(guard);
     assert!(!path.exists(), "removed when the worker stops");
     assert!(super::service::request(&path, &json!({"op": "check"})).is_err());
+}
+
+#[test]
+fn quiet_hours_hold_back_all_but_alerts_and_the_cap_is_adjustable() {
+    let (s, gate, phone) = service(true, Delivery::Confirmed);
+    // A one-minute quiet window around the local minute of time 0.
+    let minute = crate::platform::local_time::LocalTime::at(0)
+        .expect("local time")
+        .minute;
+    *lock(&gate.1) = Policy {
+        hourly_cap: 1,
+        quiet: Some((minute, (minute + 1) % 1440)),
+    };
+    assert_eq!(send(&s, None, "Disk fine", 0)["error"], "quiet");
+    let alert = |text: &str, now: u64| {
+        let line = serde_json::to_vec(
+            &json!({"op": "send", "source": "Disk", "kind": "alert", "text": text}),
+        )
+        .unwrap();
+        s.handle(&line, now)
+    };
+    assert_eq!(alert("Disk almost full", 0)["delivery"], "accepted");
+    assert!(lock(&phone.sent)[0].starts_with("Disk　告警\n\n"));
+    // A cap of one per hour.
+    assert_eq!(alert("Disk full", MIN_GAP_MS)["error"], "rate_limited");
+    // Repeats are combined into the next send of the same notice.
+    assert_eq!(alert("Disk almost full", MIN_GAP_MS)["error"], "duplicate");
+    assert_eq!(
+        alert("Disk almost full", DUPLICATE_MS + WINDOW_MS)["delivery"],
+        "accepted"
+    );
+    assert!(lock(&phone.sent)[1].ends_with("（同样的通知之前又出现了 1 次）"));
+}
+
+#[test]
+fn quiet_windows_wrap_midnight_and_fail_closed() {
+    let p = Policy {
+        hourly_cap: 10,
+        quiet: Some((22 * 60, 7 * 60)),
+    };
+    assert!(p.quiet_at(Some(23 * 60)));
+    assert!(p.quiet_at(Some(6 * 60)));
+    assert!(!p.quiet_at(Some(12 * 60)));
+    assert!(p.quiet_at(None));
+    assert!(!Policy { quiet: None, ..p }.quiet_at(None));
 }

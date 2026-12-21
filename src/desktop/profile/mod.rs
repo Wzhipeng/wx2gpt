@@ -7,8 +7,10 @@
 //! - `state.json`: cursor and dedup claims for the current binding.
 //! - `chat/`: empty private working directory for the managed "safe" route.
 
+mod gates;
 mod grants;
-pub use grants::{MAX_GRANTS, MAX_PROJECT_GRANTS};
+pub use gates::{DesktopAccess, NotifyGate};
+pub use grants::{valid_label, Expiry, GrantOptions, NewProject, MAX_GRANTS, MAX_PROJECT_GRANTS};
 
 use std::fs;
 use std::io::ErrorKind;
@@ -46,6 +48,12 @@ pub struct Grant {
     pub cwd: String,
     pub allow_text_reply: bool,
     pub owner_tag: String,
+    /// Optional short nickname shown on the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional end of the grant, Unix ms. An expired grant is inert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<u64>,
 }
 
 /// A locally approved Codex project. Current and future conversations in its
@@ -62,6 +70,45 @@ pub struct ProjectGrant {
     pub owner_tag: String,
     /// Salted digest of the Codex user and workspace at grant time.
     pub codex_account: String,
+    /// Optional short nickname shown on the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional end of the grant, Unix ms. An expired grant is inert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<u64>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Local notification limits. Conservative by default; quiet hours hold
+/// back everything except alerts.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotifyPolicy {
+    /// Sends per hour.
+    pub hourly_cap: u32,
+    /// Quiet hours as minutes since local midnight, `[start, end)`.
+    pub quiet: Option<(u32, u32)>,
+}
+
+impl Default for NotifyPolicy {
+    fn default() -> NotifyPolicy {
+        NotifyPolicy {
+            hourly_cap: crate::notify::limits::DEFAULT_PER_WINDOW,
+            quiet: None,
+        }
+    }
+}
+
+impl NotifyPolicy {
+    pub fn valid(&self) -> bool {
+        (1..=crate::notify::limits::MAX_PER_WINDOW).contains(&self.hourly_cap)
+            && self
+                .quiet
+                .is_none_or(|(a, b)| a < 1440 && b < 1440 && a != b)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,6 +138,17 @@ pub struct Profile {
     /// for existing profiles and after every new pairing.
     #[serde(default)]
     pub notifications: bool,
+    #[serde(default)]
+    pub notify_policy: NotifyPolicy,
+    /// Opt-in: remember short excerpts of today's Dot messages in memory.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dot_excerpts: bool,
+    /// Optional friendly name of this Mac for the phone health check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_label: Option<String>,
+    /// Forwarding was paused from the phone; only the Mac resumes it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dispatch_paused: bool,
 }
 
 impl Default for Profile {
@@ -106,6 +164,10 @@ impl Default for Profile {
             dot_events: false,
             timing: Timing::default(),
             notifications: false,
+            notify_policy: NotifyPolicy::default(),
+            dot_excerpts: false,
+            mac_label: None,
+            dispatch_paused: false,
         }
     }
 }
@@ -120,10 +182,22 @@ impl Profile {
             && self.project_grants == other.project_grants
             && self.phone_english == other.phone_english
             && self.dot_events == other.dot_events
+            && self.dot_excerpts == other.dot_excerpts
+            && self.mac_label == other.mac_label
     }
 
     fn valid(&self) -> bool {
         self.version == 1
+            && self.notify_policy.valid()
+            && self.mac_label.as_deref().is_none_or(valid_label)
+            && self
+                .grants
+                .iter()
+                .all(|g| g.label.as_deref().is_none_or(valid_label))
+            && self
+                .project_grants
+                .iter()
+                .all(|g| g.label.as_deref().is_none_or(valid_label))
             && self.grants.len() <= grants::MAX_GRANTS
             && self.project_grants.len() <= grants::MAX_PROJECT_GRANTS
             && match self.binding.as_ref() {
@@ -131,6 +205,8 @@ impl Profile {
                 None => {
                     !self.auto_start
                         && !self.dot_events
+                        && !self.dot_excerpts
+                        && !self.dispatch_paused
                         && !self.notifications
                         && self.grants.is_empty()
                         && self.project_grants.is_empty()
@@ -142,20 +218,6 @@ impl Profile {
 #[derive(Clone)]
 pub struct ProfileStore {
     dir: PathBuf,
-}
-
-/// Rechecks desktop.json before each notification, so turning the switch
-/// off, forgetting or re-pairing takes effect immediately.
-pub struct NotifyGate {
-    pub store: ProfileStore,
-    pub bot: String,
-    pub owner: String,
-}
-
-impl crate::notify::Gate for NotifyGate {
-    fn allowed(&self) -> bool {
-        self.store.notifications_allowed(&self.bot, &self.owner)
-    }
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), &'static str> {
@@ -243,7 +305,9 @@ impl ProfileStore {
         meta.project_grants.clear();
         meta.auto_start = false;
         meta.dot_events = false;
+        meta.dot_excerpts = false;
         meta.notifications = false;
+        meta.dispatch_paused = false;
         if let Err(e) = self.save(&meta) {
             let _ = secrets.delete(&c.bot);
             return Err(e);
@@ -263,12 +327,47 @@ impl ProfileStore {
             keep_awake: meta.keep_awake,
             phone_english: meta.phone_english,
             timing: meta.timing,
+            mac_label: meta.mac_label,
             ..Profile::default()
         })
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Remembering today's Dot excerpts needs Dot and a pairing.
+    pub fn set_dot_excerpts(&self, enabled: bool) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        meta.dot_excerpts = enabled && meta.binding.is_some();
+        self.save(&meta)
+    }
+
+    /// A friendly name for this Mac, or none.
+    pub fn set_mac_label(&self, label: Option<&str>) -> Result<(), &'static str> {
+        let label = label.map(str::trim).filter(|l| !l.is_empty());
+        if label.is_some_and(|l| !valid_label(l)) {
+            return Err("name must be 1-16 plain characters");
+        }
+        let mut meta = self.load()?;
+        meta.mac_label = label.map(str::to_owned);
+        self.save(&meta)
+    }
+
+    /// Records a pause from the phone, or clears it when the Mac resumes.
+    pub fn set_dispatch_paused(&self, paused: bool) -> Result<(), &'static str> {
+        let mut meta = self.load()?;
+        meta.dispatch_paused = paused && meta.binding.is_some();
+        self.save(&meta)
+    }
+
+    pub fn set_notify_policy(&self, policy: NotifyPolicy) -> Result<(), &'static str> {
+        if !policy.valid() {
+            return Err("notification limits out of range");
+        }
+        let mut meta = self.load()?;
+        meta.notify_policy = policy;
+        self.save(&meta)
     }
 
     /// Dot stays off unless paired; turning it off is handled by the worker,
@@ -288,16 +387,15 @@ impl ProfileStore {
         self.save(&meta)
     }
 
-    /// True only while notifications are on for exactly this bot and owner.
-    /// The worker rechecks this before every notification.
-    pub fn notifications_allowed(&self, bot: &str, owner: &str) -> bool {
-        self.load().is_ok_and(|meta| {
-            meta.notifications
-                && meta
-                    .binding
-                    .as_ref()
-                    .is_some_and(|b| b.bot == bot && b.owner == owner)
-        })
+    /// The saved limits, only while notifications are on for exactly this
+    /// bot and owner.
+    pub fn notify_policy(&self, bot: &str, owner: &str) -> Option<NotifyPolicy> {
+        let meta = self.load().ok()?;
+        let paired = meta
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.bot == bot && b.owner == owner);
+        (meta.notifications && paired).then_some(meta.notify_policy)
     }
 
     /// Saves validated preferences atomically. Access is unchanged.
@@ -363,6 +461,7 @@ impl ProfileStore {
             thread_id: None,
             allow_existing_permissions: false,
             allow_text_reply: true,
+            label: None,
         }];
         routes.extend(meta.active_grants().into_iter().map(|g| Route {
             alias: g.alias.clone(),
@@ -371,6 +470,7 @@ impl ProfileStore {
             thread_id: Some(g.thread_id.clone()),
             allow_existing_permissions: true,
             allow_text_reply: g.allow_text_reply,
+            label: g.label.clone(),
         }));
         let cfg = Config {
             version: 1,
@@ -386,6 +486,7 @@ impl ProfileStore {
                 project_id: g.project_id.clone(),
                 root: g.root.clone(),
                 name: g.name.clone(),
+                label: g.label.clone(),
                 allow_text_reply: g.allow_text_reply,
                 codex_account: g.codex_account.clone(),
             })
@@ -402,9 +503,17 @@ impl ProfileStore {
             },
             dot_enabled: false,
             dot_events: None,
+            dot_excerpts: meta.dot_events && meta.dot_excerpts,
             notify: None,
+            access: std::sync::Arc::new(DesktopAccess {
+                store: self.clone(),
+                bot: b.bot.clone(),
+                owner: b.owner.clone(),
+            }),
             default_alias: Some(SAFE_ALIAS.to_owned()),
-            account,
+            mac_label: meta.mac_label.clone(),
+            dispatch_paused: meta.dispatch_paused,
+            account: std::sync::Arc::new(account),
             state_dir: self.dir.clone(),
         })
     }

@@ -26,7 +26,7 @@ Use the [source installer](../../README.md#install) or a trusted signed release.
 
 The sidebar shows the connection status as an icon and text, a **Start** / **Stop** button and four pages:
 
-- **Conversations** lists the read-only safe chat, shared conversations and shared projects. Each row names its reply mode (**Status only** or **Filtered replies**) and its kind in text. Click a command to copy it and send it in WeChat; **Revoke…** removes a grant after a review. **Add Chat…** and **Share Project…** open searchable pickers.
+- **Conversations** lists the read-only safe chat, shared conversations and shared projects. Each row names its reply mode (**Status only** or **Filtered replies**), its kind, any nickname and end date, and its `/use` alias. The button shows what to send on the phone, in the phone's language (`切到 支付` or `switch to 支付`); click it to copy. The nickname is the name you say on the phone; the alias is only for typed `/use` shortcuts. **Revoke…** removes a grant after a review. When you share a chat or project you can give it a nickname and choose when access ends (never, 1, 7 or 30 days); after that it disappears from every phone list and nothing more is sent to or from it. **Add Chat…** and **Share Project…** open searchable pickers.
 - **Dot** is the opt-in setup for Dot through MCP Events. See [Dot](dot.md).
 - **Settings** is grouped. **This Mac**: open at login, connect automatically and keep the Mac awake, all off by default; enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat**: reply language, conversation timing and [local notifications](notifications.md) (off by default). **Pairing**: **Forget Pairing…**, kept apart at the end. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation timing → Change…** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
 - **Guide** starts with what to type in WeChat: `菜单` (or `/menu` in English), a number to choose, `/ask safe Reply OK`, `/status` and `/leave`. Below that it repeats the Codex check for this Mac. Wait for the final answer.
@@ -100,6 +100,25 @@ Forgetting a pairing does not remove those original files.
   the same name also show their folder name and an ID suffix, in the list and
   in the review.
 
+## When access changes while connected
+
+The worker remembers the binding, every grant (with its end date and reply
+mode) and the Dot consent it started with. If any of those is changed on
+disk while it runs, it stops sending at once, including menus and status,
+and the status shows **Settings changed elsewhere**. Choose **Start** to
+reconnect with the saved settings. Changes made in this app reconnect for
+you. Timing, notification limits and the Mac name apply without
+reconnecting. A grant that simply reaches its end date is removed from
+phone lists and blocks further sends without a reconnect.
+
+## Updating
+
+wx2gpt does not update itself. To update a source install, quit with ⌘Q,
+then run `git pull --ff-only && ./install.sh`. For a downloaded build,
+quit, replace the app in Applications and eject the image. Pairing, grants
+and settings are kept. Recents, favorites and tasks are in memory only and
+start empty after an update.
+
 ## Menus
 
 The menu bar item has a short menu. Its tooltip and VoiceOver label read
@@ -128,6 +147,9 @@ Settings in detail:
 | WeChat replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
 | Conversation timing | Idle, menu, page size and notice preferences. Applies without a restart. |
 | Local notifications | Opt-in, off by default and after every new pairing. See [notifications](notifications.md). Takes effect immediately without a restart. |
+| Name on the phone | Optional short name for this Mac, shown at the top of the phone's `检查` (`check`) reply, useful with more than one Mac. |
+| Notification limits | Quiet hours and the hourly limit for local notifications. See [notifications](notifications.md). |
+| Forwarding paused | Shown after `暂停` (`pause`) from the phone. **Resume forwarding** is the only way to turn forwarding back on. The pause is saved and survives restarts. |
 | Forget Pairing… | After confirmation, removes the token, grants, the Dot subscription and state. |
 
 The gateway runs as a child process (`wx2gpt desktop-worker`, internal). It

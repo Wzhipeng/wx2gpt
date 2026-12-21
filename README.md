@@ -6,7 +6,7 @@ Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or
 
 ## Install
 
-**v0.7.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.8.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -38,23 +38,32 @@ Replies are status only unless you enable **Send filtered text replies to WeChat
 
 **Existing conversations keep their original tools and write permissions.** Status-only mode still runs tasks. Share only what you trust. Revoke under **Conversations**. The dialog lists any access that remains. Tasks already submitted can continue.
 
-## Use the menu in WeChat
+## Use WeChat in plain words
 
-Send `menu` (`菜单`) and reply with a number. Inside a shared project, the list shows safe titles only (8 per page by default), and these words work:
+Send `切换` (`switch`) and reply with a number. Plain text then goes to that chat. Every reply starts with where it came from and its state, then the result:
+
+```text
+商城 · 支付异常　已完成
+
+支付测试全部通过。
+```
 
 | Send | What happens |
 | --- | --- |
-| a number | Open that project or conversation. Plain text then goes to it until it has been idle for 15 minutes (default). |
-| `next` (`下一页`) | Next page. |
-| `new` (`新建`) | Start a new conversation in the project. Your next message is its first prompt. |
-| `rename` (`改名`) | Rename the selected conversation. You confirm with `confirm` (`确认`). |
-| `status` (`状态`) | Show the selection and whether a reply is pending. |
-| `back` (`返回`) · `exit` (`退出`) | Leave the list, or return to safe chat. |
-| `/say TEXT` | Send `TEXT` as is, for example a lone number or a menu word. |
+| `切换` · `菜单` (`switch`) | Numbered menu: recent chats, shared projects and favorites. |
+| a number | Choose from the last menu. Numbers sent with or before the menu are refused. |
+| `切到 支付` (`switch to 支付`) | Find a shared chat or project by name or nickname. |
+| `只问` (`ask once`) | The next message only goes to the chosen chat, then back. |
+| `上一个` · `最近` · `常用` | Previous chat, recent chats, favorites (`收藏` adds, `取消收藏` removes). |
+| `任务` · `今日` | Recent tasks with details, and today's summary. |
+| `状态` · `检查` | Where text goes now; a quick health check of this Mac. |
+| `暂停` (`pause`) | Pause all forwarding. Only **Resume forwarding** on the Mac turns it back on. |
+| `取消` · `退出` | Close a menu; go back to the safe chat. Neither stops a running task. |
+| `原文：TEXT` | Send `TEXT` as is, for example a lone number or a word. |
 
-Menus and prompts expire after 5 minutes by default. Late or unknown numbers are refused and never sent to Codex. New conversations start read-only with no approvals. Nothing can be deleted or approved from the phone.
+While you choose, or after a word that could not be carried out, nothing you type is forwarded until you choose, cancel or exit. A result from a chat you switched away from says where your text goes now and never moves you; a short message right after it is held so you can say where it belongs. Recents, favorites and tasks last until wx2gpt restarts. Only text is forwarded: pictures, voice and files are dropped without a reply. See [commands](docs/usage/commands.md).
 
-Shortcuts still work: `/projects`, `/ask web TEXT`, `/use web`, `/status web` and `/leave`. Click a command in the app to copy it. A busy conversation queues work once. Wait for `done`. After a timeout or restart, check Codex before resending.
+Inside a shared project, `新建` (`new`) starts a conversation and `改名` (`rename`) renames one after `确认`. New conversations start read-only with no approvals. Nothing can be deleted or approved from the phone. Shortcuts still work (`/use web`, `/ask web TEXT`, `/status`, `/leave`) and are listed under **Guide → Advanced**. A busy conversation queues work once. After a timeout or restart, check Codex before resending.
 
 ## Timing
 
@@ -79,11 +88,11 @@ Turn on **Settings → Local notifications** to let your own scripts send a shor
 printf 'Nightly backup finished\n' | /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source Backup
 ```
 
-It is off by default and only works while wx2gpt runs. Any app running as your Mac user can use it once it is on. Text comes from stdin only and always goes to the paired owner. Texts that look like they contain links, paths or credentials are refused, duplicates and floods are suppressed, and nothing is retried. Exit codes tell scripts whether a text was accepted, suppressed or unknown. Delivery is not guaranteed. See the [notifications guide](docs/usage/notifications.md).
+It is off by default and only works while wx2gpt runs. Any app running as your Mac user can use it once it is on. Text comes from stdin only and always goes to the paired owner. Texts that look like they contain links, paths or credentials are refused, duplicates and floods are suppressed, and nothing is retried. Mark a text `--kind alert` to pass quiet hours; set quiet hours and an hourly limit (10 by default, up to 20) under **Settings → Notification limits**. Repeats are counted, not resent. Exit codes tell scripts whether a text was accepted, suppressed or unknown. Delivery is not guaranteed. See the [notifications guide](docs/usage/notifications.md).
 
 ## Dot (optional, experimental)
 
-The **Dot** page can let Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that you set up in an eligible workspace. It does not give access to an existing Dot conversation. It is off by default and has not been verified end to end with the live service. wx2gpt cannot see or set up the cloud side. Your text is sent as typed, so leave out secrets and private paths. A 2xx answer only means the callback accepted the event, not that a model processed it. See the [Dot guide](docs/usage/dot.md).
+The **Dot** page can let Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that you set up in an eligible workspace. It does not give access to an existing Dot conversation. It is off by default and has not been verified end to end with the live service. wx2gpt cannot see or set up the cloud side. Your text is sent as typed, so leave out secrets and private paths. A 2xx answer only means the callback accepted the event, not that a model processed it. Optionally, **Remember today's Dot messages** keeps up to 20 excerpts of today's Dot replies so you can list them with `今日消息` and ask about one with `追问`; they are cleared at midnight. See the [Dot guide](docs/usage/dot.md).
 
 ## If something goes wrong
 
@@ -96,6 +105,7 @@ The **Dot** page can let Dot answer text you send with `/dot TEXT` or **menu →
 | No reply | Check **Start** in the sidebar or the menu bar item, network and Mac clock. After **Online**, send a fresh, unquoted `/help`. If that works, test `/ask safe Reply OK` separately. |
 | Only status appears | Check the alias with `/projects`. Revoke and grant again with filtered replies enabled. Filters can hide sensitive answers. |
 | A number was refused | The menu expired or was replaced. Send `menu` again. |
+| Nothing is forwarded | Forwarding may be paused: click **Resume forwarding** on the Mac. If the status says **Settings changed elsewhere**, choose **Start** to reconnect. |
 
 Closing the window keeps wx2gpt running. Reopen it from the Dock or the menu bar item; quit with ⌘Q. Under **Settings**, enable both login and automatic connection for hands-free startup. Locking or turning off the display works while your Mac stays awake and online. On AC power, enable **Keep Mac awake** and leave the lid open. All three options start off.
 

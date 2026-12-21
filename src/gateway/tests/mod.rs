@@ -1,3 +1,6 @@
+mod fakes;
+mod flows;
+
 use super::config::RouteMode;
 use super::polling::{next_backoff, MAX_OFFLINE_BACKOFF, POLL_BACKOFF};
 use super::routes::{check_control, ControlError};
