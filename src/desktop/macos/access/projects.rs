@@ -23,24 +23,50 @@ const MAX_CONVERSATIONS: usize = 2000;
 
 #[derive(Clone)]
 pub(in crate::desktop::macos) struct Conversation {
-    id: String,
-    cwd: String,
-    name: String,
-    project: String,
+    pub(super) id: String,
+    pub(super) cwd: String,
+    pub(super) name: String,
+    pub(super) project: String,
 }
 
-type InventoryResult = Result<Vec<Conversation>, &'static str>;
+/// Chats read from Codex, with the account and workspace they belong to.
+pub(super) struct Inventory {
+    pub account: String,
+    pub list: Vec<Conversation>,
+    /// False if Codex did not list everything in time.
+    pub complete: bool,
+}
+
+pub(super) type InventoryResult = Result<Inventory, &'static str>;
+
+/// What a background read of Codex is for.
+pub(super) enum Wanted {
+    /// The Add chat picker.
+    Add,
+    /// Checking one grant saved before 0.9.1 before it is confirmed.
+    Review(String),
+}
 
 pub(in crate::desktop::macos) struct InventorySlot {
-    profile: desktop::Profile,
-    result: Arc<Mutex<Option<InventoryResult>>>,
+    pub(super) profile: desktop::Profile,
+    pub(super) wanted: Wanted,
+    pub(super) result: Arc<Mutex<Option<InventoryResult>>>,
+}
+
+/// The salted Codex account and workspace, or why it is unknown.
+pub(super) fn account(conn: &Connection) -> Result<String, &'static str> {
+    match codex::projects::read_account_tag(conn) {
+        Ok(Some(tag)) => Ok(tag),
+        _ => Err("Could not confirm the Codex account and workspace."),
+    }
 }
 
 /// Local single chats that accept input, newest first as Codex lists them.
-fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
+fn load_conversations() -> InventoryResult {
     let conn = Connection::spawn(false).map_err(|_| "Codex is unavailable")?;
+    let account = account(&conn)?;
     let mut out = Vec::new();
-    codex::list_index(&conn, |t| {
+    let complete = codex::list_index(&conn, |t| {
         let id = t.get("id").and_then(Value::as_str);
         let cwd = t.get("cwd").and_then(Value::as_str);
         if let (Some(id), Some(cwd)) = (id, cwd) {
@@ -73,7 +99,11 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
         out.len() < MAX_CONVERSATIONS
     })
     .map_err(|_| "could not list Codex conversations")?;
-    Ok(out)
+    Ok(Inventory {
+        account,
+        list: out,
+        complete,
+    })
 }
 
 /// The picker entries. The second line shows the folder and the end of
@@ -84,6 +114,13 @@ fn chat_choices(list: &[Conversation], profile: &desktop::Profile) -> Vec<Choice
     list.iter()
         .map(|c| {
             let mut context = format!("{}  ·  {}", c.project, id_tail(&c.id));
+            if profile
+                .active_grants()
+                .iter()
+                .any(|g| g.thread_id == c.id && g.needs_review())
+            {
+                context = format!("{}  ·  {context}", tr("Needs review"));
+            }
             let mut haystack = format!("{} {} {}", c.name, c.project, c.cwd);
             for p in shared.iter().filter(|p| p.root == c.cwd) {
                 context.push_str(&format!("  ·  {} {}", tr("In project"), p.name));
@@ -119,6 +156,7 @@ impl Controller {
         let result = Arc::new(Mutex::new(None));
         self.core_mut().inventory = Some(InventorySlot {
             profile,
+            wanted: Wanted::Add,
             result: result.clone(),
         });
         thread::spawn(move || {
@@ -145,28 +183,54 @@ impl Controller {
         if !before.same_access(&self.meta()) {
             return;
         }
-        let mut list = match result {
-            Ok(list) => list,
+        let Inventory {
+            account,
+            mut list,
+            complete,
+        } = match result {
+            Ok(found) => found,
             Err(e) => {
                 self.alert("Could not load conversations", e, false);
                 return;
             }
         };
+        if let Wanted::Review(alias) = slot.wanted {
+            return self.review_dialog(&before, &alias, &list, &account);
+        }
+        // Granted chats are hidden, except ones waiting for a review:
+        // picking one again reviews that grant.
         let grants = before.active_grants();
-        list.retain(|c| !grants.iter().any(|g| g.thread_id == c.id));
+        list.retain(|c| {
+            !grants
+                .iter()
+                .any(|g| g.thread_id == c.id && !g.needs_review())
+        });
         if list.is_empty() {
             self.alert("No conversations to add", "Open a local, non-archived conversation in Codex. Already granted conversations are hidden.", false);
             return;
         }
-        self.grant_dialog(list, &before);
+        self.grant_dialog(list, &before, &account, complete);
     }
 
-    fn grant_dialog(&self, list: Vec<Conversation>, before: &desktop::Profile) {
+    fn grant_dialog(
+        &self,
+        list: Vec<Conversation>,
+        before: &desktop::Profile,
+        account: &str,
+        complete: bool,
+    ) {
         let choices = chat_choices(&list, before);
+        let mut intro =
+            tr("Choose one Codex chat. In WeChat, send 切到 and its nickname or alias.").to_owned();
+        if !complete {
+            intro.push(' ');
+            intro.push_str(tr(
+                "Codex did not list every chat in time; close and open this again to see the rest.",
+            ));
+        }
         let request = Request {
             title: "Add a chat",
-            intro: tr("Choose one Codex chat. In WeChat, send 切到 and its nickname or alias.")
-                .to_owned(),
+            intro,
             search: "Search by chat, project or folder",
             note:
                 "Keeps the chat’s own tools and write permissions. Status only still runs the task.",
@@ -180,6 +244,13 @@ impl Controller {
             return;
         };
         let conv = &list[index];
+        if let Some(waiting) = before
+            .active_grants()
+            .into_iter()
+            .find(|g| g.thread_id == conv.id && g.needs_review())
+        {
+            return self.review_dialog(before, &waiting.alias, &list[index..=index], account);
+        }
         let description = format!(
             "{}  ({})\n{}\n\n{}\n\n{}",
             conv.name,
@@ -195,6 +266,7 @@ impl Controller {
                 &conv.cwd,
                 terms.text_replies,
                 &terms.options,
+                account,
             )
         });
     }

@@ -41,6 +41,16 @@ pub(in crate::gateway) fn normalize(text: &str) -> String {
         .collect()
 }
 
+/// A listed title without the " (2)" that tells equal titles apart, so a
+/// search for the title finds every conversation that has it.
+pub(in crate::gateway) fn base_title(title: &str) -> &str {
+    title
+        .strip_suffix(')')
+        .and_then(|t| t.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .map_or(title, |(base, _)| base)
+}
+
 /// Exact matches win; otherwise every entry containing the query. Each
 /// item appears once.
 pub(in crate::gateway) fn search(entries: &[Entry], query: &str) -> Found {
@@ -116,5 +126,20 @@ mod tests {
         );
         assert_eq!(search(&entries, "物流"), Found::Nothing);
         assert_eq!(search(&entries, " · "), Found::Nothing);
+    }
+
+    #[test]
+    fn equal_titles_are_all_found_by_their_title() {
+        assert_eq!(base_title("同名验收 (2)"), "同名验收");
+        assert_eq!(base_title("同名验收"), "同名验收");
+        assert_eq!(base_title("Plan (v2)"), "Plan (v2)");
+        assert_eq!(base_title("()"), "()");
+        let entry = |title: &str| Entry::new([title, base_title(title)], thread("shop", title));
+        let entries = vec![entry("同名验收"), entry("同名验收 (2)")];
+        assert!(matches!(search(&entries, "同名验收"), Found::Several(v) if v.len() == 2));
+        assert_eq!(
+            search(&entries, "同名验收 (2)"),
+            Found::One(thread("shop", "同名验收 (2)"))
+        );
     }
 }

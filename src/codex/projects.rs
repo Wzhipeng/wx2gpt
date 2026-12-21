@@ -8,6 +8,9 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use std::time::Instant;
+
+use super::inventory::LIST_WAIT;
 use super::{is_archived, CallError, Connection, CALL_TIMEOUT};
 use crate::{platform, redaction};
 
@@ -119,7 +122,8 @@ fn nested(a: &str, b: &str) -> bool {
 }
 
 /// True if no other project root equals, contains or sits inside `root`.
-/// Legacy threads without a project ID are only attributable in that case.
+/// A project is only used when this holds, which is also what makes a
+/// legacy thread without a project ID attributable to it.
 pub fn root_is_unique(projects: &[ProjectInfo], project_id: &str, root: &str) -> bool {
     projects
         .iter()
@@ -207,15 +211,17 @@ pub fn single_chat_ok(t: &Value) -> bool {
     source_ok && !is_archived(t) && is_standalone(t)
 }
 
-/// A thread that may be addressed under a project grant.
-pub fn project_thread_ok(t: &Value, project_id: &str, root: &str, legacy_ok: bool) -> bool {
+/// A thread that may be addressed under a project grant. A thread without a
+/// project ID counts as the project's only because the project's root was
+/// verified to overlap no other project (`root_is_unique`).
+pub fn project_thread_ok(t: &Value, project_id: &str, root: &str) -> bool {
     let id_ok = t
         .get("id")
         .and_then(Value::as_str)
         .is_some_and(platform::canonical_uuid);
     let project_ok = match t.get("projectId") {
         Some(Value::String(p)) => p == project_id,
-        None | Some(Value::Null) => legacy_ok,
+        None | Some(Value::Null) => true,
         Some(_) => false,
     };
     id_ok
@@ -245,14 +251,83 @@ pub fn disambiguate(titles: &mut [String]) {
     }
 }
 
-/// Visits the current-account, non-archived threads in one exact folder.
+/// Whether the local index lists `id` in the project's folder as a thread
+/// the project grant covers. Asks for that one ID (`includedThreadIds`)
+/// and still checks every entry, in case a filter is ignored.
+pub fn project_thread_listed(
+    conn: &Connection,
+    id: &str,
+    project_id: &str,
+    root: &str,
+) -> Result<bool, CallError> {
+    let mut seen = false;
+    let mut listed = false;
+    let filters = json!({ "includedThreadIds": [id], "cwd": root });
+    let deadline = Instant::now() + LIST_WAIT;
+    let complete = super::inventory::list_index_where(conn, &filters, deadline, |t| {
+        if t.get("id").and_then(Value::as_str) == Some(id) {
+            seen = true;
+            listed = project_thread_ok(t, project_id, root);
+            return false;
+        }
+        true
+    })?;
+    // Not seen in an incomplete walk is unknown, never "not listed".
+    if !seen && !complete {
+        return Err(CallError::Timeout);
+    }
+    Ok(listed)
+}
+
+/// Visits the current-account, non-archived threads in one exact folder
+/// until `deadline`. Returns whether the walk is complete.
 pub fn list_threads_in(
     conn: &Connection,
     cwd: &str,
+    deadline: Instant,
     mut visit: impl FnMut(&Value) -> bool,
 ) -> Result<bool, CallError> {
-    let mut cursor: Option<String> = None;
+    let mut stopped = false;
+    let next = list_threads_window(conn, cwd, None, deadline, |t| {
+        stopped = stopped || !visit(t);
+        !stopped
+    })?;
+    Ok(stopped || next == Resume::End)
+}
+
+/// Where a folder listing continues.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resume {
+    /// The folder was read to its end.
+    End,
+    /// More pages follow from this cursor.
+    From(String),
+}
+
+/// Whole pages of one folder from `cursor`, so the listing can continue
+/// later exactly where it stopped. `visit` sees every entry of each page
+/// read and returns whether to read another page. Returns where the
+/// listing goes on, also when the page budget or the time up to
+/// `deadline` ran out (each page gets only the time left). Running out
+/// before the first page is a timeout.
+pub fn list_threads_window(
+    conn: &Connection,
+    cwd: &str,
+    cursor: Option<&str>,
+    deadline: Instant,
+    mut visit: impl FnMut(&Value) -> bool,
+) -> Result<Resume, CallError> {
+    let start = cursor.map(str::to_owned);
+    let mut cursor = start.clone();
     for _ in 0..MAX_THREAD_PAGES {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            // Pages were read: the next window starts where they ended.
+            return match cursor.filter(|c| Some(c) != start.as_ref()) {
+                Some(c) => Ok(Resume::From(c)),
+                None => Err(CallError::Timeout),
+            };
+        }
         let mut params = json!({
             "cwd": cwd,
             "useStateDbOnly": true,
@@ -264,22 +339,26 @@ pub fn list_threads_in(
         if let Some(c) = &cursor {
             params["cursor"] = json!(c);
         }
-        let page = conn.call("thread/list", params, CALL_TIMEOUT)?;
+        let page = conn.call("thread/list", params, left.min(CALL_TIMEOUT))?;
         let data = page
             .get("data")
             .and_then(Value::as_array)
             .ok_or(CallError::Rpc)?;
+        let mut more = true;
         for t in data {
-            if !visit(t) {
-                return Ok(true);
-            }
+            more = visit(t) && more;
         }
         match page.get("nextCursor").and_then(Value::as_str) {
-            Some(c) if !c.is_empty() => cursor = Some(c.to_owned()),
-            _ => return Ok(true),
+            Some(c) if !c.is_empty() => {
+                if !more {
+                    return Ok(Resume::From(c.to_owned()));
+                }
+                cursor = Some(c.to_owned());
+            }
+            _ => return Ok(Resume::End),
         }
     }
-    Ok(false)
+    Ok(cursor.map_or(Resume::End, Resume::From))
 }
 
 /// A new durable conversation inside a granted project. The user's first
@@ -312,17 +391,11 @@ pub fn verify_project_started(r: &Value, project_id: &str, root: &str) -> Option
 }
 
 /// thread/read for a project thread: exact id, folder and project, not archived.
-pub fn verify_project_thread(
-    read: &Value,
-    id: &str,
-    project_id: &str,
-    root: &str,
-    legacy_ok: bool,
-) -> bool {
+pub fn verify_project_thread(read: &Value, id: &str, project_id: &str, root: &str) -> bool {
     read.pointer("/thread/id").and_then(Value::as_str) == Some(id)
         && read
             .get("thread")
-            .is_some_and(|t| project_thread_ok(t, project_id, root, legacy_ok))
+            .is_some_and(|t| project_thread_ok(t, project_id, root))
 }
 
 /// A short single-line title typed on the phone.
@@ -389,17 +462,16 @@ mod tests {
         let base = json!({"id":T1,"cwd":"/w/a","projectId":P1,"source":"vscode",
             "canAcceptDirectInput":null,"ephemeral":false,"attachedToThreadId":null,
             "parentThreadId":null,"environments":null});
-        assert!(project_thread_ok(&base, P1, "/w/a", false));
+        assert!(project_thread_ok(&base, P1, "/w/a"));
         // The shape of the real legacy conversations on the reviewer's Mac.
         let legacy = json!({"id":T1,"cwd":"/w/a","projectId":null,"source":"vscode",
             "canAcceptDirectInput":null,"ephemeral":false});
-        assert!(project_thread_ok(&legacy, P1, "/w/a", true));
+        assert!(project_thread_ok(&legacy, P1, "/w/a"));
         let mut t = base.clone();
         t["projectId"] = json!(P2);
-        assert!(!project_thread_ok(&t, P1, "/w/a", true));
-        t["projectId"] = Value::Null;
-        assert!(!project_thread_ok(&t, P1, "/w/a", false));
-        assert!(project_thread_ok(&t, P1, "/w/a", true));
+        assert!(!project_thread_ok(&t, P1, "/w/a"));
+        t["projectId"] = json!(7);
+        assert!(!project_thread_ok(&t, P1, "/w/a"));
         for (k, v) in [
             ("cwd", json!("/w/a/sub")),
             ("archived", json!(true)),
@@ -417,7 +489,7 @@ mod tests {
         ] {
             let mut t = base.clone();
             t[k] = v;
-            assert!(!project_thread_ok(&t, P1, "/w/a", true), "{k}");
+            assert!(!project_thread_ok(&t, P1, "/w/a"), "{k}");
         }
     }
 

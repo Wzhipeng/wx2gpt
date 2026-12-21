@@ -11,9 +11,9 @@ use crate::gateway::config::{Route, RouteMode};
 use crate::gateway::copy::{Outcome, PhoneLanguage};
 use crate::gateway::intake::{Arrival, Envelope, Intake};
 use crate::gateway::phone::Target;
-use crate::gateway::ports::{Access, GrantRef, Job, Outbox, Runner};
+use crate::gateway::ports::{Access, AccessView, GrantRef, Job, Outbox, Runner};
 use crate::gateway::wiring::Wiring;
-use crate::gateway::{Gateway, GatewaySetup, Timing, WorkGuard};
+use crate::gateway::{Gateway, GatewaySetup, ProjectRoute, Timing, WorkGuard};
 use crate::platform::{self, lock};
 use crate::wechat::{Account, Delivery, Inbound};
 
@@ -39,6 +39,13 @@ pub struct Grants {
     expired: Mutex<HashSet<String>>,
     rebound: AtomicBool,
     revision: AtomicU64,
+    /// The pause as saved.
+    saved_pause: AtomicBool,
+    /// Saving a pause fails, like a busy or unwritable settings file.
+    unsaveable: AtomicBool,
+    /// Grant reads, like loads of desktop.json: one per `granted` and
+    /// one per `view`.
+    reads: AtomicU64,
 }
 
 impl Grants {
@@ -56,6 +63,36 @@ impl Grants {
     pub fn rebind(&self) {
         self.rebound.store(true, Ordering::SeqCst);
     }
+
+    pub fn saved_pause(&self) -> bool {
+        self.saved_pause.load(Ordering::SeqCst)
+    }
+
+    /// The Mac saved a resume.
+    pub fn resume_saved(&self) {
+        self.saved_pause.store(false, Ordering::SeqCst);
+    }
+
+    pub fn fail_saving(&self) {
+        self.unsaveable.store(true, Ordering::SeqCst);
+    }
+
+    /// Grant reads so far.
+    pub fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+/// The fake settings as read once.
+struct Read {
+    bound: bool,
+    expired: HashSet<String>,
+}
+
+impl AccessView for Read {
+    fn granted(&self, grant: GrantRef<'_>) -> bool {
+        self.bound && !self.expired.contains(grant.alias)
+    }
 }
 
 impl Access for Grants {
@@ -64,11 +101,31 @@ impl Access for Grants {
     }
 
     fn granted(&self, grant: GrantRef<'_>) -> bool {
-        self.bound() && !lock(&self.expired).contains(grant.alias)
+        self.view().granted(grant)
     }
 
     fn revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
+    }
+
+    fn pause(&self) -> Result<(), &'static str> {
+        if self.unsaveable.load(Ordering::SeqCst) || !self.bound() {
+            return Err("not saved");
+        }
+        self.saved_pause.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn paused(&self) -> bool {
+        self.saved_pause.load(Ordering::SeqCst)
+    }
+
+    fn view(&self) -> Box<dyn AccessView + '_> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::new(Read {
+            bound: self.bound(),
+            expired: lock(&self.expired).clone(),
+        })
     }
 }
 
@@ -126,11 +183,42 @@ fn route(alias: &str, mode: RouteMode, thread: Option<&str>, label: Option<&str>
         allow_existing_permissions: mode == RouteMode::Existing,
         allow_text_reply: true,
         label: label.map(str::to_owned),
+        codex_account: None,
     }
 }
 
+/// A shared project 商城 (alias `shop`) that allows text replies.
+pub const SHOP_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
+
 impl Rig {
     pub fn new() -> Rig {
+        Rig::build(Vec::new(), Vec::new())
+    }
+
+    /// Also shares the project 商城.
+    pub fn with_project() -> Rig {
+        Rig::with_project_status_only(&[])
+    }
+
+    /// Shares 商城, with some of its chats restricted to status only by a
+    /// single grant that cannot be used itself (one waiting for review).
+    pub fn with_project_status_only(threads: &[&str]) -> Rig {
+        let status_only = threads.iter().map(|t| t.to_string()).collect();
+        Rig::build(
+            status_only,
+            vec![ProjectRoute {
+                alias: "shop".into(),
+                project_id: SHOP_PROJECT.into(),
+                root: "/".into(),
+                name: "商城".into(),
+                label: None,
+                allow_text_reply: true,
+                codex_account: "acct".into(),
+            }],
+        )
+    }
+
+    fn build(status_only: Vec<String>, projects: Vec<ProjectRoute>) -> Rig {
         let phone = Arc::new(Phone {
             sent: Mutex::new(Vec::new()),
             delivery: Mutex::new(Delivery::Confirmed),
@@ -148,7 +236,8 @@ impl Rig {
                 route("safe", RouteMode::Managed, None, None),
                 route("web", RouteMode::Existing, Some(WEB_THREAD), Some("支付")),
             ],
-            projects: Vec::new(),
+            projects,
+            status_only,
             phone: PhoneLanguage::Chinese,
             timing: Timing::default(),
             dot_events: None,

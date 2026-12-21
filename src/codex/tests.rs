@@ -84,6 +84,25 @@ fn thread_verification() {
         "/w"
     ));
     assert!(!verify_existing(&read, CID, "/x"));
+    for child in [
+        json!({ "thread": { "id": CID, "cwd": "/w", "parentThreadId": "p" } }),
+        json!({ "thread": { "id": CID, "cwd": "/w", "ephemeral": true } }),
+        json!({ "thread": { "id": CID, "cwd": "/w", "canAcceptDirectInput": false } }),
+        json!({ "thread": { "id": CID, "cwd": "/w", "environments": [{}] } }),
+        json!({ "thread": { "id": CID, "cwd": "/w", "source": { "subAgent": {} } } }),
+    ] {
+        assert!(!verify_existing(&child, CID, "/w"), "{child}");
+    }
+    assert!(!verify_existing(
+        &json!({ "thread": { "id": "not-a-uuid", "cwd": "/w" } }),
+        "not-a-uuid",
+        "/w"
+    ));
+    assert!(!index_entry_matches(
+        &json!({ "id": CID, "cwd": "/w", "attachedToThreadId": "p" }),
+        CID,
+        "/w"
+    ));
     assert!(!verify_existing(
         &json!({ "thread": { "id": CID, "cwd": "/w", "archived": true } }),
         CID,

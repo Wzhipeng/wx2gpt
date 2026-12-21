@@ -10,6 +10,7 @@
 //!   late result from another conversation.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::numbering::Numbering;
@@ -25,14 +26,28 @@ pub(in crate::gateway) const HOLD_WINDOW: Duration = Duration::from_secs(90);
 pub(in crate::gateway) const HOLD_MAX_CHARS: usize = 20;
 
 /// Items behind a paged menu, fixed when it was loaded so paging never
-/// renumbers or reshuffles.
+/// renumbers or reshuffles. A project is listed in windows of about
+/// `MAX_SNAPSHOT`; the titles are shared, so paging copies only a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::gateway) enum Listing {
     Project {
         project: String,
-        threads: Vec<ThreadRef>,
+        threads: Arc<[ThreadRef]>,
+        /// Conversations listed in earlier windows.
+        before: usize,
+        older: Older,
     },
     Topics(Vec<Topic>),
+}
+
+/// What lies past a project window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::gateway) enum Older {
+    Nothing,
+    /// "下一页" on the last page loads the next window from this cursor.
+    Load(String),
+    /// More exist, but the listing stops at `MAX_LISTED`; search by name.
+    Capped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +71,20 @@ impl Snapshot {
 
     pub fn has_next(&self) -> bool {
         self.page + 1 < self.pages()
+    }
+
+    /// On the last page of a window with another window after it: where
+    /// that one starts, and how many come before it.
+    pub fn next_window(&self) -> Option<(&str, usize)> {
+        match &self.listing {
+            Listing::Project {
+                threads,
+                before,
+                older: Older::Load(cursor),
+                ..
+            } if !self.has_next() => Some((cursor, before + threads.len())),
+            _ => None,
+        }
     }
 
     /// The items on the current page.
@@ -130,6 +159,23 @@ impl Pending {
             return Err(ChoiceError::Early);
         }
         Ok(())
+    }
+
+    /// A menu or prompt that shows or acts on this project or one of its
+    /// conversations.
+    fn mentions_project(&self, project: &str) -> bool {
+        let in_project = |t: &Target| matches!(t, Target::Thread(r) if r.project == project);
+        match &self.waiting {
+            Waiting::Menu(m) => {
+                m.snapshot.as_ref().and_then(Snapshot::project) == Some(project)
+                    || m.items.iter().any(|(_, i)| match i {
+                        Item::Project(p) => p == project,
+                        Item::Target(t) => in_project(t),
+                        _ => false,
+                    })
+            }
+            Waiting::Form(f) => matches!(f, Form::Once(t) if in_project(t)),
+        }
     }
 
     fn mentions_topic(&self) -> bool {
@@ -317,6 +363,9 @@ pub(in crate::gateway) struct PhoneState {
     late: Option<Late>,
     /// Conversations listed in this run, searchable by name.
     seen: Vec<ThreadRef>,
+    /// The project listed or switched into last. Searching by name then
+    /// also asks Codex for that project's older conversations.
+    opened: Option<String>,
     /// Requests in progress per conversation key. Survives navigation.
     work: HashMap<String, u32>,
     numbers: Numbering,
@@ -338,6 +387,7 @@ impl Default for PhoneState {
             pins: Vec::new(),
             late: None,
             seen: Vec::new(),
+            opened: None,
             work: HashMap::new(),
             numbers: Numbering::default(),
             last_seen: None,
@@ -520,6 +570,9 @@ impl PhoneState {
                 self.previous = Some(current);
             }
         }
+        if let Target::Thread(t) = &target {
+            self.opened = Some(t.project.clone());
+        }
         if !matches!(target, Target::Topic(_)) {
             self.recents.retain(|t| *t != target);
             self.recents.insert(0, target.clone());
@@ -635,6 +688,31 @@ impl PhoneState {
             if let Forward::Paused(p) = &mut self.forward {
                 p.resume = Resume::Nothing;
             }
+        }
+    }
+
+    /// Forgets a project whose grant ended: its remembered conversations,
+    /// any menu or prompt about it, and every place that points into it.
+    pub fn forget_project(&mut self, project: &str, now: Stamp) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.mentions_project(project))
+        {
+            self.pending = None;
+            self.bump();
+        }
+        let inside: Vec<Target> = self
+            .remembered()
+            .into_iter()
+            .filter(|t| matches!(t, Target::Thread(r) if r.project == project))
+            .collect();
+        for target in &inside {
+            self.forget(target, now);
+        }
+        self.seen.retain(|t| t.project != project);
+        if self.opened.as_deref() == Some(project) {
+            self.opened = None;
         }
     }
 
@@ -831,6 +909,7 @@ impl PhoneState {
 
     /// Remembers a project's conversations for search, newest listing wins.
     pub fn remember_threads(&mut self, project: &str, threads: &[ThreadRef]) {
+        self.opened = Some(project.to_owned());
         self.seen.retain(|t| t.project != project);
         self.seen.extend(threads.iter().cloned());
         let excess = self.seen.len().saturating_sub(MAX_SNAPSHOT);
@@ -839,6 +918,11 @@ impl PhoneState {
 
     pub fn seen_threads(&self) -> &[ThreadRef] {
         &self.seen
+    }
+
+    /// The project listed or switched into last, if any.
+    pub fn opened_project(&self) -> Option<&str> {
+        self.opened.as_deref()
     }
 
     // ---- late results ----

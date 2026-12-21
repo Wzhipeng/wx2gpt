@@ -28,16 +28,23 @@ mod tests;
 mod views;
 mod words;
 
+#[cfg(test)]
+pub(super) use catalog::base_title;
 pub(super) use catalog::normalize as catalog_key;
 pub(super) use intent::{parse, Intent, Malformed};
 pub(super) use nav::LoadingGuard;
 pub(super) use stamp::Stamp;
 pub(super) use state::{
-    ChoiceError, Ended, Idle, Input, Listing, PhoneState, PinError, Plain, Resume, Snapshot, Waits,
-    Where, Why,
+    ChoiceError, Ended, Idle, Input, Listing, Older, PhoneState, PinError, Plain, Resume, Snapshot,
+    Waits, Where, Why,
 };
 
+/// Conversations in one window of a project listing (a window may run up
+/// to one Codex page longer, so it can continue exactly where it stopped).
 pub(super) const MAX_SNAPSHOT: usize = 200;
+/// Conversations of one project reachable by paging; older ones are found
+/// by name.
+pub(super) const MAX_LISTED: usize = 2000;
 
 /// A conversation inside a granted project, identified by its UUID.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -22,6 +22,7 @@ impl Gateway {
         if !self.access_current() {
             return;
         }
+        self.follow_saved_pause();
         self.forget_ended_grants();
         let Envelope { message, arrival } = envelope;
         let now = Stamp::now();
@@ -359,7 +360,7 @@ impl Gateway {
         self.say(context, &msg);
     }
 
-    /// `/routes`: every configured destination with its key and mode.
+    /// `/routes`: every destination still granted, with its key and mode.
     fn routes_text(&self) -> String {
         let gap = self.lang.state_gap();
         let mode = |managed: bool, text: bool| {
@@ -375,9 +376,12 @@ impl Gateway {
             };
             format!("{kind} · {reply}")
         };
+        // Only what is still granted now: an expired grant's name is gone.
+        let view = self.access.view();
         let mut rows: Vec<String> = self
             .routes
             .iter()
+            .filter(|s| view.granted(s.config.grant()))
             .map(|s| {
                 format!(
                     "{} ({}){gap}{}",
@@ -390,15 +394,20 @@ impl Gateway {
                 )
             })
             .collect();
-        rows.extend(self.projects.iter().map(|p| {
-            format!(
-                "{} · {} ({}){gap}{}",
-                self.t("项目", "Project"),
-                self.project_label(&p.alias),
-                p.alias,
-                mode(false, p.allow_text_reply)
-            )
-        }));
+        rows.extend(
+            self.projects
+                .iter()
+                .filter(|p| view.granted(p.grant()))
+                .map(|p| {
+                    format!(
+                        "{} · {} ({}){gap}{}",
+                        self.t("项目", "Project"),
+                        self.project_label(&p.alias),
+                        p.alias,
+                        mode(false, p.allow_text_reply)
+                    )
+                }),
+        );
         if self.dot.is_some() || self.events.is_some() {
             rows.push(format!("{} (/dot)", self.t("小点", "Dot")));
         }

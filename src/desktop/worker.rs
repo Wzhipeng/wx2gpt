@@ -35,6 +35,9 @@ pub enum Health {
     Folder,
     /// Saved access changed while connected; Start reconnects with it.
     AccessChanged,
+    /// A pause from the phone could not be saved; the worker stopped and
+    /// is not restarted automatically.
+    PauseUnsaved,
     Failed,
 }
 
@@ -51,6 +54,7 @@ impl Health {
             Health::Locked => "Connection locked",
             Health::Folder => "Folder unavailable",
             Health::AccessChanged => "Settings changed elsewhere",
+            Health::PauseUnsaved => "Paused from WeChat, not saved",
             Health::Failed => "Stopped after an error",
         }
     }
@@ -68,6 +72,7 @@ pub fn parse_health(line: &str) -> Option<Health> {
         "locked" => Health::Locked,
         "folder" => Health::Folder,
         "access-changed" => Health::AccessChanged,
+        "pause-unsaved" => Health::PauseUnsaved,
         "failed" => Health::Failed,
         _ => return None,
     })

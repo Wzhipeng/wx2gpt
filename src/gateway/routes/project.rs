@@ -1,8 +1,10 @@
 //! Granted Codex projects: list, continue, create and rename conversations.
 //!
 //! Before every listing and every write the gateway rechecks the Codex
-//! account, the project UUID, its single canonical root and the thread's
-//! scope. Nothing is retried after an uncertain outcome.
+//! account, the project UUID, its single canonical root (overlapping no
+//! other project) and the thread's scope. The project check is the last
+//! Codex read before a write, so a change during slower reads is still
+//! seen. Nothing is retried after an uncertain outcome.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,8 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::codex::projects::{
-    self, list_projects, list_threads_in, project_thread_ok, read_account_tag, read_project,
-    root_is_unique, safe_title,
+    self, list_projects, list_threads_window, project_thread_listed, project_thread_ok,
+    read_account_tag, read_project, root_is_unique, safe_title, Resume,
 };
 use crate::codex::{self, CallError, Connection, TurnTracker, CALL_TIMEOUT};
 use crate::gateway::config;
@@ -28,9 +30,14 @@ use crate::gateway::{Gateway, ProjectRoute, WorkGuard};
 const EVENT_WAIT: Duration = Duration::from_secs(2);
 
 impl Gateway {
-    /// Rechecks the Codex account, the project and its single root. Returns
-    /// whether legacy threads without a project ID may be addressed.
-    fn verify_project(&self, conn: &Connection, p: &ProjectRoute) -> Result<bool, NotSent> {
+    /// Rechecks the Codex account, the project and its single root, which
+    /// must not equal, contain or sit inside another project's root. Only
+    /// then are threads without a project ID attributable to it.
+    pub(super) fn verify_project(
+        &self,
+        conn: &Connection,
+        p: &ProjectRoute,
+    ) -> Result<(), NotSent> {
         match read_account_tag(conn) {
             Ok(Some(tag)) if platform::ct_eq(&tag, &p.codex_account) => {}
             Ok(_) => return Err(NotSent::AccountChanged),
@@ -41,7 +48,9 @@ impl Gateway {
             return Err(NotSent::FolderChanged);
         }
         let all = list_projects(conn).map_err(|_| NotSent::ListFailed)?;
-        Ok(root_is_unique(&all, &p.project_id, &p.root))
+        root_is_unique(&all, &p.project_id, &p.root)
+            .then_some(())
+            .ok_or(NotSent::RootShared)
     }
 
     fn spawn_connection(&self, events: bool) -> Result<Arc<Connection>, NotSent> {
@@ -50,22 +59,28 @@ impl Gateway {
         Ok(conn)
     }
 
-    /// The project's current conversations, newest first as Codex lists
-    /// them. A status-only project shows no titles, since Codex may derive
-    /// them from prompts.
-    pub(in crate::gateway) fn load_project_threads(
+    /// One window of the project's conversations, newest first as Codex
+    /// lists them, from `from` (a cursor of an earlier window) or the
+    /// start, and where the listing goes on. A status-only project shows
+    /// no titles, since Codex may derive them from prompts. The project is
+    /// checked after the listing, so a change while it was read discards
+    /// the result.
+    pub(in crate::gateway) fn load_project_window(
         &self,
         p: &ProjectRoute,
-    ) -> Result<Vec<ThreadRef>, NotSent> {
+        from: Option<&str>,
+    ) -> Result<(Vec<ThreadRef>, Resume), NotSent> {
         let conn = self.spawn_connection(false)?;
-        let legacy_ok = self.verify_project(&conn, p)?;
         let mut out = Vec::new();
         let generic = self.t("会话", "Conversation");
         let untitled = self.t("未命名", "Untitled");
-        list_threads_in(&conn, &p.root, |t| {
-            if project_thread_ok(t, &p.project_id, &p.root, legacy_ok) {
+        let deadline = Instant::now() + codex::LIST_WAIT;
+        let resume = list_threads_window(&conn, &p.root, from, deadline, |t| {
+            if project_thread_ok(t, &p.project_id, &p.root) {
                 if let Some(id) = t.get("id").and_then(Value::as_str) {
-                    let title = if p.allow_text_reply {
+                    // The narrower policy wins: an individual status-only
+                    // grant for this conversation hides its title too.
+                    let title = if self.thread_text_allowed(p, id) {
                         safe_title(t).unwrap_or_else(|| untitled.to_owned())
                     } else {
                         generic.to_owned()
@@ -80,12 +95,13 @@ impl Gateway {
             out.len() < MAX_SNAPSHOT
         })
         .map_err(|_| NotSent::ListFailed)?;
+        self.verify_project(&conn, p)?;
         let mut titles: Vec<String> = out.iter().map(|t| t.title.clone()).collect();
         projects::disambiguate(&mut titles);
         for (thread, title) in out.iter_mut().zip(titles) {
             thread.title = title;
         }
-        Ok(out)
+        Ok((out, resume))
     }
 
     /// A project grant never widens an individual grant for the same conversation.
@@ -95,6 +111,7 @@ impl Gateway {
         thread_id: &str,
     ) -> bool {
         p.allow_text_reply
+            && !self.status_only.contains(thread_id)
             && self
                 .routes
                 .iter()
@@ -102,39 +119,38 @@ impl Gateway {
                 .all(|s| s.config.allow_text_reply)
     }
 
-    /// Thread-level recheck: thread/read plus the exact folder listing.
+    /// The thread itself: thread/read plus the local index, asked for this
+    /// one ID in the project's folder. Says nothing about the project.
+    fn verify_thread_scope(
+        &self,
+        conn: &Connection,
+        p: &ProjectRoute,
+        thread_id: &str,
+    ) -> Result<(), NotSent> {
+        match conn.call(
+            "thread/read",
+            json!({ "threadId": thread_id }),
+            CALL_TIMEOUT,
+        ) {
+            Ok(r) if projects::verify_project_thread(&r, thread_id, &p.project_id, &p.root) => {}
+            _ => return Err(NotSent::NotInProject),
+        }
+        match project_thread_listed(conn, thread_id, &p.project_id, &p.root) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(NotSent::NotInProject),
+            Err(_) => Err(NotSent::ListFailed),
+        }
+    }
+
+    /// The thread, then the project as the last Codex read.
     fn verify_thread(
         &self,
         conn: &Connection,
         p: &ProjectRoute,
         thread_id: &str,
     ) -> Result<(), NotSent> {
-        let legacy_ok = self.verify_project(conn, p)?;
-        match conn.call(
-            "thread/read",
-            json!({ "threadId": thread_id }),
-            CALL_TIMEOUT,
-        ) {
-            Ok(r)
-                if projects::verify_project_thread(
-                    &r,
-                    thread_id,
-                    &p.project_id,
-                    &p.root,
-                    legacy_ok,
-                ) => {}
-            _ => return Err(NotSent::NotInProject),
-        }
-        let mut listed = false;
-        list_threads_in(conn, &p.root, |t| {
-            if t.get("id").and_then(Value::as_str) == Some(thread_id) {
-                listed = project_thread_ok(t, &p.project_id, &p.root, legacy_ok);
-                return false;
-            }
-            true
-        })
-        .map_err(|_| NotSent::ListFailed)?;
-        listed.then_some(()).ok_or(NotSent::NotInProject)
+        self.verify_thread_scope(conn, p, thread_id)?;
+        self.verify_project(conn, p)
     }
 
     /// The turns of a project conversation after a fresh check of the
@@ -170,7 +186,7 @@ impl Gateway {
             Ok(c) => c,
             Err(why) => return Outcome::NotSent(why),
         };
-        if let Err(why) = self.verify_thread(&conn, &p, &t.thread_id) {
+        if let Err(why) = self.verify_thread_scope(&conn, &p, &t.thread_id) {
             return Outcome::NotSent(why);
         }
         let label = self.target_label(&Target::Thread(t.clone()));
@@ -181,6 +197,7 @@ impl Gateway {
             Queued {
                 label: &label,
                 grant: p.grant(),
+                recheck: &|conn| self.verify_project(conn, &p),
                 allow_text_reply: self.thread_text_allowed(&p, &t.thread_id),
                 context,
             },
@@ -222,17 +239,23 @@ impl Gateway {
         if let Err(why) = self.write_gate(p.grant()) {
             return (fallback, Outcome::NotSent(why));
         }
-        let started = conn.call(
+        // Only a definite rejection means nothing was created. A lost or
+        // unreadable receipt may hide a new conversation: the first message
+        // is then not sent and nothing is retried.
+        let started = match conn.call(
             "thread/start",
             projects::project_start_params(&p.project_id, &p.root),
             CALL_TIMEOUT,
-        );
-        let verified = started
-            .ok()
-            .and_then(|r| projects::verify_project_started(&r, &p.project_id, &p.root));
-        let Some(thread_id) = verified else {
+        ) {
+            Ok(r) => projects::verify_project_started(&r, &p.project_id, &p.root),
+            Err(CallError::Rpc) => {
+                return (fallback, Outcome::NotSent(NotSent::CreateFailed));
+            }
+            Err(_) => None,
+        };
+        let Some(thread_id) = started else {
             conn.kill();
-            return (fallback, Outcome::NotSent(NotSent::CreateFailed));
+            return (fallback, Outcome::Unknown(Unknown::CreateUnconfirmed));
         };
         if !reservation.rekey(&thread_id) {
             conn.kill();
@@ -245,12 +268,17 @@ impl Gateway {
         };
         let target = Target::Thread(thread);
         let label = self.target_label(&target);
-        if let Err(why) = self.write_gate(p.grant()) {
+        // thread/start took a while: check the project again, then the
+        // saved settings, right before the first message.
+        if let Err(why) = self
+            .verify_project(&conn, &p)
+            .and_then(|()| self.write_gate(p.grant()))
+        {
             conn.kill();
             return (label, Outcome::NotSent(why));
         }
         // From here the new conversation has a question in progress.
-        let work = WorkGuard::begin(self, thread_id.clone(), label.clone(), Via::New);
+        let work = WorkGuard::begin(self, &target, label.clone(), Via::New);
         let params = json!({ "threadId": thread_id, "input": codex::input(text) });
         let started = conn.call("turn/start", params, CALL_TIMEOUT);
         if !matches!(started, Err(CallError::Rpc)) {
@@ -294,20 +322,14 @@ impl Gateway {
                 phone.activate(target, thread_id.clone(), boundary, Stamp::now(), idle);
             }
         }
-        let outcome = self.follow_new_turn(
-            &conn,
-            &thread_id,
-            &turn_id,
-            &label,
-            context,
-            p.allow_text_reply,
-        );
+        let outcome = self.follow_new_turn(&conn, &thread_id, &turn_id, &label, context, &p);
         work.finish(&outcome);
         (label, outcome)
     }
 
     /// Follows the first turn of a conversation we created: our own child
-    /// runs it, so alive and not ended means running.
+    /// runs it, so alive and not ended means running. The answer text is
+    /// only shown if the project still checks out when it arrives.
     fn follow_new_turn(
         &self,
         conn: &Connection,
@@ -315,7 +337,7 @@ impl Gateway {
         turn_id: &str,
         label: &str,
         context: &str,
-        allow_text_reply: bool,
+        p: &ProjectRoute,
     ) -> Outcome {
         let mut tracker = TurnTracker::new(thread_id, turn_id);
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
@@ -337,7 +359,8 @@ impl Gateway {
             if let Some(ev) = conn.next_event(EVENT_WAIT) {
                 tracker.observe(&ev);
                 if let Some(end) = tracker.outcome() {
-                    return self.turn_outcome(end, allow_text_reply);
+                    let shown = p.allow_text_reply && self.verify_project(conn, p).is_ok();
+                    return self.turn_outcome(end, shown);
                 }
             }
             if conn.is_closed() {
@@ -359,10 +382,10 @@ impl Gateway {
             Ok(c) => c,
             Err(why) => return Outcome::NotSent(why),
         };
-        if let Err(why) = self.verify_thread(&conn, &p, &t.thread_id) {
-            return Outcome::NotSent(why);
-        }
-        if let Err(why) = self.write_gate(p.grant()) {
+        if let Err(why) = self
+            .verify_thread(&conn, &p, &t.thread_id)
+            .and_then(|()| self.write_gate(p.grant()))
+        {
             return Outcome::NotSent(why);
         }
         let params = json!({ "threadId": t.thread_id, "name": title });

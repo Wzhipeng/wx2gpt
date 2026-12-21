@@ -76,10 +76,29 @@ impl Gateway {
     }
 
     /// "暂停": no request goes anywhere until the Mac resumes forwarding.
+    /// The pause holds in memory at once and is saved before the phone is
+    /// told. If saving fails it still holds, this run ends without an
+    /// automatic restart, and both the phone and the Mac say so.
     pub(super) fn pause_dispatch(&self, context: &str) {
         lock(&self.phone).clear_pending();
         if !self.dispatch_paused.swap(true, Ordering::SeqCst) {
             println!("PHONE paused");
+        }
+        if self.access.pause().is_err() {
+            self.pause_unsaved.store(true, Ordering::SeqCst);
+            self.say(
+                context,
+                &Message::head(self.t("已暂停，但没能保存", "Paused, but not saved"))
+                    .line(self.t(
+                        "wx2gpt 已停止连接，不会自动重连。",
+                        "wx2gpt has disconnected and will not reconnect by itself.",
+                    ))
+                    .next(self.t(
+                        "请在 Mac 上查看 wx2gpt 的提示。",
+                        "Check the notice in wx2gpt on the Mac.",
+                    )),
+            );
+            return;
         }
         self.say(
             context,
@@ -97,8 +116,13 @@ impl Gateway {
         );
     }
 
-    /// The Mac resumed forwarding.
+    /// The Mac resumed forwarding. Only honoured once the saved settings no
+    /// longer hold a pause, so a stale or early request changes nothing, and
+    /// never after a pause that could not be saved.
     pub(super) fn resume_dispatch(&self) {
+        if self.pause_unsaved() || self.access.paused() {
+            return;
+        }
         if self.dispatch_paused.swap(false, Ordering::SeqCst) {
             println!("PHONE active");
         }

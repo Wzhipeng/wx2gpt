@@ -204,7 +204,57 @@ fn pause_stops_forwarding_and_holds_back_answers_until_the_mac_resumes() {
         "the running task kept running; nothing new started"
     );
     rig.gateway.resume_dispatch();
+    assert!(
+        rig.gateway.dispatch_paused(),
+        "a resume before the Mac saved one is ignored"
+    );
+    rig.access.resume_saved();
+    rig.gateway.resume_dispatch();
     assert!(!rig.gateway.dispatch_paused());
+}
+
+#[test]
+fn a_pause_is_saved_before_the_phone_hears_it_worked() {
+    let rig = Rig::new();
+    rig.send("暂停");
+    assert!(rig.access.saved_pause(), "saved, so a restart stays paused");
+    assert!(rig.last().starts_with("已暂停全部转发\n"), "{}", rig.last());
+}
+
+#[test]
+fn a_pause_that_cannot_be_saved_still_holds_and_says_so() {
+    let rig = Rig::new();
+    rig.access.fail_saving();
+    rig.send("暂停");
+    assert!(rig.gateway.dispatch_paused(), "held in memory at once");
+    assert!(!rig.access.saved_pause());
+    assert!(
+        rig.last().starts_with("已暂停，但没能保存\n"),
+        "{}",
+        rig.last()
+    );
+    assert!(
+        rig.gateway.pause_unsaved(),
+        "the run ends without a restart"
+    );
+    rig.send("还在吗");
+    assert_eq!(rig.tasks(), 0, "nothing forwarded");
+    rig.gateway.resume_dispatch();
+    assert!(
+        rig.gateway.dispatch_paused(),
+        "an earlier resume can never clear a pause that was not saved"
+    );
+}
+
+#[test]
+fn a_pause_in_the_saved_settings_holds_before_the_next_message() {
+    use crate::gateway::Access;
+    let rig = Rig::new();
+    rig.access.pause().unwrap();
+    rig.send("你好");
+    assert!(rig.gateway.dispatch_paused());
+    assert_eq!(rig.tasks(), 0);
+    assert!(rig.last().contains("转发已暂停"), "{}", rig.last());
 }
 
 #[test]

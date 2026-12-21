@@ -70,9 +70,29 @@ The following controls reduce risk. Review each grant before enabling it.
   sending anything, including menus and status, and asks for a reconnect on
   the Mac. A grant that reaches its end date on its own is removed from every
   phone list, recent and favorite at the next message.
-- `暂停` from the phone is saved. Until **Resume forwarding** is clicked on
-  the Mac, no new request, Dot message or result body is sent; running tasks
-  report only their state.
+- The last check before each write to Codex runs after every slow read:
+  first the Codex side (the signed-in account and workspace for a single
+  chat; the account, the project and its folder for a project), then the
+  saved settings (revision, binding, pause and this grant). Late answers
+  are shown only if the Codex side still checks out; otherwise the result
+  is reported as status only. This narrows the window to one call; it is
+  not an atomic guarantee on the Codex side.
+- Lists and menus read the saved settings once per message for display;
+  anything that writes still reads them fresh.
+- Reads of the Codex thread index are bounded in total, not per page: a
+  single-thread check, a name search and one batch of a project list each
+  wait at most 20 seconds, with every page given only the time left. A check
+  that runs out of time fails closed; a search or list that runs out says it
+  is incomplete. Codex task durations are not limited by this.
+- `暂停` from the phone is saved under the settings lock, for exactly this
+  pairing, before the phone is told it worked; only then does it hold in
+  memory as well as on disk. Until **Resume forwarding** is clicked on the
+  Mac, no new request, Dot message or result body is sent; running tasks
+  report only their state. Reconnects, restarts and crashes keep it. If it
+  cannot be saved, the pause still holds in memory, the phone is told, the
+  worker stops and is not restarted automatically, and the Mac retries the
+  save once and shows a warning if that fails too. Resume never clears a
+  pause that has not been saved.
 - Navigation that fails, a menu choice in the same batch as its menu, a
   number for an expired or replaced menu and an unconfirmed switch all leave
   forwarding paused rather than guessing where text should go.
@@ -113,10 +133,13 @@ project, including future ones. It is opt-in, reviewed on the Mac with the
 exact folder, and pinned to the project id, one canonical local folder,
 the paired WeChat owner and a hash of the Codex account and workspace.
 Projects with several, remote, moved, nested or overlapping folders are
-refused. Every use rechecks the account, `project/read`, folder uniqueness
-and that the conversation is a direct, local, non-archived, non-sub-agent
-conversation of that project and folder. A conversation without a project
-id is accepted only when the folder belongs to exactly one project.
+refused. Every use (listing, searching, history, sending, creating and
+renaming) rechecks the account, `project/read` and that no other project's
+folder equals, contains or sits inside this one; otherwise nothing is
+listed or written. It also checks that the conversation is a direct,
+local, non-archived, non-sub-agent conversation of that project and
+folder. A conversation without a project id is therefore only ever
+attributed to a folder that belongs to exactly one project.
 A project never widens the reply mode of an individual grant for the same
 conversation.
 
@@ -124,8 +147,12 @@ The phone sees only filtered titles (no paths, ids or previews). Numbered
 choices are bound to the ids shown in a delivered menu, expire after 5
 minutes and fail closed. New conversations are started with a read-only
 sandbox, approval policy `never` and `ephemeral: false`, and the response is
-checked before the first turn. Existing conversations get one
-`thread/queue/add`. There is no remote approval, deletion, resume or retry.
+checked before the first turn. If `thread/start` fails with a definite
+Codex error, nothing was created. If the connection fails or the reply
+cannot be read, a conversation may exist: the phone is told to check Codex
+first, the first message is not sent and nothing is retried. Existing
+conversations get one `thread/queue/add`. There is no remote approval,
+deletion, resume or retry.
 
 Timing preferences never widen access. An idle-expired selection is final:
 later requests, results, status checks or clock changes do not revive it,

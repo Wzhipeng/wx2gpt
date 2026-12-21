@@ -38,6 +38,10 @@ pub struct Route {
     /// Optional short nickname shown on the phone instead of the alias.
     #[serde(default)]
     pub label: Option<String>,
+    /// Desktop grants: the salted Codex account and workspace the chat was
+    /// granted under, checked again at every use. The CLI leaves it unset.
+    #[serde(skip)]
+    pub codex_account: Option<String>,
 }
 
 pub const MAX_LABEL_CHARS: usize = 16;

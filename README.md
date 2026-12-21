@@ -6,7 +6,7 @@ Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or
 
 ## Install
 
-**v0.9.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.9.1 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -40,6 +40,8 @@ The page lists the read-only chat first, then your grants. Search (⌘F) and **A
 
 **Existing conversations keep their original tools and write permissions.** Status-only mode still runs tasks. Share only what you trust. Revoke under **Conversations**. The dialog lists any access that remains. Tasks already submitted can continue.
 
+**Updating from 0.9.0:** shared chats are now tied to the Codex account and workspace they were added with. Chats shared with 0.9.0 show **Needs review** and cannot be used from WeChat until you click **Review…** on the row and confirm; the nickname, reply mode and end date stay as they were. Shared projects are not affected.
+
 ## Use WeChat in plain words
 
 Send `切换` (`switch`) and reply with a number. Plain text then goes to that chat. Every reply starts with where it came from and its state, then the result:
@@ -54,12 +56,13 @@ Send `切换` (`switch`) and reply with a number. Plain text then goes to that c
 | --- | --- |
 | `切换` · `菜单` (`switch`) | Numbered menu: recent chats, shared projects and favorites. |
 | a number | Choose from the last menu. Numbers sent with or before the menu are refused. |
-| `切到 支付` (`switch to 支付`) | Find a shared chat or project by name or nickname. |
+| `切到 支付` (`switch to 支付`) | Find a shared chat or project by name or nickname. After you open a project, this also finds its older conversations by title. |
+| `下一页` · `上一页` (`next`) | Page through a list. A project lists about 200 conversations at a time; `下一页` on the last page loads more, up to 2000. |
 | `只问` (`ask once`) | The next message only goes to the chosen chat, then back. |
 | `上一个` · `最近` · `常用` | Previous chat, recent chats, favorites (`收藏` adds, `取消收藏` removes). |
 | `任务` · `今日` | Recent tasks with details, and today's summary. |
 | `状态` · `检查` | Where text goes now; a quick health check of this Mac. |
-| `暂停` (`pause`) | Pause all forwarding. Only **Resume forwarding** on the Mac turns it back on. |
+| `暂停` (`pause`) | Pause all forwarding, saved on the Mac before you are told; it survives reconnects and restarts. Only **Resume forwarding** on the Mac turns it back on. |
 | `取消` · `退出` | Close a menu; go back to the safe chat. Neither stops a running task. |
 | `原文：TEXT` | Send `TEXT` as is, for example a lone number or a word. |
 
@@ -90,7 +93,7 @@ Turn on **Settings → Local notifications** to let your own scripts send a shor
 printf 'Nightly backup finished\n' | /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source Backup
 ```
 
-It is off by default and only works while wx2gpt runs. Any app running as your Mac user can use it once it is on. Text comes from stdin only and always goes to the paired owner. Texts that look like they contain links, paths or credentials are refused, duplicates and floods are suppressed, and nothing is retried. Mark a text `--kind alert` to pass quiet hours; set quiet hours and an hourly limit (10 by default, up to 20) under **Settings → Notification limits**. Repeats are counted, not resent. Exit codes tell scripts whether a text was accepted, suppressed or unknown. Delivery is not guaranteed. See the [notifications guide](docs/usage/notifications.md).
+It is off by default and only works while wx2gpt runs. Any app running as your Mac user can use it once it is on. Text comes from stdin only and always goes to the paired owner. Texts that look like they contain links, paths, network addresses, credentials or verification codes (in English or Chinese) are refused; `--fields` offers a strict `service` / `severity` / `code` / `count` template for monitors. Duplicates and floods are suppressed, and nothing is retried. Mark a text `--kind alert` to pass quiet hours; set quiet hours and an hourly limit (10 by default, up to 20) under **Settings → Notification limits**. Repeats are counted, not resent. Exit codes tell scripts whether a text was accepted, suppressed or unknown. Delivery is not guaranteed. See the [notifications guide](docs/usage/notifications.md).
 
 ## Dot (optional, experimental)
 

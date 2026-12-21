@@ -7,7 +7,7 @@ use crate::gateway::Gateway;
 use crate::platform::local_time::clock_at;
 use crate::platform::lock;
 
-use super::{Idle, Item, Purpose, Resume, Snapshot, Stamp, Waits, Where, Why};
+use super::{Idle, Item, Listing, Older, Purpose, Resume, Snapshot, Stamp, Waits, Where, Why};
 
 impl Gateway {
     /// How an item reads in a menu.
@@ -49,6 +49,11 @@ impl Gateway {
         purpose: &Purpose,
         items: &[(usize, Item)],
     ) -> String {
+        self.menu_with(purpose, items, None)
+    }
+
+    /// A menu, with an optional extra line under its explanation.
+    fn menu_with(&self, purpose: &Purpose, items: &[(usize, Item)], note: Option<&str>) -> String {
         let (head, line) = match purpose {
             Purpose::Once => (
                 self.t("只问一次", "Ask once"),
@@ -66,11 +71,25 @@ impl Gateway {
                 self.t("选好之前，消息不会转发。", "Nothing is forwarded until you choose."),
             ),
         };
-        Message::head(head)
-            .line(line)
-            .section(self.numbered(items))
+        let msg = Message::head(head).line(line);
+        let msg = match note {
+            Some(note) => msg.line(note),
+            None => msg,
+        };
+        msg.section(self.numbered(items))
             .next(self.choose_or_cancel())
             .render()
+    }
+
+    /// Search results to switch to. `partial` says more may exist.
+    pub(in crate::gateway) fn found_text(&self, items: &[(usize, Item)], partial: bool) -> String {
+        let note = partial.then(|| {
+            self.t(
+                "结果可能不全：匹配太多，或这次没能查完。发更完整的名称可以找得更准。",
+                "This may be incomplete: too many matches, or the search could not finish. Send a fuller name to narrow it.",
+            )
+        });
+        self.menu_with(&Purpose::Switch, items, note)
     }
 
     /// One page of a project's conversations.
@@ -91,7 +110,7 @@ impl Gateway {
             }
         );
         let mut words: Vec<&str> = Vec::new();
-        if snapshot.has_next() {
+        if snapshot.has_next() || snapshot.next_window().is_some() {
             words.push(self.t("下一页", "next"));
         }
         if snapshot.page > 0 {
@@ -109,6 +128,19 @@ impl Gateway {
             }
         };
         let msg = Message::head(head);
+        let msg = match &snapshot.listing {
+            Listing::Project {
+                threads, before, ..
+            } if *before > 0 => msg.line(match self.lang {
+                PhoneLanguage::Chinese => {
+                    format!("第 {}–{} 个会话", before + 1, before + threads.len())
+                }
+                PhoneLanguage::English => {
+                    format!("Conversations {}–{}", before + 1, before + threads.len())
+                }
+            }),
+            _ => msg,
+        };
         let msg = if items.is_empty() {
             msg.line(self.t("还没有会话。", "No conversations yet."))
         } else {
@@ -123,6 +155,30 @@ impl Gateway {
                 self.lang,
                 lines.iter().map(|(n, s)| (*n, s.as_str())),
             ))
+        };
+        // Past the last window, older conversations are found by name.
+        let older = match &snapshot.listing {
+            Listing::Project { older, .. } if !snapshot.has_next() => Some(older),
+            _ => None,
+        };
+        let msg = match older {
+            Some(Older::Load(_)) => msg.section(self.t(
+                "还有更早的会话，发「下一页」继续加载。",
+                "Older conversations follow; send \"next\" to load them.",
+            )),
+            Some(Older::Capped) => msg.section(match self.lang {
+                PhoneLanguage::Chinese => format!(
+                    "最多列出 {} 个会话。更早的可发{}查找。",
+                    super::MAX_LISTED,
+                    self.q("切到 名称")
+                ),
+                PhoneLanguage::English => format!(
+                    "Up to {} conversations are listed. Send {} for older ones.",
+                    super::MAX_LISTED,
+                    self.q("switch to NAME")
+                ),
+            }),
+            _ => msg,
         };
         msg.next(next).render()
     }

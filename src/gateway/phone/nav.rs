@@ -170,7 +170,7 @@ impl Gateway {
     }
 
     /// Selects a target after a fresh access check.
-    pub(super) fn switch_to(&self, target: Target, context: &str) {
+    pub(in crate::gateway) fn switch_to(&self, target: Target, context: &str) {
         if !self.still_granted(&target) {
             lock(&self.phone).forget(&target, Stamp::now());
             return self.say(context, &self.denied());

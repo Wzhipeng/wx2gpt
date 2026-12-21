@@ -4,7 +4,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::gateway::{Access, GrantRef};
+use crate::gateway::{Access, AccessView, GrantRef};
 use crate::notify::{Gate, Policy};
 
 use super::{Profile, ProfileStore, SAFE_ALIAS};
@@ -44,28 +44,52 @@ impl DesktopAccess {
     }
 }
 
+/// Same alias and UUID, and the saved reply policy is not narrower.
+fn allows(meta: &Profile, grant: GrantRef<'_>) -> bool {
+    if grant.alias == SAFE_ALIAS && grant.id.is_none() {
+        return true;
+    }
+    meta.usable_grants().iter().any(|g| {
+        g.alias == grant.alias
+            && Some(g.thread_id.as_str()) == grant.id
+            && (g.allow_text_reply || !grant.replies)
+    }) || meta.active_project_grants().iter().any(|g| {
+        g.alias == grant.alias
+            && Some(g.project_id.as_str()) == grant.id
+            && (g.allow_text_reply || !grant.replies)
+    })
+}
+
+/// The settings of this binding as read once; none if unreadable or
+/// re-paired, which grants nothing.
+struct Loaded(Option<Profile>);
+
+impl AccessView for Loaded {
+    fn granted(&self, grant: GrantRef<'_>) -> bool {
+        self.0.as_ref().is_some_and(|meta| allows(meta, grant))
+    }
+}
+
 impl Access for DesktopAccess {
     fn bound(&self) -> bool {
         self.profile().is_some()
     }
 
-    /// Same alias and UUID, and the saved reply policy is not narrower.
     fn granted(&self, grant: GrantRef<'_>) -> bool {
-        let Some(meta) = self.profile() else {
-            return false;
-        };
-        if grant.alias == SAFE_ALIAS && grant.id.is_none() {
-            return true;
-        }
-        meta.active_grants().iter().any(|g| {
-            g.alias == grant.alias
-                && Some(g.thread_id.as_str()) == grant.id
-                && (g.allow_text_reply || !grant.replies)
-        }) || meta.active_project_grants().iter().any(|g| {
-            g.alias == grant.alias
-                && Some(g.project_id.as_str()) == grant.id
-                && (g.allow_text_reply || !grant.replies)
-        })
+        self.profile().is_some_and(|meta| allows(&meta, grant))
+    }
+
+    /// Reads desktop.json once; expiry is still judged at each check.
+    fn view(&self) -> Box<dyn AccessView + '_> {
+        Box::new(Loaded(self.profile()))
+    }
+
+    fn pause(&self) -> Result<(), &'static str> {
+        self.store.pause_for(&self.bot, &self.owner)
+    }
+
+    fn paused(&self) -> bool {
+        self.profile().is_none_or(|meta| meta.dispatch_paused)
     }
 
     /// A digest of everything that decides access: the binding, every

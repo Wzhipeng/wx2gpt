@@ -14,7 +14,7 @@ use super::service::{self, Failure};
 use crate::desktop::ProfileStore;
 
 pub const USAGE: &str = "usage:
-  wx2gpt notify --stdin [--source LABEL] [--kind info|alert|recovered] [--dry-run]
+  wx2gpt notify --stdin [--source LABEL] [--kind info|alert|recovered] [--fields] [--dry-run]
   wx2gpt notify --check
 
 Sends one short text from stdin to your own paired WeChat as a local notice,
@@ -22,6 +22,8 @@ headed by its source and kind, e.g. \"Backup  alert\".
 Needs Local notifications on in wx2gpt Settings and wx2gpt running.
 --source   a short plain label, e.g. Backup or 备份 (letters, digits, space, - _ .)
 --kind     info (default), alert (passes quiet hours) or recovered
+--fields   stdin holds only service=, severity=, code= and count= lines
+           (strict template; nothing free-form is sent)
 --dry-run  check the text and availability; send nothing
 --check    check availability only; read and send nothing
 
@@ -64,6 +66,7 @@ enum Mode {
     Send {
         source: Option<String>,
         kind: Kind,
+        fields: bool,
         dry_run: bool,
     },
 }
@@ -72,12 +75,14 @@ fn parse(args: &[&str]) -> Option<Mode> {
     if args == ["--check"] {
         return Some(Mode::Check);
     }
-    let (mut stdin, mut dry_run, mut source, mut kind) = (false, false, None, None);
+    let (mut stdin, mut dry_run, mut fields, mut source, mut kind) =
+        (false, false, false, None, None);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match *arg {
             "--stdin" if !stdin => stdin = true,
             "--dry-run" if !dry_run => dry_run = true,
+            "--fields" if !fields => fields = true,
             "--source" if source.is_none() => source = Some((*it.next()?).to_owned()),
             "--kind" if kind.is_none() => kind = Some(Kind::from_code(it.next()?)?),
             other => {
@@ -95,6 +100,7 @@ fn parse(args: &[&str]) -> Option<Mode> {
     stdin.then_some(Mode::Send {
         source,
         kind: kind.unwrap_or_default(),
+        fields,
         dry_run,
     })
 }
@@ -208,7 +214,7 @@ pub fn main(args: &[&str]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(Exit::Usage as u8);
     };
-    let (source, kind, dry_run) = match mode {
+    let (source, kind, fields, dry_run) = match mode {
         Mode::Check => {
             return finish(match available() {
                 Ok(_) => (Exit::Ok, "NOTIFY_AVAILABLE"),
@@ -218,8 +224,9 @@ pub fn main(args: &[&str]) -> ExitCode {
         Mode::Send {
             source,
             kind,
+            fields,
             dry_run,
-        } => (source, kind, dry_run),
+        } => (source, kind, fields, dry_run),
     };
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
@@ -233,6 +240,17 @@ pub fn main(args: &[&str]) -> ExitCode {
         .is_err()
     {
         return finish((Exit::Usage, "NOTIFY_INVALID stdin unreadable"));
+    }
+    // The template becomes one plain line, which then gets the same checks
+    // here and in the worker as any other text.
+    if fields {
+        match super::fields::compose(&raw) {
+            Ok(line) => raw = line.into_bytes(),
+            Err(reject) => {
+                eprintln!("NOTIFY_INVALID {}", reject.message());
+                return ExitCode::from(reject_exit(reject) as u8);
+            }
+        }
     }
     let notice = match message::prepare(source.as_deref(), &raw) {
         Ok(notice) => notice,
@@ -284,6 +302,7 @@ mod tests {
             Some(Mode::Send {
                 source: None,
                 kind: Kind::Info,
+                fields: false,
                 dry_run: false
             })
         );
@@ -299,6 +318,7 @@ mod tests {
             Some(Mode::Send {
                 source: Some("Backup".into()),
                 kind: Kind::Alert,
+                fields: false,
                 dry_run: true
             })
         );
@@ -307,6 +327,7 @@ mod tests {
             Some(Mode::Send {
                 source: Some("Slack".into()),
                 kind: Kind::Recovered,
+                fields: false,
                 dry_run: false
             })
         );
@@ -321,6 +342,8 @@ mod tests {
             &["--stdin", "--source", "A", "--source", "B"],
             &["--stdin", "--kind", "urgent"],
             &["--stdin", "--kind", "info", "--kind", "alert"],
+            &["--stdin", "--fields", "--fields"],
+            &["--fields"],
         ] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }

@@ -335,7 +335,11 @@ impl Controller {
         );
         // Temporary access leads, so it is never the part cut off; the label
         // keeps the whole line as its tooltip.
-        let mut meta: Vec<String> = ends_note(row.expires_ms).into_iter().collect();
+        let mut meta: Vec<String> = Vec::new();
+        if row.needs_review {
+            meta.push(tr("Needs review").to_owned());
+        }
+        meta.extend(ends_note(row.expires_ms));
         if c.compact {
             meta.push(tr(reply_mode(row.text_replies)).to_owned());
         }
@@ -387,22 +391,42 @@ impl Controller {
                 12., 0.3,
             )));
         }
-        let copy = self.copy_button(
-            doc,
-            &row.command,
-            &row.command,
-            rect(c.command_x, y + 14., c.command_w, 36.),
-        );
-        copy.setToolTip(Some(&NSString::from_str(&format!(
-            "{} {}",
-            tr("Copy it, then send it in WeChat to switch there. Nothing changes on this Mac:"),
-            row.command
-        ))));
         let index = {
             let mut ui = self.ivars().ui.borrow_mut();
             ui.grants.push(row.key.clone());
             ui.grants.len() as isize - 1
         };
+        let command = rect(c.command_x, y + 14., c.command_w, 36.);
+        if row.needs_review {
+            // The phone cannot use it yet, so the row offers the review
+            // instead of a command that would not work.
+            let review = Button::new(
+                self.mtm(),
+                Kind::Link,
+                tr("Review…"),
+                Some("checkmark.shield"),
+                command,
+                self.target(),
+                sel!(reviewGrant:),
+            );
+            review.setTag(index);
+            review.setEnabled(enabled);
+            let purpose = format!(
+                "{} {}",
+                tr("Check this chat again before using it:"),
+                row.title
+            );
+            review.setToolTip(Some(&NSString::from_str(&purpose)));
+            review.setAccessibilityLabel(Some(&NSString::from_str(&purpose)));
+            doc.addSubview(&review);
+        } else {
+            let copy = self.copy_button(doc, &row.command, &row.command, command);
+            copy.setToolTip(Some(&NSString::from_str(&format!(
+                "{} {}",
+                tr("Copy it, then send it in WeChat to switch there. Nothing changes on this Mac:"),
+                row.command
+            ))));
+        }
         let revoke = Button::new(
             self.mtm(),
             Kind::Remove,

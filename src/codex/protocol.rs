@@ -1,4 +1,3 @@
-use super::inventory::is_archived;
 use serde_json::{json, Value};
 
 const TURNS_LIMIT: u64 = 10;
@@ -23,10 +22,16 @@ fn safe_opaque_id(s: &str) -> bool {
 }
 
 /// thread/read result for an existing route: exact id, exact cwd, not archived.
+/// thread/read of an individually granted chat: the exact canonical id and
+/// folder, and still a standalone chat (not archived, not a sub-agent,
+/// child, temporary, remote or input-closed thread).
 pub fn verify_existing(read: &Value, id: &str, cwd: &str) -> bool {
-    read.pointer("/thread/id").and_then(Value::as_str) == Some(id)
+    crate::platform::canonical_uuid(id)
+        && read.pointer("/thread/id").and_then(Value::as_str) == Some(id)
         && read.pointer("/thread/cwd").and_then(Value::as_str) == Some(cwd)
-        && !read.get("thread").is_some_and(is_archived)
+        && read
+            .get("thread")
+            .is_some_and(super::projects::single_chat_ok)
 }
 
 pub fn queue_ack(r: &Value) -> bool {

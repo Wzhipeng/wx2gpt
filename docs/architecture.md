@@ -35,9 +35,9 @@ Only authorized titles and paths appear in the conversation list. Access decisio
 
    | Destination | Submission and response |
    | --- | --- |
-   | [Existing](../src/gateway/routes/existing.rs) | Verify the thread and project in the local index, queue once, then match the client message ID in turn history. |
+   | [Existing](../src/gateway/routes/existing.rs) | Verify the thread (a single local chat) and its entry in the local index, then the pinned Codex account as the last read, queue once, then match the client message ID in turn history. |
    | [Managed](../src/gateway/routes/managed.rs) | Verify an isolated ephemeral session, then track events for the exact thread and turn. Turn codes guard steering and interruption. |
-   | [Project](../src/gateway/routes/project.rs) | Recheck the Codex account, the project's single folder and the thread's membership, then queue once (existing) or `thread/start` read-only and `turn/start` (new). |
+   | [Project](../src/gateway/routes/project.rs) | Check the thread's membership, then (last) the Codex account and the project's single, non-overlapping folder, then queue once (existing) or `thread/start` read-only, recheck, and `turn/start` (new). [search.rs](../src/gateway/routes/search.rs) finds older conversations by title within a time budget. |
    | [Dot events](../src/dot/events/) | Opt-in desktop Dot. A verified webhook subscription receives one signed `wx.requested` event per `/dot`; one `wx_reply` answers it. |
    | [Local Dot](../src/dot/) | The optional CLI bridge keeps requests in memory. Its local socket and MCP adapter allow one answer per fetched request. |
 
@@ -57,11 +57,18 @@ Only authorized titles and paths appear in the conversation list. Access decisio
 
    [ports.rs](../src/gateway/ports.rs) is the seam for tests: the outbox,
    the Codex runner and `Access`, which rechecks the binding and each grant
-   (end date and reply mode) live. The worker remembers an access revision
-   when it starts; if the saved settings change, it stops all sends and
-   reports `access-changed`. Every write to Codex passes `write_gate` right
-   before it, after any blocking read. [tests/](../src/gateway/tests/) runs
-   whole phone conversations against fakes.
+   (end date and reply mode) live, saves a phone pause and reports a saved
+   one. `Access::view` reads the saved settings once for a whole list or
+   menu; single decisions read fresh. The worker remembers an access
+   revision when it starts; if the saved settings change, it stops all
+   sends and reports `access-changed`. Every write to Codex passes
+   `write_gate` right before it, after any blocking read (revision,
+   binding, saved and in-memory pause, this grant). On the desktop,
+   [ProfileStore::update](../src/desktop/profile/mod.rs) is the one
+   writer of desktop.json: a file lock, then load, change and save, so
+   concurrent changes never overwrite each other.
+   [tests/](../src/gateway/tests/) runs whole phone conversations against
+   fakes.
 4. [Codex](../src/codex/) owns the process connection, inventory, protocol
    checks and turn correlation. [projects.rs](../src/codex/projects.rs)
    parses projects, the account tag and project thread scope. Route policy
@@ -85,8 +92,10 @@ for interruption and upgrade behavior.
 ## Local notifications
 
 [notify/](../src/notify/) is opt-in and separate from phone routing. The CLI
-([cli.rs](../src/notify/cli.rs)) reads stdin, runs the
-[filter](../src/notify/message.rs) and talks to the worker over the
+([cli.rs](../src/notify/cli.rs)) reads stdin, optionally composes the
+[strict template](../src/notify/fields.rs), runs the
+[filter](../src/notify/message.rs) (with the stricter notification rules in
+[screen.rs](../src/notify/screen.rs)) and talks to the worker over the
 owner-only socket in [service.rs](../src/notify/service.rs), using the line
 framing in [platform/ipc.rs](../src/platform/ipc.rs) shared with Dot. The
 worker filters again, rechecks the saved opt-in for the bot and owner it
@@ -113,7 +122,7 @@ does not attest that a phone displayed or played the item.
 | Change timing or request following | [Timing](../src/gateway/timing.rs) and [phone state](../src/gateway/phone/mod.rs) | Idle, expiry and `Follow` tests, [Mac timing dialog](../src/desktop/macos/settings/timing.rs) |
 | Change phone words or menus | [Words](../src/gateway/phone/intent.rs), [state](../src/gateway/phone/state.rs) and the action files beside it | [Command guide](usage/commands.md), [phone state tests](../src/gateway/phone/tests.rs) and [flow tests](../src/gateway/tests/flows.rs) |
 | Change phone wording | [copy/](../src/gateway/copy/) and [phone/views.rs](../src/gateway/phone/views.rs) | [Copy tests](../src/gateway/copy/tests.rs) and the Mac [guide page](../src/desktop/macos/window/pages/guide.rs) |
-| Change local notifications | [Filter](../src/notify/message.rs), [limits](../src/notify/limits.rs), [service](../src/notify/service.rs) | [Notifications guide](usage/notifications.md) and [notify tests](../src/notify/tests.rs) |
+| Change local notifications | [Filter](../src/notify/message.rs), [screen](../src/notify/screen.rs), [template](../src/notify/fields.rs), [limits](../src/notify/limits.rs), [service](../src/notify/service.rs) | [Notifications guide](usage/notifications.md) and [notify tests](../src/notify/tests.rs) |
 | Change Dot events | [Service](../src/dot/events/mod.rs), [webhook](../src/dot/events/webhook.rs), [MCP](../src/dot/events/mcp.rs) | [Dot guide](usage/dot.md) and events tests (fake transport) |
 | Change a menu item, page or dialog | [AppKit controller and views](../src/desktop/macos/) | [Layout tests](../src/desktop/macos/window/layout.rs), [worker lifecycle](../src/desktop/worker.rs) and [desktop guide](usage/desktop.md) |
 | Change login or credential storage | [Pairing](../src/wechat/pairing.rs) and [Keychain](../src/desktop/keychain.rs) | [Profile tests](../src/desktop/profile/tests.rs) and [security](security.md) |

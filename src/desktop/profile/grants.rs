@@ -127,7 +127,16 @@ impl Profile {
             .collect()
     }
 
-    /// Unexpired grants of the current binding's owner (others are inert).
+    /// Active grants tied to a Codex account: the ones a worker may use.
+    pub fn usable_grants(&self) -> Vec<&Grant> {
+        self.active_grants()
+            .into_iter()
+            .filter(|g| !g.needs_review())
+            .collect()
+    }
+
+    /// Unexpired grants of the current binding's owner (others are inert),
+    /// including ones that still need a review.
     pub fn active_grants(&self) -> Vec<&Grant> {
         let Some(b) = &self.binding else {
             return Vec::new();
@@ -171,50 +180,56 @@ impl ProfileStore {
         cwd: &str,
         allow_text_reply: bool,
         options: &GrantOptions,
+        codex_account: &str,
     ) -> Result<(), &'static str> {
         let (label, expires_ms) = options.checked()?;
-        let mut meta = self.load()?;
-        let b = meta.binding.clone().ok_or("pair WeChat first")?;
-        if !config::valid_alias(alias) || alias == SAFE_ALIAS {
-            return Err(
-                "alias must be 1-16 chars [a-z0-9_-], start with a letter, and not be \"safe\"",
-            );
+        if !config::account_tag_ok(codex_account) {
+            return Err("Codex account unavailable");
         }
-        if !platform::canonical_uuid(thread_id) {
-            return Err("invalid conversation id");
-        }
-        if config::real_canon(cwd).as_deref() != Some(cwd) {
-            return Err("conversation directory is missing or not canonical");
-        }
-        let tag = checkpoint::owner_tag(&b.bot, &b.owner);
-        // Expired grants are dropped here, so the conversation can be granted again.
-        let now = platform::now_ms();
-        meta.grants
-            .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
-        if meta
-            .grants
-            .iter()
-            .any(|g| g.alias == alias || g.thread_id == thread_id)
-            || meta
-                .active_project_grants()
+        self.update(|meta| {
+            let b = meta.binding.clone().ok_or("pair WeChat first")?;
+            if !config::valid_alias(alias) || alias == SAFE_ALIAS {
+                return Err(
+                    "alias must be 1-16 chars [a-z0-9_-], start with a letter, and not be \"safe\"",
+                );
+            }
+            if !platform::canonical_uuid(thread_id) {
+                return Err("invalid conversation id");
+            }
+            if config::real_canon(cwd).as_deref() != Some(cwd) {
+                return Err("conversation directory is missing or not canonical");
+            }
+            let tag = checkpoint::owner_tag(&b.bot, &b.owner);
+            // Expired grants are dropped here, so the conversation can be granted again.
+            let now = platform::now_ms();
+            meta.grants
+                .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
+            if meta
+                .grants
                 .iter()
-                .any(|g| g.alias == alias)
-        {
-            return Err("alias or conversation already granted");
-        }
-        if meta.grants.len() >= MAX_GRANTS {
-            return Err("too many grants");
-        }
-        meta.grants.push(Grant {
-            alias: alias.to_owned(),
-            thread_id: thread_id.to_owned(),
-            cwd: cwd.to_owned(),
-            allow_text_reply,
-            owner_tag: tag,
-            label,
-            expires_ms,
-        });
-        self.save(&meta)
+                .any(|g| g.alias == alias || g.thread_id == thread_id)
+                || meta
+                    .active_project_grants()
+                    .iter()
+                    .any(|g| g.alias == alias)
+            {
+                return Err("alias or conversation already granted");
+            }
+            if meta.grants.len() >= MAX_GRANTS {
+                return Err("too many grants");
+            }
+            meta.grants.push(Grant {
+                alias: alias.to_owned(),
+                thread_id: thread_id.to_owned(),
+                cwd: cwd.to_owned(),
+                allow_text_reply,
+                owner_tag: tag,
+                label,
+                expires_ms,
+                codex_account: Some(codex_account.to_owned()),
+            });
+            Ok(())
+        })
     }
 
     /// Adds a project grant after validating the alias, project UUID, the
@@ -233,71 +248,95 @@ impl ProfileStore {
             codex_account,
         } = *project;
         let (label, expires_ms) = options.checked()?;
-        let mut meta = self.load()?;
-        let b = meta.binding.clone().ok_or("pair WeChat first")?;
-        if !config::valid_alias(alias) || alias == SAFE_ALIAS {
-            return Err(
-                "alias must be 1-16 chars [a-z0-9_-], start with a letter, and not be \"safe\"",
-            );
-        }
-        if !platform::canonical_uuid(project_id) {
-            return Err("invalid project id");
-        }
-        if config::real_canon(root).as_deref() != Some(root) {
-            return Err("project folder is missing or not canonical");
-        }
-        if !config::account_tag_ok(codex_account) {
-            return Err("Codex account unavailable");
-        }
-        let tag = checkpoint::owner_tag(&b.bot, &b.owner);
-        // Expired grants are dropped here, so the conversation can be granted again.
-        let now = platform::now_ms();
-        meta.grants
-            .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
-        meta.project_grants
-            .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
-        if meta.taken_aliases().contains(&alias)
-            || meta
-                .project_grants
-                .iter()
-                .any(|g| g.project_id == project_id || g.root == root)
-        {
-            return Err("alias or project already granted");
-        }
-        if meta.project_grants.len() >= MAX_PROJECT_GRANTS {
-            return Err("too many project grants");
-        }
-        meta.project_grants.push(ProjectGrant {
-            alias: alias.to_owned(),
-            project_id: project_id.to_owned(),
-            root: root.to_owned(),
-            name: crate::redaction::terminal_safe(name, 40),
-            allow_text_reply,
-            owner_tag: tag,
-            codex_account: codex_account.to_owned(),
-            label,
-            expires_ms,
-        });
-        self.save(&meta)
+        self.update(|meta| {
+            let b = meta.binding.clone().ok_or("pair WeChat first")?;
+            if !config::valid_alias(alias) || alias == SAFE_ALIAS {
+                return Err(
+                    "alias must be 1-16 chars [a-z0-9_-], start with a letter, and not be \"safe\"",
+                );
+            }
+            if !platform::canonical_uuid(project_id) {
+                return Err("invalid project id");
+            }
+            if config::real_canon(root).as_deref() != Some(root) {
+                return Err("project folder is missing or not canonical");
+            }
+            if !config::account_tag_ok(codex_account) {
+                return Err("Codex account unavailable");
+            }
+            let tag = checkpoint::owner_tag(&b.bot, &b.owner);
+            // Expired grants are dropped here, so the conversation can be granted again.
+            let now = platform::now_ms();
+            meta.grants
+                .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
+            meta.project_grants
+                .retain(|g| g.owner_tag == tag && live(g.expires_ms, now));
+            if meta.taken_aliases().contains(&alias)
+                || meta
+                    .project_grants
+                    .iter()
+                    .any(|g| g.project_id == project_id || g.root == root)
+            {
+                return Err("alias or project already granted");
+            }
+            if meta.project_grants.len() >= MAX_PROJECT_GRANTS {
+                return Err("too many project grants");
+            }
+            meta.project_grants.push(ProjectGrant {
+                alias: alias.to_owned(),
+                project_id: project_id.to_owned(),
+                root: root.to_owned(),
+                name: crate::redaction::terminal_safe(name, 40),
+                allow_text_reply,
+                owner_tag: tag,
+                codex_account: codex_account.to_owned(),
+                label,
+                expires_ms,
+            });
+            Ok(())
+        })
     }
 
     pub fn revoke_project_grant(&self, alias: &str) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        let before = meta.project_grants.len();
-        meta.project_grants.retain(|g| g.alias != alias);
-        if meta.project_grants.len() == before {
-            return Err("no such grant");
+        self.update(|meta| {
+            let before = meta.project_grants.len();
+            meta.project_grants.retain(|g| g.alias != alias);
+            if meta.project_grants.len() == before {
+                return Err("no such grant");
+            }
+            Ok(())
+        })
+    }
+
+    /// Confirms a grant saved before 0.9.1 for the Codex account it was
+    /// just checked under. Only the exact record that was reviewed changes
+    /// (owner, alias, conversation, folder, reply mode, nickname and end all
+    /// equal, still live and waiting); its terms stay as they were.
+    pub fn confirm_grant(&self, reviewed: &Grant, codex_account: &str) -> Result<(), &'static str> {
+        if !config::account_tag_ok(codex_account) || !reviewed.needs_review() {
+            return Err("Codex account unavailable");
         }
-        self.save(&meta)
+        self.update(|meta| {
+            let live = meta.active_grants().into_iter().any(|g| g == reviewed);
+            let grant = meta
+                .grants
+                .iter_mut()
+                .find(|g| *g == reviewed)
+                .filter(|_| live)
+                .ok_or("access changed")?;
+            grant.codex_account = Some(codex_account.to_owned());
+            Ok(())
+        })
     }
 
     pub fn revoke_grant(&self, alias: &str) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        let before = meta.grants.len();
-        meta.grants.retain(|g| g.alias != alias);
-        if meta.grants.len() == before {
-            return Err("no such grant");
-        }
-        self.save(&meta)
+        self.update(|meta| {
+            let before = meta.grants.len();
+            meta.grants.retain(|g| g.alias != alias);
+            if meta.grants.len() == before {
+                return Err("no such grant");
+            }
+            Ok(())
+        })
     }
 }

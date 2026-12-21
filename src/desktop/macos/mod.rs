@@ -198,6 +198,11 @@ define_class!(
             self.revoke(sender.tag());
         }
 
+        #[unsafe(method(reviewGrant:))]
+        fn review_grant_action(&self, sender: &NSButton) {
+            self.review(sender.tag());
+        }
+
         #[unsafe(method(grantProject:))]
         fn grant_project_action(&self, _sender: Option<&AnyObject>) {
             self.begin_project_grant();
@@ -475,28 +480,59 @@ impl Controller {
         }
     }
 
-    /// Saves a pause or resume the worker reported, so a restart keeps it.
+    /// The worker saves a pause itself before it answers the phone, so the
+    /// app only redraws when one is reported. It never writes the pause
+    /// from a report, which could be older than the saved settings.
     fn poll_phone_pause(&self) {
         let report = self
             .core()
             .worker
             .as_ref()
             .and_then(Worker::take_phone_report);
-        if let Some(paused) = report {
-            if self.meta().dispatch_paused != paused {
-                let saved = self.core().desktop.set_dispatch_paused(paused);
-                self.report(saved);
-                self.refresh_menu(true);
-            }
+        if report.is_some() {
+            self.refresh_menu(true);
         }
     }
 
-    /// Resumes forwarding: saved first, then the running worker is told.
+    /// The worker stopped because it could not save a pause from the phone.
+    /// The pause is what the owner asked for, so the app retires that
+    /// worker and tries once, without stalling, to save the pause for the
+    /// same pairing. A failure leaves a warning instead of retrying.
+    fn keep_unsaved_pause(&self) {
+        if self.health() != Some(Health::PauseUnsaved) {
+            return;
+        }
+        let Some(mut worker) = self.core_mut().worker.take() else {
+            return;
+        };
+        worker.stop();
+        let saved = worker
+            .started_with
+            .binding
+            .as_ref()
+            .ok_or("the pairing changed")
+            .and_then(|b| self.core().desktop.pause_now(&b.bot, &b.owner));
+        self.core_mut().notice = Some(
+            if saved.is_ok() {
+                "Paused from WeChat. Check the settings, then resume."
+            } else {
+                "A pause from WeChat could not be saved. Do not start until settings can be saved."
+            }
+            .to_owned(),
+        );
+        self.refresh_menu(true);
+    }
+
+    /// Resumes forwarding: saved first; the running worker is told only
+    /// after that succeeded, and it checks the saved settings again.
     fn resume_forwarding(&self) {
         let saved = self.core().desktop.set_dispatch_paused(false);
+        let resumed = saved.is_ok();
         self.report(saved);
-        if let Some(worker) = self.core_mut().worker.as_mut() {
-            worker.send_resume();
+        if resumed {
+            if let Some(worker) = self.core_mut().worker.as_mut() {
+                worker.send_resume();
+            }
         }
         self.refresh_menu(true);
     }
@@ -516,6 +552,7 @@ impl Controller {
             }
         }
         self.poll_phone_pause();
+        self.keep_unsaved_pause();
         self.poll_check();
         self.restore_copy_button(false);
         self.poll_pairing();

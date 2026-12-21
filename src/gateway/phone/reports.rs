@@ -13,7 +13,7 @@ impl Gateway {
         let tasks: Vec<_> = lock(&self.tasks)
             .list()
             .take(task_views::LIST_LIMIT)
-            .cloned()
+            .map(|t| self.shown_task(t))
             .collect();
         if tasks.is_empty() {
             let _ = self.reply(context, &task_views::list(self.lang, &[]));
@@ -33,7 +33,7 @@ impl Gateway {
     }
 
     pub(super) fn show_task(&self, id: u64, context: &str) {
-        let task = lock(&self.tasks).get(id).cloned();
+        let task = lock(&self.tasks).get(id).map(|t| self.shown_task(t));
         match task {
             Some(task) => {
                 let _ = self.reply(context, &task_views::detail(self.lang, &task));
@@ -43,6 +43,17 @@ impl Gateway {
                 &Message::head(self.t("这个任务已不在列表里", "That task is no longer listed")),
             ),
         }
+    }
+
+    /// A task as the phone may see it: once its grant has ended (expired
+    /// or revoked), its conversation title and controls are hidden.
+    fn shown_task(&self, task: &Task) -> Task {
+        let mut shown = task.clone();
+        if task.target.as_ref().is_some_and(|t| !self.still_granted(t)) {
+            shown.label = self.t("已结束的授权", "Ended access").to_owned();
+            shown.control = None;
+        }
+        shown
     }
 
     pub(super) fn show_today(&self, context: &str) {

@@ -68,7 +68,7 @@ impl Gateway {
             },
             _ => None,
         };
-        let work = WorkGuard::begin(self, self.work_key(&target), label, via);
+        let work = WorkGuard::begin(self, &target, label, via);
         let gateway = self.clone();
         thread::spawn(move || {
             let _busy = busy;

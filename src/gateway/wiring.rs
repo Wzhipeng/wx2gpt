@@ -51,6 +51,7 @@ impl Gateway {
                 })
                 .collect(),
             projects: setup.projects.clone(),
+            status_only: setup.status_only.iter().cloned().collect(),
             lang: setup.phone,
             dot: setup.dot_enabled.then(|| Arc::new(Hub::new())),
             events: wiring.events,
@@ -65,6 +66,7 @@ impl Gateway {
                 LocalTime::at(started).map(|t| t.day),
             )),
             dispatch_paused: AtomicBool::new(setup.dispatch_paused),
+            pause_unsaved: AtomicBool::new(false),
             busy_threads: Mutex::new(HashSet::new()),
             loading: AtomicBool::new(false),
             access_revision: setup.access.revision(),

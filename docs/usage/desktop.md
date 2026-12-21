@@ -83,24 +83,49 @@ Forgetting a pairing does not remove those original files.
   conversation keeps its ORIGINAL Codex
   permissions, including tool use and file writes.** Grants are status-only
   unless you choose filtered text. The app lists up to
-  2,000 indexed conversations and allows 16 grants at a time. Confirming a
+  2,000 indexed conversations and allows 16 grants at a time. Listing waits
+  at most 20 seconds in total; if Codex is slower, the picker says the list
+  is incomplete. Confirming a
   change stops and restarts an active worker,
   clears the phone selection and may interrupt pending replies. A stopped
   gateway stays stopped. Cancelling a review leaves the connection untouched.
   Grants belong to the paired account, so they
-  stop applying if a different account pairs.
+  stop applying if a different account pairs. Since 0.9.1 a grant is also
+  tied to the Codex account and workspace that was signed in when you added
+  it. Before each use wx2gpt checks that the same account is still signed
+  in and that the chat is still a single local chat (not a sub-agent,
+  attached, temporary, remote or input-closed one), in the same folder and
+  listed in the index.
+- **Grants from 0.9.0 need one review.** They were saved without the Codex
+  account, so after the update they are kept as they were (alias, nickname,
+  reply mode and end date) but show **Needs review** and cannot be used from
+  the phone yet. Click **Review…** on the row: wx2gpt checks the chat in
+  Codex again and shows its name, folder, alias, reply mode, end date and
+  nickname. Confirming ties the grant to the Codex account signed in now and
+  changes nothing else; it is accepted only if the grant is still exactly
+  what you reviewed. Until then, a status-only grant waiting for review still
+  keeps that chat's titles and answers hidden under a shared project that
+  allows text. You can also revoke it, or choose the same chat in **Add
+  chat**, which opens the same review.
 - **Shared projects** (opt-in): **Share project** has the same picker and
   lists Codex projects
   for the current Codex account that have exactly one local folder, which
-  still exists and does not overlap another project. The review shows the
+  still exists and does not overlap another project. Conversation counts are
+  best effort: all projects share 20 seconds, and a count not known in time
+  shows `?`. The review shows the
   name, the exact folder, the current conversation count and that **future
   conversations in this project are included**. It also lists individual
   grants inside that folder, which keep their own reply mode. A project grant
   pins the project id, the folder and a hash of the Codex account and
   workspace. Before each use, wx2gpt checks again that the project still has
   that single folder, the account still matches, and the conversation still
-  belongs to the project and folder. Archived, sub-agent, remote and other
-  project conversations are never listed. Up to 8 projects can be shared.
+  belongs to the project and folder, and that no other project's folder
+  equals, contains or sits inside it (otherwise nothing is listed or
+  written, and the phone says the folders overlap). Archived, sub-agent,
+  remote and other project conversations are never listed. Up to 8
+  projects can be shared. The phone lists a project's conversations about
+  200 at a time, up to 2000, and can find older ones by name (see
+  [WeChat commands](commands.md)).
   From the phone you can open, continue, start (`new`) and rename (`rename`,
   then `confirm`) conversations in a shared project. New conversations use a
   read-only sandbox with no approvals. Nothing can be deleted or approved
@@ -117,7 +142,17 @@ and the status shows **Settings changed elsewhere**. Choose **Start** to
 reconnect with the saved settings. Changes made in this app reconnect for
 you. Timing, notification limits and the Mac name apply without
 reconnecting. A grant that simply reaches its end date is removed from
-phone lists and blocks further sends without a reconnect.
+phone lists and blocks further sends without a reconnect. If it ends while
+a list is loading or between pages, the list is dropped and no further
+titles are shown; tasks of an ended grant are listed without their title.
+
+A pause sent from the phone (`暂停`) is saved before the phone is told, and
+the menu shows it. If wx2gpt could not save it, the worker stops with
+**Paused from WeChat, not saved** and is not restarted automatically; the
+app then tries once to save the pause for that pairing. If that also
+fails, a warning says not to start until the settings can be saved.
+**Resume forwarding** saves the resume first and only then tells a running
+worker.
 
 ## Updating
 

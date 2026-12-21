@@ -163,6 +163,20 @@ impl BindingLock {
     }
 }
 
+/// Like `lock_file`, but waits up to `wait` for another holder to finish.
+/// For short critical sections such as a settings read-modify-write.
+pub fn lock_file_wait(path: &Path, wait: std::time::Duration) -> Result<File, &'static str> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match lock_file(path) {
+            Err("already locked") if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Opens (creating 0600) a private lock file and takes a non-blocking
 /// exclusive flock held for the life of the returned file.
 pub fn lock_file(path: &Path) -> Result<File, &'static str> {

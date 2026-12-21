@@ -9,13 +9,16 @@ use std::thread;
 
 use crate::gateway::copy::{Message, Outcome, PhoneLanguage};
 use crate::gateway::intake::Arrival;
-use crate::gateway::Gateway;
+use crate::gateway::{AccessView, Gateway, ProjectRoute};
 use crate::platform::lock;
 
 use super::catalog::{self, Entry, Found};
 use super::nav::LoadingGuard;
 use super::state::MAX_PINS;
-use super::{Form, Item, Listing, PinError, Purpose, Snapshot, Stamp, Target};
+use super::{
+    Form, Item, Listing, Older, PinError, Purpose, Snapshot, Stamp, Target, ThreadRef, MAX_LISTED,
+};
+use crate::codex::projects::Resume;
 
 impl Gateway {
     /// Everything the owner can switch to and is still granted, recent
@@ -42,7 +45,8 @@ impl Gateway {
         if *purpose == Purpose::Switch && (self.dot.is_some() || self.events.is_some()) {
             add(Item::DotPrompt);
         }
-        items.retain(|item| self.item_granted(item));
+        let view = self.access.view();
+        items.retain(|item| self.item_granted_in(&*view, item));
         items
     }
 
@@ -54,11 +58,12 @@ impl Gateway {
 
     /// "最近": only the recently used conversations that are still granted.
     pub(super) fn show_recents(&self, context: &str) {
+        let view = self.access.view();
         let recents: Vec<Item> = lock(&self.phone)
             .recents()
             .to_vec()
             .into_iter()
-            .filter(|t| self.still_granted(t))
+            .filter(|t| self.granted_in(&*view, t))
             .map(Item::Target)
             .collect();
         if recents.is_empty() {
@@ -133,11 +138,12 @@ impl Gateway {
 
     /// "常用": favorites that are still granted, in a numbered menu.
     pub(super) fn show_pins(&self, context: &str) {
+        let view = self.access.view();
         let pins: Vec<Item> = lock(&self.phone)
             .pins()
             .to_vec()
             .into_iter()
-            .filter(|t| self.still_granted(t))
+            .filter(|t| self.granted_in(&*view, t))
             .map(Item::Target)
             .collect();
         if pins.is_empty() {
@@ -171,7 +177,7 @@ impl Gateway {
 
     /// Searchable names of everything still granted, plus conversations
     /// listed in this run.
-    pub(super) fn catalog(&self) -> Vec<Entry> {
+    pub(in crate::gateway) fn catalog(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
         if let Some(d) = &self.default_alias {
             let label = self.route_label(d);
@@ -205,49 +211,161 @@ impl Gateway {
             ));
         }
         for t in lock(&self.phone).seen_threads().to_vec() {
-            let target = Target::Thread(t.clone());
-            let label = self.target_label(&target);
-            entries.push(Entry::new(
-                [label.as_str(), t.title.as_str()],
-                Item::Target(target),
-            ));
+            entries.push(self.thread_entry(&t));
         }
         if self.dot.is_some() || self.events.is_some() {
             entries.push(Entry::new(["小点", "dot"], Item::DotPrompt));
         }
-        entries.retain(|e| self.item_granted(&e.item));
+        let view = self.access.view();
+        entries.retain(|e| self.item_granted_in(&*view, &e.item));
         entries
     }
 
+    /// A listed conversation, searchable by its title also when equal
+    /// titles were numbered apart.
+    fn thread_entry(&self, t: &ThreadRef) -> Entry {
+        let target = Target::Thread(t.clone());
+        let label = self.target_label(&target);
+        let names = [
+            label.as_str(),
+            t.title.as_str(),
+            catalog::base_title(&t.title),
+        ];
+        Entry::new(names, Item::Target(target))
+    }
+
     pub(super) fn item_granted(&self, item: &Item) -> bool {
+        self.item_granted_in(&*self.access.view(), item)
+    }
+
+    fn item_granted_in(&self, view: &dyn AccessView, item: &Item) -> bool {
         match item {
-            Item::Target(t) => self.still_granted(t),
-            Item::Project(alias) => self.project_granted(alias),
+            Item::Target(t) => self.granted_in(view, t),
+            Item::Project(alias) => self.project_granted_in(view, alias),
             _ => true,
         }
     }
 
     /// "切到商城": an exact match opens or selects it, several give a menu,
-    /// none is a local refusal. Forwarding pauses either way.
+    /// none is a local refusal. Forwarding pauses either way. After a
+    /// project was opened, its older conversations are searched in Codex
+    /// too (in the background), not only the listed newest ones.
     pub(super) fn find(self: &Arc<Self>, query: &str, context: String) {
         self.begin_switch();
-        match catalog::search(&self.catalog(), query) {
-            Found::One(item) => self.on_choice(Purpose::Switch, item, context),
-            Found::Several(items) => {
-                self.offer_menu(Purpose::Switch, items, None, &context, |numbered| {
-                    self.menu_text(&Purpose::Switch, numbered)
-                })
-            }
-            Found::Nothing => self.not_found(query, &context),
+        let opened = lock(&self.phone).opened_project().map(str::to_owned);
+        let project = opened
+            .and_then(|alias| self.project(&alias).cloned())
+            .filter(|p| p.allow_text_reply && self.project_granted(&p.alias));
+        match project {
+            Some(p) => self.find_in_project(p, query.to_owned(), context),
+            None => self.offer_found(
+                catalog::search(&self.catalog(), query),
+                false,
+                query,
+                &context,
+            ),
         }
     }
 
-    pub(super) fn not_found(&self, query: &str, context: &str) {
+    /// `find` with one project searched in Codex. Its conversations come
+    /// only from that search (never from the cache, which may predate an
+    /// account or folder change); everything else from the local catalog,
+    /// so exact names still win. A failed or cut-short search is partial.
+    fn find_in_project(self: &Arc<Self>, p: ProjectRoute, query: String, context: String) {
+        let Some(epoch) = self.begin_load(&context) else {
+            return;
+        };
+        let gateway = self.clone();
+        thread::spawn(move || {
+            let searched = {
+                let _loading = LoadingGuard(&gateway);
+                let searched = gateway.search_project_threads(&p, &query);
+                if !lock(&gateway.phone).end_load(epoch) {
+                    return;
+                }
+                searched
+            };
+            // The guard is gone, so a chosen project can load its own list.
+            if !gateway.project_granted(&p.alias) {
+                return gateway.project_ended(&p.alias, &context);
+            }
+            let mut entries = gateway.catalog();
+            entries.retain(
+                |e| !matches!(&e.item, Item::Target(Target::Thread(t)) if t.project == p.alias),
+            );
+            let partial = match &searched {
+                Ok(found) => {
+                    entries.extend(found.threads.iter().map(|t| gateway.thread_entry(t)));
+                    found.partial
+                }
+                Err(_) => true,
+            };
+            match (catalog::search(&entries, &query), searched) {
+                (Found::Nothing, Err(why)) => {
+                    let label = gateway.project_label(&p.alias);
+                    gateway.say(
+                        &context,
+                        &Outcome::NotSent(why).message(gateway.lang, &label),
+                    );
+                }
+                (found, _) => gateway.offer_found(found, partial, &query, &context),
+            }
+        });
+    }
+
+    /// Acts on a search result. `partial` adds that more may exist.
+    /// Only a complete search selects a single match by itself; a partial
+    /// one always asks.
+    fn offer_found(self: &Arc<Self>, found: Found, partial: bool, query: &str, context: &str) {
+        match found {
+            Found::One(item) if !partial => {
+                self.on_choice(Purpose::Switch, item, context.to_owned())
+            }
+            Found::One(item) => {
+                self.offer_menu(Purpose::Switch, vec![item], None, context, |numbered| {
+                    self.found_text(numbered, true)
+                })
+            }
+            Found::Several(items) => {
+                self.offer_menu(Purpose::Switch, items, None, context, |numbered| {
+                    self.found_text(numbered, partial)
+                })
+            }
+            Found::Nothing => self.not_found(query, partial, context),
+        }
+    }
+
+    pub(super) fn not_found(&self, query: &str, partial: bool, context: &str) {
         let head = match self.lang {
             PhoneLanguage::Chinese => format!("没有找到{}", self.q(query)),
             PhoneLanguage::English => format!("Nothing named {}", self.q(query)),
         };
-        self.refuse_navigation(Message::head(head), context);
+        let msg = Message::head(head);
+        let msg = if partial {
+            msg.line(self.t(
+                "这次只查了一部分会话，可以换个更完整的名称再试。",
+                "Only part of the conversations were searched; try a fuller name.",
+            ))
+        } else {
+            msg
+        };
+        self.refuse_navigation(msg, context);
+    }
+
+    /// Starts a background list or search: one at a time, and plain text
+    /// is refused meanwhile. None (after telling the phone) if one runs.
+    fn begin_load(&self, context: &str) -> Option<u64> {
+        if self.loading.swap(true, Ordering::SeqCst) {
+            self.refuse_navigation(
+                self.not_sent(self.t(
+                    "列表还在加载，请稍候。",
+                    "A list is still loading; please wait.",
+                )),
+                context,
+            );
+            return None;
+        }
+        Some(lock(&self.phone).begin_load(Stamp::now()))
     }
 
     /// `/use ALIAS`: the exact alias, like a menu choice.
@@ -262,7 +380,7 @@ impl Gateway {
         .filter(|item| self.item_granted(item));
         match item {
             Some(item) => self.on_choice(Purpose::Switch, item, context),
-            None => self.not_found(alias, &context),
+            None => self.not_found(alias, false, &context),
         }
     }
 
@@ -276,26 +394,46 @@ impl Gateway {
         else {
             return self.refuse_navigation(self.denied(), &context);
         };
-        if self.loading.swap(true, Ordering::SeqCst) {
-            return self.refuse_navigation(
-                self.not_sent(self.t(
-                    "列表还在加载，请稍候。",
-                    "A list is still loading; please wait.",
-                )),
-                &context,
-            );
-        }
-        let epoch = lock(&self.phone).begin_load(Stamp::now());
+        self.load_window(p, purpose, None, 0, context);
+    }
+
+    /// Loads one window of a project's conversations (from `from`, after
+    /// `before` already listed) and shows its first page.
+    fn load_window(
+        self: &Arc<Self>,
+        p: ProjectRoute,
+        purpose: Purpose,
+        from: Option<String>,
+        before: usize,
+        context: String,
+    ) {
+        let Some(epoch) = self.begin_load(&context) else {
+            return;
+        };
         let gateway = self.clone();
         thread::spawn(move || {
             let _loading = LoadingGuard(&gateway);
-            match gateway.load_project_threads(&p) {
-                Ok(threads) => {
+            match gateway.load_project_window(&p, from.as_deref()) {
+                // The grant may have ended while Codex was listing: nothing
+                // of it is kept or shown then.
+                Ok(_) if !gateway.project_granted(&p.alias) => {
+                    if lock(&gateway.phone).end_load(epoch) {
+                        gateway.project_ended(&p.alias, &context);
+                    }
+                }
+                Ok((threads, resume)) => {
                     lock(&gateway.phone).remember_threads(&p.alias, &threads);
+                    let older = match resume {
+                        Resume::End => Older::Nothing,
+                        Resume::From(_) if before + threads.len() >= MAX_LISTED => Older::Capped,
+                        Resume::From(cursor) => Older::Load(cursor),
+                    };
                     let snapshot = Snapshot {
                         listing: Listing::Project {
                             project: p.alias.clone(),
-                            threads,
+                            threads: threads.into(),
+                            before,
+                            older,
                         },
                         page: 0,
                         page_size: gateway.timing().page(),
@@ -317,7 +455,7 @@ impl Gateway {
 
     /// Shows one page of a snapshot. With `epoch`, only if nothing changed
     /// since the load began.
-    pub(super) fn show_page(
+    pub(in crate::gateway) fn show_page(
         &self,
         purpose: Purpose,
         snapshot: Snapshot,
@@ -327,6 +465,13 @@ impl Gateway {
         if let Some(epoch) = epoch {
             if !lock(&self.phone).end_load(epoch) {
                 return;
+            }
+        }
+        // Checked again for every page, so a grant that ended after the
+        // listing never shows another title.
+        if let Some(project) = snapshot.project() {
+            if !self.project_granted(project) {
+                return self.project_ended(project, context);
             }
         }
         let entries = snapshot.page_items();
@@ -344,8 +489,15 @@ impl Gateway {
         );
     }
 
-    /// "下一页" (+1) or "上一页" (-1) in the live paged list.
-    pub(super) fn turn_page(&self, step: isize, context: &str, a: Arrival) {
+    /// A project's grant ended: forget everything about it and say so.
+    pub(super) fn project_ended(&self, project: &str, context: &str) {
+        lock(&self.phone).forget_project(project, Stamp::now());
+        self.refuse_navigation(self.denied(), context);
+    }
+
+    /// "下一页" (+1) or "上一页" (-1) in the live paged list. On the last
+    /// page of a project window, "下一页" loads the next window.
+    pub(super) fn turn_page(self: &Arc<Self>, step: isize, context: &str, a: Arrival) {
         let revision = self.access.revision();
         let current = lock(&self.phone).snapshot(a, Stamp::now(), revision);
         let Some((purpose, snapshot)) = current else {
@@ -360,10 +512,22 @@ impl Gateway {
             .filter(|p| *p < snapshot.pages())
         {
             Some(page) => self.show_page(purpose, Snapshot { page, ..snapshot }, context, None),
-            None if step > 0 => self.say(
-                context,
-                &Message::head(self.t("已经是最后一页", "This is the last page")),
-            ),
+            None if step > 0 => match (snapshot.project(), snapshot.next_window()) {
+                (Some(alias), Some((cursor, before))) => match self.project(alias).cloned() {
+                    Some(p) if self.project_granted(alias) => self.load_window(
+                        p,
+                        purpose,
+                        Some(cursor.to_owned()),
+                        before,
+                        context.to_owned(),
+                    ),
+                    _ => self.project_ended(alias, context),
+                },
+                _ => self.say(
+                    context,
+                    &Message::head(self.t("已经是最后一页", "This is the last page")),
+                ),
+            },
             None => self.say(
                 context,
                 &Message::head(self.t("已经是第一页", "This is the first page")),

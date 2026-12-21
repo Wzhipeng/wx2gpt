@@ -59,6 +59,8 @@ pub enum Reject {
     Hidden,
     Sensitive,
     BadSource,
+    /// `--fields` input that is not exactly the template.
+    Fields,
 }
 
 impl Reject {
@@ -72,6 +74,7 @@ impl Reject {
             Reject::Hidden => "hidden",
             Reject::Sensitive => "sensitive",
             Reject::BadSource => "bad_source",
+            Reject::Fields => "fields",
         }
     }
 
@@ -84,6 +87,7 @@ impl Reject {
             Reject::Hidden,
             Reject::Sensitive,
             Reject::BadSource,
+            Reject::Fields,
         ]
         .into_iter()
         .find(|r| r.code() == code)
@@ -101,6 +105,9 @@ impl Reject {
             }
             Reject::BadSource => {
                 "--source must be a short plain label such as Backup (letters, digits, space, - _ .)"
+            }
+            Reject::Fields => {
+                "--fields takes only service=, severity= (info|warning|error|critical), code= and count= lines"
             }
         }
     }
@@ -164,12 +171,13 @@ fn hidden(c: char) -> bool {
         | '\u{E0000}'..='\u{E007F}')
 }
 
-/// Links, webhook hosts, mail-like identifiers and anything the reply
-/// redactor would mask.
+/// Links, webhook hosts, mail-like identifiers, anything the reply
+/// redactor would mask, and the stricter notification rules in `screen`.
 fn sensitive(text: &str) -> bool {
     let lower = text.to_lowercase();
     redaction::high_risk(text)
         || redaction::needs_masking(text)
+        || super::screen::risky(text)
         || lower.contains("://")
         || lower.contains("hooks.slack")
         || lower.contains("www.")

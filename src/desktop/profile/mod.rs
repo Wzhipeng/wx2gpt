@@ -15,6 +15,7 @@ pub use grants::{valid_label, Expiry, GrantOptions, NewProject, MAX_GRANTS, MAX_
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,11 @@ use crate::wechat::Account;
 pub const SAFE_ALIAS: &str = "safe";
 
 const META_NAME: &str = "desktop.json";
+/// Serializes every settings change between the app and the worker.
+const LOCK_NAME: &str = "desktop.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+/// How long the app's main thread may wait for the settings lock.
+const QUICK_WAIT: Duration = Duration::from_millis(100);
 const MAX_META: u64 = 256 << 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +60,19 @@ pub struct Grant {
     /// Optional end of the grant, Unix ms. An expired grant is inert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_ms: Option<u64>,
+    /// Salted digest of the Codex account and workspace it was granted
+    /// under. Grants saved before 0.9.1 have none: they are kept but unused
+    /// until the owner reviews them again on the Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_account: Option<String>,
+}
+
+impl Grant {
+    /// Saved before grants were tied to a Codex account; never used until
+    /// reviewed again on the Mac.
+    pub fn needs_review(&self) -> bool {
+        self.codex_account.is_none()
+    }
 }
 
 /// A locally approved Codex project. Current and future conversations in its
@@ -267,6 +286,33 @@ impl ProfileStore {
         }
     }
 
+    /// The one way settings change: under an exclusive lock shared by the
+    /// app and the worker, read the saved settings, apply `change` and save.
+    /// Nothing is written if `change` fails, so a concurrent change (a pause
+    /// from the phone, a revoke on the Mac) is never overwritten by an older
+    /// copy.
+    pub(super) fn update<T>(
+        &self,
+        change: impl FnOnce(&mut Profile) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        self.update_within(LOCK_WAIT, change)
+    }
+
+    /// `update` with its own bound on waiting for the lock, for callers on
+    /// the main thread that must not stall.
+    fn update_within<T>(
+        &self,
+        wait: Duration,
+        change: impl FnOnce(&mut Profile) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let _lock = private_fs::lock_file_wait(&self.dir.join(LOCK_NAME), wait)
+            .map_err(|_| "desktop settings are busy; try again")?;
+        let mut meta = self.load()?;
+        let out = change(&mut meta)?;
+        self.save(&meta)?;
+        Ok(out)
+    }
+
     fn save(&self, meta: &Profile) -> Result<(), &'static str> {
         let bytes = serde_json::to_vec_pretty(meta).map_err(|_| "encode failed")?;
         if !meta.valid() || bytes.len() as u64 > MAX_META {
@@ -290,45 +336,51 @@ impl ProfileStore {
         c: &Confirmed,
         now_ms: u64,
     ) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        if meta.binding.is_some() {
-            return Err("already paired; forget the current pairing first");
-        }
-        remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
-        secrets.set(&c.bot, &c.token)?;
-        meta.binding = Some(BindingMeta {
-            bot: c.bot.clone(),
-            owner: c.owner.clone(),
-            paired_ms: now_ms,
+        let stored = std::cell::Cell::new(false);
+        let saved = self.update(|meta| {
+            if meta.binding.is_some() {
+                return Err("already paired; forget the current pairing first");
+            }
+            remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
+            secrets.set(&c.bot, &c.token)?;
+            stored.set(true);
+            meta.binding = Some(BindingMeta {
+                bot: c.bot.clone(),
+                owner: c.owner.clone(),
+                paired_ms: now_ms,
+            });
+            meta.grants.clear();
+            meta.project_grants.clear();
+            meta.auto_start = false;
+            meta.dot_events = false;
+            meta.dot_excerpts = false;
+            meta.notifications = false;
+            meta.dispatch_paused = false;
+            Ok(())
         });
-        meta.grants.clear();
-        meta.project_grants.clear();
-        meta.auto_start = false;
-        meta.dot_events = false;
-        meta.dot_excerpts = false;
-        meta.notifications = false;
-        meta.dispatch_paused = false;
-        if let Err(e) = self.save(&meta) {
+        if saved.is_err() && stored.get() {
             let _ = secrets.delete(&c.bot);
-            return Err(e);
         }
-        Ok(())
+        saved
     }
 
     /// Removes the token, state and every grant. Fails closed: metadata is
-    /// only cleared after the Keychain item is gone.
+    /// only cleared after the Keychain item is gone. A pause is cleared too:
+    /// forgetting is an explicit decision on the Mac, like resuming.
     pub fn forget(&self, secrets: &dyn Secrets) -> Result<(), &'static str> {
-        let meta = self.load()?;
-        if let Some(b) = &meta.binding {
-            secrets.delete(&b.bot)?;
-        }
-        remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
-        self.save(&Profile {
-            keep_awake: meta.keep_awake,
-            phone_english: meta.phone_english,
-            timing: meta.timing,
-            mac_label: meta.mac_label,
-            ..Profile::default()
+        self.update(|meta| {
+            if let Some(b) = &meta.binding {
+                secrets.delete(&b.bot)?;
+            }
+            remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
+            *meta = Profile {
+                keep_awake: meta.keep_awake,
+                phone_english: meta.phone_english,
+                timing: meta.timing,
+                mac_label: meta.mac_label.take(),
+                ..Profile::default()
+            };
+            Ok(())
         })
     }
 
@@ -338,9 +390,10 @@ impl ProfileStore {
 
     /// Remembering today's Dot excerpts needs Dot and a pairing.
     pub fn set_dot_excerpts(&self, enabled: bool) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        meta.dot_excerpts = enabled && meta.binding.is_some();
-        self.save(&meta)
+        self.update(|meta| {
+            meta.dot_excerpts = enabled && meta.binding.is_some();
+            Ok(())
+        })
     }
 
     /// A friendly name for this Mac, or none.
@@ -349,42 +402,73 @@ impl ProfileStore {
         if label.is_some_and(|l| !valid_label(l)) {
             return Err("name must be 1-16 plain characters");
         }
-        let mut meta = self.load()?;
-        meta.mac_label = label.map(str::to_owned);
-        self.save(&meta)
+        self.update(|meta| {
+            meta.mac_label = label.map(str::to_owned);
+            Ok(())
+        })
     }
 
     /// Records a pause from the phone, or clears it when the Mac resumes.
     pub fn set_dispatch_paused(&self, paused: bool) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        meta.dispatch_paused = paused && meta.binding.is_some();
-        self.save(&meta)
+        self.update(|meta| {
+            meta.dispatch_paused = paused && meta.binding.is_some();
+            Ok(())
+        })
+    }
+
+    /// A pause from the phone of exactly this pairing, saved before the
+    /// phone is told it worked. Another pairing is never paused (or
+    /// resumed) by an older worker.
+    pub fn pause_for(&self, bot: &str, owner: &str) -> Result<(), &'static str> {
+        self.pause_within(LOCK_WAIT, bot, owner)
+    }
+
+    /// `pause_for` that gives up quickly, for the app's main thread.
+    pub fn pause_now(&self, bot: &str, owner: &str) -> Result<(), &'static str> {
+        self.pause_within(QUICK_WAIT, bot, owner)
+    }
+
+    fn pause_within(&self, wait: Duration, bot: &str, owner: &str) -> Result<(), &'static str> {
+        self.update_within(wait, |meta| {
+            let ours = meta
+                .binding
+                .as_ref()
+                .is_some_and(|b| b.bot == bot && b.owner == owner);
+            if !ours {
+                return Err("the pairing changed");
+            }
+            meta.dispatch_paused = true;
+            Ok(())
+        })
     }
 
     pub fn set_notify_policy(&self, policy: NotifyPolicy) -> Result<(), &'static str> {
         if !policy.valid() {
             return Err("notification limits out of range");
         }
-        let mut meta = self.load()?;
-        meta.notify_policy = policy;
-        self.save(&meta)
+        self.update(|meta| {
+            meta.notify_policy = policy;
+            Ok(())
+        })
     }
 
     /// Dot stays off unless paired; turning it off is handled by the worker,
     /// which removes the subscription and its secret on its next start.
     pub fn set_dot_events(&self, enabled: bool) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        meta.dot_events = enabled && meta.binding.is_some();
-        self.save(&meta)
+        self.update(|meta| {
+            meta.dot_events = enabled && meta.binding.is_some();
+            Ok(())
+        })
     }
 
     /// Notifications stay off unless paired. The worker rechecks this before
     /// every notification, so changing it needs no restart and never
     /// interrupts phone work.
     pub fn set_notifications(&self, enabled: bool) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        meta.notifications = enabled && meta.binding.is_some();
-        self.save(&meta)
+        self.update(|meta| {
+            meta.notifications = enabled && meta.binding.is_some();
+            Ok(())
+        })
     }
 
     /// The saved limits, only while notifications are on for exactly this
@@ -403,15 +487,17 @@ impl ProfileStore {
         if !timing.valid() {
             return Err("preferences out of range");
         }
-        let mut meta = self.load()?;
-        meta.timing = timing;
-        self.save(&meta)
+        self.update(|meta| {
+            meta.timing = timing;
+            Ok(())
+        })
     }
 
     pub fn set_phone_english(&self, english: bool) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        meta.phone_english = english;
-        self.save(&meta)
+        self.update(|meta| {
+            meta.phone_english = english;
+            Ok(())
+        })
     }
 
     pub fn set_flags(
@@ -419,14 +505,15 @@ impl ProfileStore {
         auto_start: Option<bool>,
         keep_awake: Option<bool>,
     ) -> Result<(), &'static str> {
-        let mut meta = self.load()?;
-        if let Some(v) = auto_start {
-            meta.auto_start = v && meta.binding.is_some();
-        }
-        if let Some(v) = keep_awake {
-            meta.keep_awake = v;
-        }
-        self.save(&meta)
+        self.update(|meta| {
+            if let Some(v) = auto_start {
+                meta.auto_start = v && meta.binding.is_some();
+            }
+            if let Some(v) = keep_awake {
+                meta.keep_awake = v;
+            }
+            Ok(())
+        })
     }
 
     /// Everything the worker needs: the safe managed route first, then this
@@ -462,8 +549,9 @@ impl ProfileStore {
             allow_existing_permissions: false,
             allow_text_reply: true,
             label: None,
+            codex_account: None,
         }];
-        routes.extend(meta.active_grants().into_iter().map(|g| Route {
+        routes.extend(meta.usable_grants().into_iter().map(|g| Route {
             alias: g.alias.clone(),
             mode: RouteMode::Existing,
             cwd: g.cwd.clone(),
@@ -471,6 +559,7 @@ impl ProfileStore {
             allow_existing_permissions: true,
             allow_text_reply: g.allow_text_reply,
             label: g.label.clone(),
+            codex_account: g.codex_account.clone(),
         }));
         let cfg = Config {
             version: 1,
@@ -492,9 +581,16 @@ impl ProfileStore {
             })
             .collect();
         config::validate_projects(&cfg.routes, &projects, &config::real_canon)?;
+        let status_only = meta
+            .active_grants()
+            .into_iter()
+            .filter(|g| !g.allow_text_reply)
+            .map(|g| g.thread_id.clone())
+            .collect();
         Ok(GatewaySetup {
             routes: cfg.routes,
             projects,
+            status_only,
             timing: meta.timing.sanitized(),
             phone: if meta.phone_english {
                 PhoneLanguage::English

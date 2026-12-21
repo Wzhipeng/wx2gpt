@@ -40,6 +40,29 @@ pub trait Access: Send + Sync {
     /// Changes whenever grants, binding or expiry change, so a menu issued
     /// under older access can be refused.
     fn revision(&self) -> u64;
+    /// Saves a pause from the phone durably, before the phone is told.
+    fn pause(&self) -> Result<(), &'static str>;
+    /// Whether the saved settings still hold a pause. Unreadable settings
+    /// count as paused.
+    fn paused(&self) -> bool;
+    /// One read of the saved access for checking the many entries of one
+    /// list or menu. Only for display: every write still checks fresh.
+    fn view(&self) -> Box<dyn AccessView + '_>;
+}
+
+/// Saved access as read once, answering `Access::granted` for it.
+pub trait AccessView {
+    fn granted(&self, grant: GrantRef<'_>) -> bool;
+}
+
+/// A view that asks `Access` each time, for implementations whose checks
+/// cost nothing.
+pub struct LiveView<'a>(pub &'a dyn Access);
+
+impl AccessView for LiveView<'_> {
+    fn granted(&self, grant: GrantRef<'_>) -> bool {
+        self.0.granted(grant)
+    }
 }
 
 /// Static configuration (the CLI): what was loaded is what is granted.
@@ -56,6 +79,19 @@ impl Access for Configured {
 
     fn revision(&self) -> u64 {
         0
+    }
+
+    /// The CLI keeps a pause in memory for the run, as before.
+    fn pause(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    fn paused(&self) -> bool {
+        false
+    }
+
+    fn view(&self) -> Box<dyn AccessView + '_> {
+        Box::new(LiveView(self))
     }
 }
 

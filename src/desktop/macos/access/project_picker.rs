@@ -9,7 +9,7 @@ use objc2::DefinedClass;
 use crate::codex::projects::{
     list_projects, list_threads_in, project_thread_ok, read_account_tag, root_is_unique,
 };
-use crate::codex::Connection;
+use crate::codex::{Connection, LIST_WAIT};
 use crate::desktop::{self, NewProject, Profile};
 use crate::gateway::config;
 use crate::redaction;
@@ -20,13 +20,17 @@ use crate::desktop::macos::{tr, Controller};
 
 /// Projects with more conversations are shown as "200+".
 const COUNT_CAP: usize = 200;
+/// Counting is best effort: all projects share one wait, and a project
+/// whose count is not known in time shows "?".
+const COUNT_WAIT: std::time::Duration = LIST_WAIT;
 
 #[derive(Clone)]
 pub(in crate::desktop::macos) struct ProjectChoice {
     id: String,
     name: String,
     root: String,
-    conversations: usize,
+    /// None if Codex could not count them in time.
+    conversations: Option<usize>,
 }
 
 pub(in crate::desktop::macos) struct ProjectCatalog {
@@ -53,6 +57,7 @@ fn load_projects() -> CatalogResult {
     let all = list_projects(&conn).map_err(|_| "Could not list Codex projects.")?;
     let mut projects = Vec::new();
     let mut skipped = 0;
+    let deadline = std::time::Instant::now() + COUNT_WAIT;
     for p in &all {
         let Some(root) = p.single_root(&config::real_canon).map(str::to_owned) else {
             skipped += 1;
@@ -62,16 +67,14 @@ fn load_projects() -> CatalogResult {
             skipped += 1;
             continue;
         }
-        let mut conversations = 0;
-        let counted = list_threads_in(&conn, &root, |t| {
-            if project_thread_ok(t, &p.id, &root, true) {
-                conversations += 1;
+        let mut counted = 0;
+        let complete = list_threads_in(&conn, &root, deadline, |t| {
+            if project_thread_ok(t, &p.id, &root) {
+                counted += 1;
             }
-            conversations < COUNT_CAP
+            counted < COUNT_CAP
         });
-        if counted.is_err() {
-            return Err("Could not list Codex conversations.");
-        }
+        let conversations = matches!(complete, Ok(true)).then_some(counted);
         projects.push(ProjectChoice {
             id: p.id.clone(),
             // A name that failed screening is never resurfaced, not even via the folder.
@@ -124,11 +127,11 @@ fn project_choices(projects: &[ProjectChoice], profile: &Profile) -> Vec<Choice>
         .collect()
 }
 
-fn count_label(n: usize) -> String {
-    if n >= COUNT_CAP {
-        format!("{COUNT_CAP}+")
-    } else {
-        n.to_string()
+fn count_label(n: Option<usize>) -> String {
+    match n {
+        None => "?".to_owned(),
+        Some(n) if n >= COUNT_CAP => format!("{COUNT_CAP}+"),
+        Some(n) => n.to_string(),
     }
 }
 
@@ -343,7 +346,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             root: root.into(),
-            conversations: 1,
+            conversations: Some(1),
         };
         let choices = project_choices(
             &[
@@ -368,8 +371,9 @@ mod tests {
     }
 
     #[test]
-    fn counts_are_capped() {
-        assert_eq!(count_label(3), "3");
-        assert_eq!(count_label(200), "200+");
+    fn counts_are_capped_and_may_be_unknown() {
+        assert_eq!(count_label(Some(3)), "3");
+        assert_eq!(count_label(Some(200)), "200+");
+        assert_eq!(count_label(None), "?");
     }
 }

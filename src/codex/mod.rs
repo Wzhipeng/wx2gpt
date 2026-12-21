@@ -9,7 +9,9 @@ mod tests;
 mod turns;
 
 pub use connection::{CallError, Connection, CALL_TIMEOUT, CODEX_BIN};
-pub use inventory::{inventory, is_archived, list_index, thread_in_index};
+pub use inventory::{
+    inventory, is_archived, list_index, list_index_where, thread_in_index, LIST_WAIT,
+};
 pub use protocol::{
     input, managed_start_params, queue_ack, started_turn_id, turns_params, verify_existing,
     verify_started,

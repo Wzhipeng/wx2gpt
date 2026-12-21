@@ -28,7 +28,7 @@ treated as a notification command.
 ## Command
 
 ```text
-wx2gpt notify --stdin [--source LABEL] [--kind info|alert|recovered] [--dry-run]
+wx2gpt notify --stdin [--source LABEL] [--kind info|alert|recovered] [--fields] [--dry-run]
 wx2gpt notify --check
 ```
 
@@ -41,6 +41,8 @@ wx2gpt notify --check
 - `--kind` is `info` (default), `alert` or `recovered`. It sets the state
   word on the first line (`通知`, `告警`, `已恢复`) and decides whether quiet
   hours hold the notification back.
+- `--fields` switches stdin to a strict template (see below): nothing
+  free-form is sent.
 - `--check` asks the running app whether notifications are available. It
   reads and sends nothing.
 - `--dry-run` checks the text and reports availability separately. It sends
@@ -52,7 +54,7 @@ contains the text, the source or any identifier.
 | Exit | Meaning | What to do |
 | --- | --- | --- |
 | 0 | Accepted by the WeChat server, or check passed. Acceptance is not proof that the message was shown. | Nothing. |
-| 2 | Usage error or unusable input: empty, larger than 4 KiB, not UTF-8, control or escape characters, invisible or direction-changing characters, bad `--source`. | Fix the caller. |
+| 2 | Usage error or unusable input: empty, larger than 4 KiB, not UTF-8, control or escape characters, invisible or direction-changing characters, bad `--source`, or `--fields` input that is not exactly the template. | Fix the caller. |
 | 3 | Refused: the text may contain a credential, link, path or identifier. | Send a summary without it. |
 | 4 | Unavailable: not paired, notifications off, or wx2gpt not running. The message says which. | Turn it on or start wx2gpt. |
 | 5 | Suppressed: the same text within 10 minutes, less than 15 s since the last one, over the hourly limit, or not an alert during quiet hours. Nothing was sent. | Wait; do not loop. |
@@ -80,9 +82,24 @@ state on the first line, a blank line, then the text.
   key prefixes and token-like strings, `key=value` or `Authorization`
   patterns, private keys, any `://` link, `www.` addresses, Slack webhook
   hosts, signed-link parameters, local paths, UUIDs and mail-like
-  identifiers. These checks are best effort. They reduce the risk of leaking
-  something by accident; they cannot guarantee it. Only send summaries you
-  would be comfortable reading on your phone.
+  identifiers. Also refused, in English, Simplified and Traditional Chinese:
+  - credential words with a value, in prose ("the password is …",
+    `密码是 …`, `PIN 4711`) or assigned (`Password: …`, `{"密码": "…"}`,
+    `DB_PASS=…`, `api.key: …`), whatever the value's length or script;
+  - verification codes after words such as "your code is", "OTP",
+    `验证码` or `驗證碼`, however the digits are spaced, quoted, punctuated,
+    written full-width or split over lines;
+  - network addresses: IPv4 and IPv6 addresses, `host:port`, `host/path`
+    (as in `example.invalid/path`), `localhost` and private host names
+    (`.local`, `.internal`, `.lan`, `.corp`, `.home`, `.invalid`).
+
+  Full-width letters and curly or corner quotes are normalised first, and
+  line breaks do not split a match. Ordinary status text such as error
+  rates, counts, latencies, versions, times, `密码错误` or "Password reset
+  successful" still goes through. These checks are best effort. They reduce
+  the risk of leaking something by accident; they cannot guarantee it. Only
+  send summaries you would be comfortable reading on your phone. `--dry-run`
+  and the worker apply exactly the same checks.
 - The worker checks the text again, then rechecks the saved switch and that
   the pairing is still the same bot and owner, then applies the duplicate and
   rate limits, then sends once without a reply context. Sends are never
@@ -92,6 +109,27 @@ state on the first line, a blank line, then the text.
 - Bodies are never logged or stored. The limiter keeps only hashes and times
   in memory, so limits hold across separate `notify` invocations until
   wx2gpt stops.
+
+## Strict template (`--fields`)
+
+For monitors, `--fields` accepts only these lines on stdin, each at most
+once, and nothing else:
+
+```text
+service=payments      required: a short plain label, as for --source
+severity=error        required: info, warning, error or critical
+code=E5003            optional: 1-16 of A-Z 0-9 _ -; digits alone at most 3 (e.g. 503)
+count=12              optional: a whole number up to 1000000
+```
+
+It sends one line, here `payments: error E5003 ×12`, which still goes
+through every check above. Anything else (another field, a repeated field,
+lower-case or long numeric codes, free text) exits with 2 and sends nothing:
+
+```sh
+printf 'service=payments\nseverity=error\ncode=E5003\ncount=12\n' |
+  /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --fields --source Monitor --kind alert
+```
 
 ## Quiet hours and the hourly limit
 

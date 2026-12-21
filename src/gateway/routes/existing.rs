@@ -5,7 +5,9 @@ use std::time::Instant;
 
 use serde_json::json;
 
+use crate::codex::projects::read_account_tag;
 use crate::codex::{self, CallError, Connection, Correlation, CALL_TIMEOUT};
+use crate::gateway::config::Route;
 use crate::platform;
 
 use crate::gateway::copy::{NotSent, Outcome, Unknown};
@@ -19,6 +21,10 @@ pub(in crate::gateway) struct Queued<'a> {
     pub label: &'a str,
     /// The grant to recheck right before queueing.
     pub grant: GrantRef<'a>,
+    /// The last Codex-side check (account, project), run right before the
+    /// saved settings are checked and the request is queued, and again
+    /// before a late answer is shown.
+    pub recheck: &'a dyn Fn(&Connection) -> Result<(), NotSent>,
     /// Effective reply policy, possibly narrower than the grant's.
     pub allow_text_reply: bool,
     pub context: &'a str,
@@ -61,6 +67,7 @@ impl Gateway {
             Queued {
                 label: &label,
                 grant: slot.config.grant(),
+                recheck: &|conn| same_account(conn, &slot.config),
                 allow_text_reply: slot.config.allow_text_reply,
                 context,
             },
@@ -78,7 +85,7 @@ impl Gateway {
         to: Queued<'_>,
         work: &WorkGuard,
     ) -> Outcome {
-        if let Err(why) = self.write_gate(to.grant) {
+        if let Err(why) = (to.recheck)(connection).and_then(|()| self.write_gate(to.grant)) {
             return Outcome::NotSent(why);
         }
         let Ok(client_id) = platform::uuid_v4() else {
@@ -127,7 +134,9 @@ impl Gateway {
                         }
                     }
                     Correlation::Completed(answer) => {
-                        return self.finished(to.allow_text_reply, answer)
+                        // A changed account by now keeps the text back.
+                        let shown = to.allow_text_reply && (to.recheck)(connection).is_ok();
+                        return self.finished(shown, answer);
                     }
                     Correlation::Failed => return Outcome::Failed,
                     Correlation::Ambiguous => return Outcome::Unknown(Unknown::Uncorrelated),
@@ -185,6 +194,7 @@ impl Gateway {
         ) {
             return None;
         }
+        same_account(&connection, &slot.config).ok()?;
         connection
             .call(
                 "thread/turns/list",
@@ -192,6 +202,19 @@ impl Gateway {
                 CALL_TIMEOUT,
             )
             .ok()
+    }
+}
+
+/// A desktop grant is used only under the Codex account and workspace it
+/// was granted for. CLI routes carry no account and are not checked here.
+fn same_account(connection: &Connection, route: &Route) -> Result<(), NotSent> {
+    let Some(expected) = &route.codex_account else {
+        return Ok(());
+    };
+    match read_account_tag(connection) {
+        Ok(Some(tag)) if &tag == expected => Ok(()),
+        Ok(_) => Err(NotSent::AccountChanged),
+        Err(_) => Err(NotSent::VerifyFailed),
     }
 }
 

@@ -26,7 +26,7 @@ pub mod timing;
 mod wiring;
 
 pub use copy::PhoneLanguage;
-pub use ports::{Access, GrantRef};
+pub use ports::{Access, AccessView, GrantRef};
 pub use runtime::{request_stop, resume_dispatch, run, run_setup};
 pub use timing::Timing;
 
@@ -75,6 +75,10 @@ impl ProjectRoute {
 pub struct GatewaySetup {
     pub routes: Vec<Route>,
     pub projects: Vec<ProjectRoute>,
+    /// Conversations that must stay status only even inside a project that
+    /// allows text: individual status-only grants, including ones that are
+    /// not usable yet because they wait for a review on the Mac.
+    pub status_only: Vec<String>,
     pub phone: PhoneLanguage,
     /// Conversation timing and menu preferences.
     pub timing: Timing,
@@ -144,6 +148,7 @@ struct Gateway {
     intake: Arc<Intake>,
     routes: Vec<Arc<RouteSlot>>,
     projects: Vec<ProjectRoute>,
+    status_only: HashSet<String>,
     /// Unambiguous phone names for routes and projects, by alias.
     names: labels::Names,
     lang: PhoneLanguage,
@@ -159,6 +164,9 @@ struct Gateway {
     tasks: Mutex<tasks::TaskBook>,
     /// Paused from the phone; only the Mac resumes it.
     dispatch_paused: AtomicBool,
+    /// A pause from the phone could not be saved: the run ends and nothing
+    /// resumes it.
+    pause_unsaved: AtomicBool,
     /// Conversation IDs with a pending bridge request, across every route kind.
     busy_threads: Mutex<HashSet<String>>,
     /// One background menu load at a time.
@@ -215,9 +223,15 @@ struct WorkGuard {
 }
 
 impl WorkGuard {
-    fn begin(gateway: &Arc<Gateway>, key: String, label: String, via: tasks::Via) -> WorkGuard {
+    fn begin(
+        gateway: &Arc<Gateway>,
+        target: &phone::Target,
+        label: String,
+        via: tasks::Via,
+    ) -> WorkGuard {
+        let key = gateway.work_key(target);
         lock(&gateway.phone).begin_work(&key, phone::Stamp::now());
-        let task = lock(&gateway.tasks).begin(label, via, now_secs());
+        let task = lock(&gateway.tasks).begin(label, Some(target.clone()), via, now_secs());
         WorkGuard {
             gateway: gateway.clone(),
             key,
@@ -354,11 +368,16 @@ impl Gateway {
     /// in the saved settings, checked fresh. Dot topics need Dot and the
     /// same binding.
     fn still_granted(&self, target: &phone::Target) -> bool {
+        self.granted_in(&*self.access.view(), target)
+    }
+
+    /// `still_granted` against one read of the settings, for lists.
+    fn granted_in(&self, view: &dyn AccessView, target: &phone::Target) -> bool {
         match target {
             phone::Target::Route(alias) => self
                 .slot(alias)
-                .is_some_and(|s| self.access.granted(s.config.grant())),
-            phone::Target::Thread(t) => self.project_granted(&t.project),
+                .is_some_and(|s| view.granted(s.config.grant())),
+            phone::Target::Thread(t) => self.project_granted_in(view, &t.project),
             phone::Target::Topic(_) => {
                 self.events.is_some() && self.topics.is_some() && self.access.bound()
             }
@@ -369,9 +388,10 @@ impl Gateway {
     /// menus, back and cancel only ever offer places that still work.
     fn forget_ended_grants(&self) {
         let remembered = lock(&self.phone).remembered();
+        let view = self.access.view();
         let ended: Vec<_> = remembered
             .into_iter()
-            .filter(|t| !self.still_granted(t))
+            .filter(|t| !self.granted_in(&*view, t))
             .collect();
         if ended.is_empty() {
             return;
@@ -383,16 +403,23 @@ impl Gateway {
     }
 
     fn project_granted(&self, alias: &str) -> bool {
-        self.project(alias)
-            .is_some_and(|p| self.access.granted(p.grant()))
+        self.project_granted_in(&*self.access.view(), alias)
+    }
+
+    fn project_granted_in(&self, view: &dyn AccessView, alias: &str) -> bool {
+        self.project(alias).is_some_and(|p| view.granted(p.grant()))
     }
 
     /// The last check before each write to Codex, after every blocking read:
-    /// still running, forwarding not paused, and the grant unchanged.
+    /// still running; the same binding and saved access revision as at the
+    /// start (so a different grant removed meanwhile also stops it); not
+    /// paused in memory or in the saved settings; and this grant unchanged.
     fn write_gate(&self, grant: GrantRef<'_>) -> Result<(), copy::NotSent> {
         if runtime::stopping() {
             Err(copy::NotSent::Stopping)
-        } else if self.dispatch_paused() {
+        } else if !self.access_current() {
+            Err(copy::NotSent::Revoked)
+        } else if self.dispatch_paused() || self.access.paused() {
             Err(copy::NotSent::Paused)
         } else if !self.access.granted(grant) {
             Err(copy::NotSent::Revoked)
@@ -426,6 +453,19 @@ impl Gateway {
             self.stale.store(true, Ordering::SeqCst);
         }
         current
+    }
+
+    /// A pause found in the saved settings also holds here, whoever saved
+    /// it. A saved resume never unpauses by itself; only `resume_dispatch`.
+    fn follow_saved_pause(&self) {
+        if self.access.paused() && !self.dispatch_paused.swap(true, Ordering::SeqCst) {
+            println!("PHONE paused");
+        }
+    }
+
+    /// A pause from the phone that could not be saved; the run must end.
+    fn pause_unsaved(&self) -> bool {
+        self.pause_unsaved.load(Ordering::SeqCst)
     }
 
     /// Forwarding was paused from the phone.

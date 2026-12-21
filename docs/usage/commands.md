@@ -13,14 +13,14 @@ WeChat replies in English** for English. Both sets of words always work.
 ```
 切换 | 菜单 | switch | menu   numbered menu: recent chats, projects, favorites
 1..999                       choose from the last delivered menu
-切到 NAME | switch to NAME   find a shared chat or project by its name or nickname
+切到 NAME | switch to NAME   find a shared chat, project or project conversation by name
 只问 | ask once              the next message only goes to the chosen chat, then back
 上一个 | previous            go back to the chat used before
 最近 | recent                the last 3 chats you used
 收藏 | favorite              keep the current chat as a favorite (up to 5)
 常用 | favorites             choose from your favorites
 取消收藏 | unfavorite         remove the current chat from favorites
-下一页 | 上一页 | next        page through a project list
+下一页 | 上一页 | next        page through a list; on its last page, load older conversations
 新建 | new                   new conversation in the open project
 改名 | rename                rename the selected project conversation (confirm with 确认)
 任务 | tasks                 recent tasks; reply with a number for details
@@ -76,7 +76,29 @@ shared.
 
 `暂停` stops every new request, Dot message and result body until you click
 **Resume forwarding** on the Mac. Running tasks continue and report only
-their state; their answers are not sent later.
+their state; their answers are not sent later. The pause is saved on the
+Mac before the phone is told it worked, so it survives a reconnect, a
+restart or a crash, and only the same pairing can set it. If it cannot be
+saved, the reply says so, wx2gpt stops connecting and does not reconnect by
+itself, and the Mac shows what to check.
+
+### Long project lists and finding older conversations
+
+A project list shows conversations newest first, about 200 at a time. On the
+last page, `下一页` loads the next 200, up to 2000 in total; the page says
+which ones it holds (for example `第 201–400 个会话`). Loading one batch waits
+at most 20 seconds in total; if Codex is slower, the batch is shorter and
+`下一页` continues where it stopped. Past 2000, or when you know the name,
+use `切到 NAME`.
+
+After you open a project or select one of its conversations, `切到 NAME`
+also asks Codex for that project's conversations whose title contains NAME,
+not only the ones listed so far. The search shows up to 10 matches, waits at
+most 20 seconds, and says when the result may be incomplete; then it always
+asks you to choose, even for one match. Equal titles are numbered apart
+(`同名验收 (2)`) and all of them match their shared title. A project or
+conversation that replies with status only never matches by title. Any
+other message cancels a search or a loading list.
 
 ### How long things are kept
 

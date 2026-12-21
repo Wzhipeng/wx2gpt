@@ -8,14 +8,14 @@ const ZH: PhoneLanguage = PhoneLanguage::Chinese;
 fn states_follow_outcomes_and_never_change_after_the_end() {
     let mut book = TaskBook::new(1_000, Some(10));
     let day = Some(10);
-    let a = book.begin("商城 · 支付异常".into(), Via::Selected, 1_000);
+    let a = book.begin("商城 · 支付异常".into(), None, Via::Selected, 1_000);
     book.set(a, State::Queued, 1_010, day);
     book.set(a, State::of(&Outcome::Answer("ok".into())), 1_020, day);
     book.set(a, State::Running, 1_030, day);
     assert_eq!(book.get(a).map(|t| t.state), Some(State::Succeeded));
-    let b = book.begin("安全聊天".into(), Via::Once, 1_040);
+    let b = book.begin("安全聊天".into(), None, Via::Once, 1_040);
     book.set(b, State::of(&Outcome::NotSent(NotSent::Busy)), 1_041, day);
-    let c = book.begin("安全聊天".into(), Via::Command, 1_050);
+    let c = book.begin("安全聊天".into(), None, Via::Command, 1_050);
     book.set(c, State::of(&Outcome::Unknown(Unknown::NoAck)), 1_051, day);
     let s = book.summary(day);
     assert_eq!(
@@ -29,14 +29,14 @@ fn states_follow_outcomes_and_never_change_after_the_end() {
 #[test]
 fn a_new_day_starts_new_counts_and_the_book_is_bounded() {
     let mut book = TaskBook::new(0, Some(1));
-    let id = book.begin("x".into(), Via::Selected, 1);
+    let id = book.begin("x".into(), None, Via::Selected, 1);
     book.set(id, State::Succeeded, 2, Some(1));
     assert_eq!(book.summary(Some(1)).counts.succeeded, 1);
     let next = book.summary(Some(2));
     assert_eq!(next.counts, Counts::default());
     assert_eq!(next.started_today, None);
     for i in 0..(MAX_TASKS as u64 + 5) {
-        book.begin(format!("t{i}"), Via::Selected, i);
+        book.begin(format!("t{i}"), None, Via::Selected, i);
     }
     assert_eq!(book.list().count(), MAX_TASKS);
 }
@@ -44,9 +44,9 @@ fn a_new_day_starts_new_counts_and_the_book_is_bounded() {
 #[test]
 fn list_and_detail_carry_no_bodies() {
     let mut book = TaskBook::new(0, None);
-    let a = book.begin("商城 · 支付异常".into(), Via::Selected, 0);
+    let a = book.begin("商城 · 支付异常".into(), None, Via::Selected, 0);
     book.set(a, State::Running, 0, None);
-    let b = book.begin("数据平台 · 昨日报表".into(), Via::Once, 0);
+    let b = book.begin("数据平台 · 昨日报表".into(), None, Via::Once, 0);
     book.set(b, State::Queued, 0, None);
     let tasks: Vec<&Task> = book.list().collect();
     let numbered = vec![(1, tasks[1]), (2, tasks[0])];

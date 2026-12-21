@@ -25,6 +25,8 @@ use super::{Gateway, GatewaySetup};
 static STOP: AtomicBool = AtomicBool::new(false);
 /// Saved access changed while running; a reconnect picks up the new settings.
 const ACCESS_CHANGED: &str = "saved access changed; reconnect to apply it";
+/// A pause from the phone could not be saved; the Mac must decide.
+const PAUSE_UNSAVED: &str = "a pause from the phone could not be saved";
 static RESUME: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_signal(_: libc::c_int) {
@@ -66,6 +68,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     run_setup(GatewaySetup {
         routes: config.routes,
         projects: Vec::new(),
+        status_only: Vec::new(),
         // The legacy CLI keeps its English replies.
         phone: PhoneLanguage::English,
         timing: super::Timing::default(),
@@ -166,7 +169,13 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
         }
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(_) if stopping() => break,
-            Ok(envelope) => gateway.dispatch(envelope),
+            Ok(envelope) => {
+                // A resume the Mac sent before this message applies first.
+                if RESUME.swap(false, Ordering::SeqCst) {
+                    gateway.resume_dispatch();
+                }
+                gateway.dispatch(envelope)
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 if !stopping() && lock(&fatal).is_none() {
@@ -177,6 +186,10 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
         }
         if !gateway.access_current() {
             *lock(&fatal) = Some(ACCESS_CHANGED);
+            break;
+        }
+        if gateway.pause_unsaved() {
+            *lock(&fatal) = Some(PAUSE_UNSAVED);
             break;
         }
         gateway.sweep_dot();
@@ -193,6 +206,7 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
             health(match reason {
                 BINDING_REJECTED => "revoked",
                 ACCESS_CHANGED => "access-changed",
+                PAUSE_UNSAVED => "pause-unsaved",
                 _ => "failed",
             });
             Err(reason.to_owned())

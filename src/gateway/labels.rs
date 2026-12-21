@@ -103,6 +103,7 @@ mod tests {
             allow_existing_permissions: true,
             allow_text_reply: true,
             label: label.map(str::to_owned),
+            codex_account: None,
         }
     }
 

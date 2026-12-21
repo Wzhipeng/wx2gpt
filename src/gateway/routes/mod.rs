@@ -4,6 +4,7 @@
 mod existing;
 mod managed;
 mod project;
+mod search;
 
 use std::sync::Arc;
 

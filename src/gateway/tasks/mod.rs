@@ -9,6 +9,7 @@ pub(super) mod views;
 use std::collections::VecDeque;
 
 use super::copy::Outcome;
+use super::phone::Target;
 
 pub(super) const MAX_TASKS: usize = 50;
 
@@ -75,6 +76,8 @@ pub(super) struct Task {
     pub id: u64,
     /// The safe label of the conversation.
     pub label: String,
+    /// Where it went, so its label is hidden once that grant has ended.
+    pub target: Option<Target>,
     pub via: Via,
     pub state: State,
     /// Unix seconds.
@@ -142,7 +145,7 @@ impl TaskBook {
         }
     }
 
-    pub fn begin(&mut self, label: String, via: Via, now: u64) -> u64 {
+    pub fn begin(&mut self, label: String, target: Option<Target>, via: Via, now: u64) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         if self.tasks.len() >= MAX_TASKS {
@@ -159,6 +162,7 @@ impl TaskBook {
         self.tasks.push_front(Task {
             id,
             label,
+            target,
             via,
             state: State::Submitted,
             submitted: now,

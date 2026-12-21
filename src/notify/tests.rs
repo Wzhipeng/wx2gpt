@@ -364,3 +364,135 @@ fn quiet_windows_wrap_midnight_and_fail_closed() {
     assert!(p.quiet_at(None));
     assert!(!Policy { quiet: None, ..p }.quiet_at(None));
 }
+
+/// Raw alerts that carry a secret or an address in prose, any language,
+/// spacing or quoting. All synthetic.
+const PROBES: [&str; 38] = [
+    "The password is hunter2",
+    "the password for the admin account is correcthorse",
+    "Password: letmein",
+    "PIN 4711",
+    "Your code is 123456",
+    "Your verification code is 12 34 56.",
+    "your code is “482 913”",
+    "Login code: '7-7-3-1'",
+    "OTP 9081 expires in 5 minutes",
+    "{\"密码\": \"abc123\"}",
+    "{\"password\" : \"x\"}",
+    "DB_PASS=hunter2",
+    "export db_pass = s3cr3t",
+    "sessionToken: abcd",
+    "\"api.key\": \"v1\"",
+    "数据库密码是 Pa55word",
+    "口令为“Abcd1234”",
+    "验证码 1 2 3 4 5 6",
+    "您的验证码是：‘384920’，5 分钟内有效",
+    "验证码为 ８８２２１１",
+    "Ｐａｓｓｗｏｒｄ：ｈｕｎｔｅｒ２",
+    "db at 10.0.0.5:5432 is down",
+    "host 192.168.1.20 unreachable",
+    "peer fe80::1 lost",
+    "see example.invalid/path for details",
+    "cache.example:6379 timeout",
+    "build.local is offline",
+    "localhost:8080 refused",
+    "备份服务器 10.1.2.3 无响应",
+    "token abcd1234 rejected",
+    "{\"密码\":\"仅供测试甲\"}",
+    "驗證碼：「123456」",
+    "您的密碼是 Abcd1234",
+    "{\"金鑰\": \"測試值\"}",
+    "验证码：\n123456",
+    "Your code is\n12\n34",
+    "{\"db_pass\":\n\"x\"}",
+    "Password: reset",
+];
+
+/// Ordinary status text, in both languages, that must still pass.
+const BENIGN: [&str; 16] = [
+    "Nightly backup finished",
+    "备份完成 / Backup finished",
+    "支付服务告警：错误率 3.2%，持续 5 分钟",
+    "payments: error rate 3.2% for 5 min",
+    "API latency p95 850ms (12 requests)",
+    "Disk check: 12% free on the backup volume",
+    "Password reset failed for 3 users",
+    "密码错误次数过多，已锁定 2 个账号",
+    "Token refresh failed 4 times since 12:30",
+    "登录失败 12 次 / 12 failed logins",
+    "Deploy of v1.2.3 finished at 09:41",
+    "Exit code 1 after 37 s",
+    "队列积压 1200 条，处理中",
+    "payments: error E5003 ×12",
+    "Password reset successful",
+    "密码错误",
+];
+
+#[test]
+fn notifications_refuse_secret_prose_codes_and_addresses() {
+    for raw in PROBES {
+        assert_eq!(
+            prepare(None, raw.as_bytes()),
+            Err(Reject::Sensitive),
+            "{raw}"
+        );
+    }
+    for raw in BENIGN {
+        assert!(prepare(Some("Monitor"), raw.as_bytes()).is_ok(), "{raw}");
+    }
+}
+
+/// `--dry-run` and the worker give the same verdict for every probe: both
+/// run `prepare`, and the worker never trusts the client's check.
+#[test]
+fn the_worker_and_the_dry_run_agree() {
+    let (s, _, phone) = service(true, Delivery::Confirmed);
+    let mut now = 0;
+    for raw in PROBES.iter().chain(BENIGN.iter()) {
+        now += 20 * MIN_GAP_MS;
+        let dry = prepare(None, raw.as_bytes()).map_err(Reject::code);
+        let worker = send(&s, None, raw, now);
+        match dry {
+            Ok(_) => assert_eq!(worker["ok"], true, "{raw}"),
+            Err(code) => assert_eq!(worker["error"], code, "{raw}"),
+        }
+    }
+    assert_eq!(phone.calls.load(Ordering::SeqCst), BENIGN.len());
+}
+
+#[test]
+fn the_fields_template_accepts_only_its_four_fields() {
+    use super::fields::compose;
+    assert_eq!(
+        compose(b"service=payments\nseverity=error\ncode=E5003\ncount=12\n").as_deref(),
+        Ok("payments: error E5003 ×12")
+    );
+    assert_eq!(
+        compose("severity=warning\nservice=备份\n".as_bytes()).as_deref(),
+        Ok("备份: warning")
+    );
+    let line = compose(b"service=api\nseverity=critical\ncode=503").unwrap();
+    assert!(prepare(Some("Monitor"), line.as_bytes()).is_ok());
+    for bad in [
+        &b"service=payments"[..],
+        b"severity=error",
+        b"service=payments\nseverity=urgent",
+        b"service=payments\nseverity=error\nnote=hi",
+        b"service=payments\nseverity=error\nseverity=info",
+        b"service=payments\nseverity=error\ncode=123456",
+        b"service=payments\nseverity=error\ncode=e5003",
+        b"service=payments\nseverity=error\ncode=E5003 extra",
+        b"service=payments\nseverity=error\ncount=-1",
+        b"service=payments\nseverity=error\ncount=99999999",
+        b"service=/tmp/x\nseverity=error",
+        b"service=payments\nseverity=error\npassword=hunter2",
+        b"payments error",
+    ] {
+        assert_eq!(
+            compose(bad),
+            Err(Reject::Fields),
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+}

@@ -197,3 +197,23 @@ fn excerpts_are_one_short_line() {
     assert_eq!(excerpt("  \n ", 10), None);
     assert_eq!(excerpt("密钥 = abcd1234", 10), None);
 }
+
+/// thread/start without a usable receipt: the user is told creation is
+/// unknown, that the first message was not sent, and to check Codex first.
+#[test]
+fn an_unconfirmed_creation_says_to_check_codex_first() {
+    let zh = Outcome::Unknown(Unknown::CreateUnconfirmed)
+        .message(ZH, SOURCE)
+        .render();
+    assert!(zh.contains("第一条消息没有发送"), "{zh}");
+    assert!(zh.ends_with("请先到 Codex 查看，避免重复提交。"), "{zh}");
+    let en = Outcome::Unknown(Unknown::CreateUnconfirmed)
+        .message(EN, SOURCE)
+        .render();
+    assert!(en.contains("first message was not sent"), "{en}");
+    assert!(en.ends_with("Check Codex before sending it again."), "{en}");
+    let shared = Outcome::NotSent(NotSent::RootShared)
+        .message(EN, SOURCE)
+        .render();
+    assert!(shared.contains("overlaps another project"), "{shared}");
+}

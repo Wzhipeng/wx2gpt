@@ -14,6 +14,9 @@ pub(in crate::gateway) enum NotSent {
     AccountChanged,
     ProjectMissing,
     FolderChanged,
+    /// The project's folder equals, contains or sits inside another
+    /// project's folder, so its conversations cannot be told apart.
+    RootShared,
     NotInProject,
     VerifyFailed,
     NotListed,
@@ -31,6 +34,9 @@ pub(in crate::gateway) enum NotSent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gateway) enum Unknown {
     NoAck,
+    /// thread/start may have created a conversation; the first message was
+    /// not sent.
+    CreateUnconfirmed,
     Disconnected,
     NoActivity,
     ReadErrors,
@@ -151,6 +157,10 @@ impl NotSent {
                 "项目文件夹变了，请在 Mac 上重新授权。",
                 "The project folder changed; grant it again on the Mac.",
             ),
+            NotSent::RootShared => lang.pick(
+                "项目文件夹与其他项目重叠，暂不能使用。请在 Codex 中调整后再试。",
+                "The project folder overlaps another project, so it cannot be used. Fix it in Codex, then try again.",
+            ),
             NotSent::NotInProject => lang.pick(
                 "会话已不在这个项目里，或已归档。",
                 "The conversation left this project or was archived.",
@@ -190,6 +200,10 @@ impl Unknown {
             Unknown::NoAck => lang.pick(
                 "没有收到 Codex 的确认，不会重试。",
                 "Codex did not confirm it; not retried.",
+            ),
+            Unknown::CreateUnconfirmed => lang.pick(
+                "Codex 没有确认新会话是否已建好，第一条消息没有发送，也不会重试。",
+                "Codex did not confirm whether the new conversation was created. Your first message was not sent and is not retried.",
             ),
             Unknown::Disconnected => {
                 lang.pick("和 Codex 的连接断了。", "The connection to Codex closed.")

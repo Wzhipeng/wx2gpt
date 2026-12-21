@@ -95,6 +95,9 @@ pub struct Row {
     pub label: Option<String>,
     pub text_replies: bool,
     pub expires_ms: Option<u64>,
+    /// Saved by an earlier version without its Codex account; it cannot be
+    /// used until the owner reviews it on this Mac.
+    pub needs_review: bool,
     /// What to send on the phone to switch here.
     pub command: String,
 }
@@ -146,6 +149,7 @@ pub fn rows(profile: &Profile, titles: &HashMap<String, String>) -> Vec<Row> {
             label: g.label.clone(),
             text_replies: g.allow_text_reply,
             expires_ms: g.expires_ms,
+            needs_review: g.needs_review(),
             command: phone_command(english, g.label.as_deref().unwrap_or(&g.alias)),
         }
     });
@@ -162,6 +166,7 @@ pub fn rows(profile: &Profile, titles: &HashMap<String, String>) -> Vec<Row> {
         label: g.label.clone(),
         text_replies: g.allow_text_reply,
         expires_ms: g.expires_ms,
+        needs_review: false,
         command: phone_command(english, g.label.as_deref().unwrap_or(&g.alias)),
     });
     chats.chain(projects).collect()
@@ -237,6 +242,7 @@ mod tests {
             owner_tag: tag.clone(),
             label: label.map(str::to_owned),
             expires_ms,
+            codex_account: None,
         };
         let past = platform::now_ms() - 1_000;
         let later = platform::now_ms() + 86_400_000;

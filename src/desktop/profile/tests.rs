@@ -1,5 +1,6 @@
 use super::grants::{suggest_alias, Expiry, GrantOptions};
 use super::*;
+use crate::gateway::Access;
 use crate::platform::private_fs::testdir::TempDir;
 use crate::platform::{self, lock};
 use std::collections::HashMap;
@@ -7,6 +8,9 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct MemSecrets(Mutex<HashMap<String, String>>);
+
+/// The (synthetic) Codex account tag new grants are tied to.
+const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 
 impl Secrets for MemSecrets {
     fn set(&self, a: &str, s: &str) -> Result<(), &'static str> {
@@ -42,7 +46,8 @@ fn pairing_isolation_and_forget() {
             "11111111-1111-4111-8111-111111111111",
             "/",
             false,
-            &GrantOptions::default()
+            &GrantOptions::default(),
+            ACCOUNT
         )
         .is_err());
 
@@ -68,6 +73,7 @@ fn pairing_isolation_and_forget() {
         &cwd,
         false,
         &GrantOptions::default(),
+        ACCOUNT,
     )
     .unwrap();
     assert!(d
@@ -76,7 +82,8 @@ fn pairing_isolation_and_forget() {
             "22222222-2222-4222-8222-222222222222",
             &cwd,
             false,
-            &GrantOptions::default()
+            &GrantOptions::default(),
+            ACCOUNT
         )
         .is_err());
     assert!(d
@@ -85,7 +92,8 @@ fn pairing_isolation_and_forget() {
             "22222222-2222-4222-8222-222222222222",
             &cwd,
             false,
-            &GrantOptions::default()
+            &GrantOptions::default(),
+            ACCOUNT
         )
         .is_err());
     assert!(d
@@ -94,7 +102,8 @@ fn pairing_isolation_and_forget() {
             "11111111-1111-4111-8111-111111111111",
             &cwd,
             false,
-            &GrantOptions::default()
+            &GrantOptions::default(),
+            ACCOUNT
         )
         .is_err());
     assert!(d
@@ -103,7 +112,8 @@ fn pairing_isolation_and_forget() {
             "22222222-2222-4222-8222-222222222222",
             "/nonexistent-wx2gpt",
             false,
-            &GrantOptions::default()
+            &GrantOptions::default(),
+            ACCOUNT
         )
         .is_err());
 
@@ -145,6 +155,7 @@ fn grants_are_owner_bound() {
         owner_tag: checkpoint::owner_tag("a-im-bot", "someone-else"),
         label: None,
         expires_ms: None,
+        codex_account: Some(ACCOUNT.into()),
     });
     d.save(&meta).unwrap();
     assert!(d.load().unwrap().active_grants().is_empty());
@@ -199,6 +210,7 @@ fn permissions_and_identity_changes_invalidate_the_worker() {
             "/",
             false,
             &GrantOptions::default(),
+            ACCOUNT,
         )
         .unwrap();
     let granted = store.load().unwrap();
@@ -352,6 +364,7 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
                 &cwd,
                 false,
                 &GrantOptions::default(),
+                ACCOUNT,
             );
             self.1.get(a)
         }
@@ -382,7 +395,7 @@ fn grants_carry_a_checked_nickname_and_an_end() {
         label: Some(" 支付 ".into()),
         expires_ms: Expiry::Week.until(platform::now_ms()),
     };
-    d.add_grant("web", WEB, &cwd, true, &week).unwrap();
+    d.add_grant("web", WEB, &cwd, true, &week, ACCOUNT).unwrap();
     let meta = d.load().unwrap();
     let grant = meta.active_grants()[0];
     assert_eq!(grant.label.as_deref(), Some("支付"));
@@ -407,7 +420,8 @@ fn grants_carry_a_checked_nickname_and_an_end() {
                 "22222222-2222-4222-8222-222222222222",
                 &cwd,
                 false,
-                &bad
+                &bad,
+                ACCOUNT
             )
             .is_err());
     }
@@ -423,7 +437,7 @@ fn grants_carry_a_checked_nickname_and_an_end() {
 fn desktop_access_rechecks_the_saved_grant_and_reply_policy() {
     use crate::gateway::{Access, GrantRef};
     let (_t, d, s, cwd) = paired();
-    d.add_grant("web", WEB, &cwd, true, &GrantOptions::default())
+    d.add_grant("web", WEB, &cwd, true, &GrantOptions::default(), ACCOUNT)
         .unwrap();
     let access = DesktopAccess {
         store: d.clone(),
@@ -483,4 +497,175 @@ fn phone_preferences_are_saved_and_checked() {
     d.set_notifications(true).unwrap();
     assert_eq!(d.notify_policy("a-im-bot", "owner1"), Some(policy));
     assert_eq!(d.notify_policy("a-im-bot", "someone-else"), None);
+}
+
+#[test]
+fn a_phone_pause_is_bound_to_its_pairing_and_survives_a_restart() {
+    let (_t, d, s, _) = paired();
+    let access = DesktopAccess {
+        store: d.clone(),
+        bot: "a-im-bot".into(),
+        owner: "owner1".into(),
+    };
+    assert!(!access.paused());
+    access.pause().unwrap();
+    assert!(access.paused());
+    assert!(
+        d.worker_setup(&s).unwrap().dispatch_paused,
+        "a new worker starts paused"
+    );
+    let stranger = DesktopAccess {
+        store: d.clone(),
+        bot: "a-im-bot".into(),
+        owner: "someone-else".into(),
+    };
+    d.set_dispatch_paused(false).unwrap();
+    assert!(
+        stranger.pause().is_err(),
+        "an older pairing never pauses this one"
+    );
+    assert!(!access.paused());
+    assert!(stranger.paused(), "not our pairing: treated as paused");
+}
+
+#[test]
+fn concurrent_changes_never_overwrite_each_other() {
+    let (_t, d, _s, _) = paired();
+    let threads: Vec<_> = (0..4)
+        .map(|i| {
+            let d = d.clone();
+            std::thread::spawn(move || {
+                for n in 0..25 {
+                    let result = match i {
+                        0 => d.set_dispatch_paused(true),
+                        1 => d.set_mac_label(Some(&format!("mac{n}"))),
+                        2 => d.set_phone_english(n % 2 == 0),
+                        _ => d.set_flags(None, Some(n % 2 == 1)),
+                    };
+                    result.unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let meta = d.load().unwrap();
+    assert!(
+        meta.dispatch_paused,
+        "the pause was not lost to another writer"
+    );
+    assert_eq!(meta.mac_label.as_deref(), Some("mac24"));
+    assert!(meta.phone_english, "each writer's last value stays");
+    assert!(!meta.keep_awake);
+}
+
+/// A grant saved by 0.9.0 has no Codex account. It stays visible for
+/// review but cannot be used, and while it waits its status-only policy
+/// still narrows anything else that covers the same chat.
+#[test]
+fn an_earlier_grant_waits_for_review_and_keeps_its_restrictions() {
+    use crate::gateway::{Access, GrantRef};
+    let (_t, d, s, cwd) = paired();
+    let week = GrantOptions {
+        label: Some("旧的".into()),
+        expires_ms: Expiry::Week.until(platform::now_ms()),
+    };
+    d.add_grant("web", WEB, &cwd, false, &week, ACCOUNT)
+        .unwrap();
+    let mut meta = d.load().unwrap();
+    meta.grants[0].codex_account = None;
+    d.save(&meta).unwrap();
+    let pending = d.load().unwrap().grants[0].clone();
+    assert!(pending.needs_review());
+
+    let access = DesktopAccess {
+        store: d.clone(),
+        bot: "a-im-bot".into(),
+        owner: "owner1".into(),
+    };
+    let web = GrantRef {
+        alias: "web",
+        id: Some(WEB),
+        replies: false,
+    };
+    assert!(
+        !access.granted(web),
+        "a pending record alone allows nothing"
+    );
+    let setup = d.worker_setup(&s).unwrap();
+    assert!(setup.routes.iter().all(|r| r.alias != "web"));
+    assert_eq!(setup.status_only, vec![WEB.to_owned()]);
+
+    // Only the exact record the owner reviewed can be confirmed.
+    for changed in [
+        Grant {
+            allow_text_reply: true,
+            ..pending.clone()
+        },
+        Grant {
+            expires_ms: None,
+            ..pending.clone()
+        },
+        Grant {
+            cwd: "/".into(),
+            ..pending.clone()
+        },
+        Grant {
+            owner_tag: checkpoint::owner_tag("a-im-bot", "someone-else"),
+            ..pending.clone()
+        },
+    ] {
+        assert!(d.confirm_grant(&changed, ACCOUNT).is_err());
+    }
+    assert!(d.confirm_grant(&pending, "not-an-account").is_err());
+    assert!(d.load().unwrap().grants[0].needs_review());
+
+    d.confirm_grant(&pending, ACCOUNT).unwrap();
+    let confirmed = d.load().unwrap().grants[0].clone();
+    assert_eq!(confirmed.codex_account.as_deref(), Some(ACCOUNT));
+    assert_eq!(confirmed.label, pending.label);
+    assert_eq!(confirmed.expires_ms, pending.expires_ms);
+    assert!(access.granted(web));
+    let route = d.worker_setup(&s).unwrap();
+    let route = route.routes.iter().find(|r| r.alias == "web").unwrap();
+    assert_eq!(route.codex_account.as_deref(), Some(ACCOUNT));
+    assert!(!route.allow_text_reply);
+    assert!(
+        d.confirm_grant(&pending, ACCOUNT).is_err(),
+        "a confirmed grant is not reviewed again"
+    );
+}
+
+/// A view reads desktop.json once and answers like `granted` for that
+/// read; another pairing's settings grant nothing.
+#[test]
+fn a_view_answers_from_one_read_of_the_settings() {
+    use crate::gateway::{Access, GrantRef};
+    let (_t, d, s, cwd) = paired();
+    d.add_grant("web", WEB, &cwd, false, &GrantOptions::default(), ACCOUNT)
+        .unwrap();
+    let access = DesktopAccess {
+        store: d.clone(),
+        bot: "a-im-bot".into(),
+        owner: "owner1".into(),
+    };
+    let web = |replies| GrantRef {
+        alias: "web",
+        id: Some(WEB),
+        replies,
+    };
+    let view = access.view();
+    assert!(view.granted(web(false)));
+    assert!(!view.granted(web(true)), "status only");
+    d.revoke_grant("web").unwrap();
+    assert!(view.granted(web(false)), "the view keeps its one read");
+    assert!(!access.granted(web(false)));
+    assert!(!access.view().granted(web(false)));
+    d.forget(&s).unwrap();
+    assert!(!access.view().granted(GrantRef {
+        alias: SAFE_ALIAS,
+        id: None,
+        replies: true,
+    }));
 }
