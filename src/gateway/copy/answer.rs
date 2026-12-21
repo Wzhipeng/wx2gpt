@@ -26,7 +26,7 @@ impl Source {
                 "The answer may contain a credential, so it was not sent. Read it in Codex.",
             ),
             Source::Dot => lang.pick(
-                "回复里可能有密钥，没有发回。请在小点里查看。",
+                "回复里可能有密钥，没有发回。请在 Dot 里查看。",
                 "The reply may contain a credential, so it was not sent. Read it in Dot.",
             ),
         }
@@ -39,7 +39,7 @@ impl Source {
                 "(Shortened. Read the full answer in Codex.)",
             ),
             Source::Dot => lang.pick(
-                "（后面还有内容，请在小点里查看全文。）",
+                "（后面还有内容，请在 Dot 里查看全文。）",
                 "(Shortened. Read the full reply in Dot.)",
             ),
         }

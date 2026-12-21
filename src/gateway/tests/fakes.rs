@@ -213,6 +213,17 @@ impl Runner for Codex {
 }
 
 /// The safe chat (default) and one granted conversation nicknamed 支付.
+/// How a [`Rig`] is set up; the default shares only 安全聊天 and 支付.
+#[derive(Default)]
+struct Options<'a> {
+    status_only: Vec<String>,
+    projects: Vec<ProjectRoute>,
+    since: u64,
+    tools: Option<ToolPolicy>,
+    results_cwd: Option<&'a str>,
+    dot: bool,
+}
+
 pub struct Rig {
     pub gateway: Arc<Gateway>,
     pub phone: Arc<Phone>,
@@ -250,30 +261,45 @@ impl Rig {
 
     /// A rig whose default chat refuses text written before `since` ms.
     pub fn with_since(since: u64) -> Rig {
-        Rig::build(Vec::new(), Vec::new(), since, None, None)
+        Rig::build(Options {
+            since,
+            ..Options::default()
+        })
     }
 
     /// 支付 returns changes and files, its folder being `cwd`.
     pub fn with_results(cwd: &str) -> Rig {
-        Rig::build(Vec::new(), Vec::new(), 0, None, Some(cwd))
+        Rig::build(Options {
+            results_cwd: Some(cwd),
+            ..Options::default()
+        })
     }
 
     /// A desktop rig whose default chat is the internal route
     /// [`INTERNAL_DEFAULT`] with tools, as a paired Mac sets up.
     pub fn with_default_chat(since: u64) -> Rig {
-        Rig::build(Vec::new(), Vec::new(), since, Some(ToolPolicy::Mac), None)
+        Rig::build(Options {
+            since,
+            tools: Some(ToolPolicy::Mac),
+            ..Options::default()
+        })
     }
 
     /// A desktop rig whose default chat follows Codex with approvals on
     /// the phone turned on.
     pub fn with_phone_approvals() -> Rig {
-        Rig::build(
-            Vec::new(),
-            Vec::new(),
-            0,
-            Some(ToolPolicy::FollowCodex),
-            None,
-        )
+        Rig::build(Options {
+            tools: Some(ToolPolicy::FollowCodex),
+            ..Options::default()
+        })
+    }
+
+    /// Dot is turned on (local only, nothing is connected).
+    pub fn with_dot() -> Rig {
+        Rig::build(Options {
+            dot: true,
+            ..Options::default()
+        })
     }
 
     /// Also shares the project 商城.
@@ -284,10 +310,9 @@ impl Rig {
     /// Shares 商城, with some of its chats restricted to status only by a
     /// single grant that cannot be used itself (one waiting for review).
     pub fn with_project_status_only(threads: &[&str]) -> Rig {
-        let status_only = threads.iter().map(|t| t.to_string()).collect();
-        Rig::build(
-            status_only,
-            vec![ProjectRoute {
+        Rig::build(Options {
+            status_only: threads.iter().map(|t| t.to_string()).collect(),
+            projects: vec![ProjectRoute {
                 deliver_results: false,
                 alias: "shop".into(),
                 project_id: SHOP_PROJECT.into(),
@@ -297,19 +322,19 @@ impl Rig {
                 allow_text_reply: true,
                 codex_account: "acct".into(),
             }],
-            0,
-            None,
-            None,
-        )
+            ..Options::default()
+        })
     }
 
-    fn build(
-        status_only: Vec<String>,
-        projects: Vec<ProjectRoute>,
-        since: u64,
-        tools: Option<ToolPolicy>,
-        results_cwd: Option<&str>,
-    ) -> Rig {
+    fn build(options: Options) -> Rig {
+        let Options {
+            status_only,
+            projects,
+            since,
+            tools,
+            results_cwd,
+            dot,
+        } = options;
         let phone = Arc::new(Phone {
             sent: Mutex::new(Vec::new()),
             delivery: Mutex::new(Delivery::Confirmed),
@@ -352,7 +377,7 @@ impl Rig {
             phone: PhoneLanguage::Chinese,
             timing: Timing::default(),
             dot_events: None,
-            dot_enabled: false,
+            dot_enabled: dot,
             dot_excerpts: false,
             notify: None,
             access: access.clone(),

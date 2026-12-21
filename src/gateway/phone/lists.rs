@@ -107,7 +107,7 @@ impl Gateway {
                 ),
             }),
             Some((label, Err(PinError::NotPinnable))) => Message::head(label)
-                .line(self.t("小点消息不能收藏。", "Dot messages cannot be favorites.")),
+                .line(self.t("Dot 消息不能收藏。", "Dot messages cannot be favorites.")),
         };
         self.say(context, &msg);
     }
@@ -214,7 +214,8 @@ impl Gateway {
             entries.push(self.thread_entry(&t));
         }
         if self.dot.is_some() || self.events.is_some() {
-            entries.push(Entry::new(["小点", "dot"], Item::DotPrompt));
+            // "小点" is Dot's former name, still found but never shown.
+            entries.push(Entry::new(["Dot", "小点"], Item::DotPrompt));
         }
         let view = self.access.view();
         entries.retain(|e| self.item_granted_in(&*view, &e.item));

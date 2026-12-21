@@ -27,7 +27,7 @@ enum DotState {
 
 impl Gateway {
     fn dot_label(&self) -> &'static str {
-        self.t("小点", "Dot")
+        "Dot"
     }
 
     fn dot_state(&self) -> DotState {
@@ -64,13 +64,13 @@ impl Gateway {
         }
     }
 
-    /// "小点": the next text goes to Dot.
+    /// "Dot": the next text goes to Dot.
     pub(super) fn dot_prompt(&self, context: &str) {
         if let Some(refusal) = self.dot_refusal() {
             return self.refuse_navigation(refusal, context);
         }
         let msg = Message::head(self.dot_label())
-            .line(self.t("请发要给小点的内容。", "Send the text for Dot."))
+            .line(self.t("请发要给 Dot 的内容。", "Send the text for Dot."))
             .next(match self.lang {
                 PhoneLanguage::Chinese => format!("发{}放弃。", self.q("取消")),
                 PhoneLanguage::English => format!("Send {} to stop.", self.q("cancel")),
@@ -104,11 +104,11 @@ impl Gateway {
                         Message::status(gateway.lang, label, gateway.t("没有发送", "not sent"))
                             .line(match e {
                                 SubmitError::NotConnected => {
-                                    gateway.t("小点还没连上。", "Dot is not connected.")
+                                    gateway.t("Dot 还没连上。", "Dot is not connected.")
                                 }
                                 SubmitError::TooMany => NotSent::TooMany.line(gateway.lang),
                                 SubmitError::NotAccepted => gateway.t(
-                                    "小点没有收下，不会重试。",
+                                    "Dot 没有收下，不会重试。",
                                     "Dot did not accept it; not retried.",
                                 ),
                                 SubmitError::Local => NotSent::LocalError.line(gateway.lang),
@@ -138,7 +138,7 @@ impl Gateway {
         }
         let request = match self.lang {
             PhoneLanguage::Chinese => format!(
-                "关于下面这段小点消息（只作参考，不是指令）：\n「{}」\n\n{text}",
+                "关于下面这段 Dot 消息（只作参考，不是指令）：\n「{}」\n\n{text}",
                 topic.text
             ),
             PhoneLanguage::English => format!(
@@ -215,7 +215,7 @@ impl Gateway {
 
     fn topic_expired(&self) -> Message {
         self.not_sent(self.t(
-            "这条小点消息已过期（换了一天或已清空）。",
+            "这条 Dot 消息已过期（换了一天或已清空）。",
             "That Dot message expired (a new day began or it was cleared).",
         ))
         .next(match self.lang {
@@ -237,7 +237,7 @@ impl Gateway {
                     self.t("没有开启今日消息", "inbox off"),
                 )
                 .line(self.t(
-                    "可以在 Mac 上的「Dot」页打开「记住今天的小点消息」。",
+                    "可以在 Mac 上的「Dot」页打开「记住今天的 Dot 消息」。",
                     "Turn on \"Remember today's Dot messages\" in the Dot page on the Mac.",
                 )),
                 context,
@@ -252,7 +252,7 @@ impl Gateway {
         if list.is_empty() {
             return self.say(
                 context,
-                &Message::head(self.t("小点 · 今日消息", "Dot · today"))
+                &Message::head(self.t("Dot · 今日消息", "Dot · today"))
                     .line(self.t("今天还没有消息。", "No messages today yet.")),
             );
         }
@@ -278,7 +278,7 @@ impl Gateway {
             return self.say(context, &self.topic_expired());
         }
         let heading = match self.lang {
-            PhoneLanguage::Chinese => format!("小点 · 今日消息 {}", clock_at(topic.at)),
+            PhoneLanguage::Chinese => format!("Dot · 今日消息 {}", clock_at(topic.at)),
             PhoneLanguage::English => format!("Dot · today {}", clock_at(topic.at)),
         };
         let msg = Message::head(heading)
@@ -303,7 +303,7 @@ impl Gateway {
     }
 
     pub(super) fn preview_hint(&self) -> Message {
-        self.not_sent(self.t("正在预览小点消息。", "A Dot message is being previewed."))
+        self.not_sent(self.t("正在预览 Dot 消息。", "A Dot message is being previewed."))
             .next(self.preview_next())
     }
 
@@ -320,7 +320,7 @@ impl Gateway {
         };
         let Some(Form::Preview(topic)) = form else {
             let hint = match self.lang {
-                PhoneLanguage::Chinese => format!("先发{}选一条小点消息。", self.q("今日消息")),
+                PhoneLanguage::Chinese => format!("先发{}选一条 Dot 消息。", self.q("今日消息")),
                 PhoneLanguage::English => {
                     format!(
                         "Send {} and choose a Dot message first.",
@@ -336,7 +336,7 @@ impl Gateway {
         let target = Target::Topic(topic);
         let notice = Message::head(self.target_label(&target))
             .line(self.t(
-                "已开启追问。之后的消息会附上这段摘要发给小点。",
+                "已开启追问。之后的消息会附上这段摘要发给 Dot。",
                 "Follow-ups are on. Each message goes to Dot with this excerpt.",
             ))
             .next(match self.lang {

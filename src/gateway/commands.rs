@@ -26,7 +26,7 @@ pub fn help(template: &str, idle_minutes: u32) -> String {
 }
 
 pub const DOT_HELP: &str = "/dot TEXT - send one message to Dot; Dot can answer once";
-pub const DOT_HELP_ZH: &str = "/dot 内容 - 发一条给小点，小点可回复一次";
+pub const DOT_HELP_ZH: &str = "/dot 内容 - 发一条给 Dot，Dot 可回复一次";
 
 /// A known command written the wrong way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

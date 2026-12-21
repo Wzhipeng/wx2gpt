@@ -164,7 +164,7 @@ fn any_saved_access_change_stops_every_send_until_reconnect() {
     for word in ["状态", "任务", "切换", "检查", "你好"] {
         rig.send(word);
     }
-    rig.gateway.deliver_dot_reply("ctx", "小点回复");
+    rig.gateway.deliver_dot_reply("ctx", "Dot 回复");
     assert_eq!(rig.mark(), mark, "{:#?}", rig.sent());
     assert!(rig.stale());
     assert_eq!(rig.codex.jobs().len(), 1);
@@ -343,10 +343,31 @@ fn status_only_conversations_still_say_the_task_finished() {
 fn dot_replies_follow_pause() {
     let rig = Rig::new();
     rig.gateway.deliver_dot_reply("ctx", "发布提醒：周五上线");
-    assert_eq!(rig.last(), "小点　回复\n\n发布提醒：周五上线");
+    assert_eq!(rig.last(), "Dot　回复\n\n发布提醒：周五上线");
     rig.send("暂停");
     rig.gateway.deliver_dot_reply("ctx", "第二条提醒");
-    assert_eq!(rig.last(), "小点　回复\n转发已暂停，回复没有发回。");
+    assert_eq!(rig.last(), "Dot　回复\n转发已暂停，回复没有发回。");
+}
+
+#[test]
+fn dot_is_named_dot_and_former_names_still_reach_it() {
+    for word in ["Dot", "dot", "小点"] {
+        let rig = Rig::with_dot();
+        select_web(&rig);
+        rig.send(word);
+        assert!(
+            rig.last().contains("请发要给 Dot 的内容。"),
+            "{word}: {}",
+            rig.last()
+        );
+        rig.send("帮助");
+        assert!(rig.last().contains("Dot"), "{}", rig.last());
+    }
+    let rig = Rig::with_dot();
+    rig.gateway.deliver_dot_reply("ctx", "发布提醒：周五上线");
+    for text in rig.sent() {
+        assert!(!text.contains("小点"), "{text}");
+    }
 }
 
 #[test]
@@ -357,6 +378,7 @@ fn a_navigation_word_that_fails_pauses_instead_of_misrouting() {
         "切到",
         "切换到",
         "切到 不存在",
+        "Dot",
         "小点",
         "今日消息",
         "追问",

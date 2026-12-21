@@ -427,7 +427,7 @@ impl Gateway {
                 }),
         );
         if self.dot.is_some() || self.events.is_some() {
-            rows.push(format!("{} (/dot)", self.t("小点", "Dot")));
+            rows.push("Dot (/dot)".to_owned());
         }
         let msg = Message::head(self.t("可用的会话", "Routes"));
         if rows.is_empty() {

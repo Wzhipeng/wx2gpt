@@ -40,7 +40,7 @@ WeChat replies in English** for English. Both sets of words always work.
 拒绝 CODE | deny CODE        decline it
 ```
 
-With Dot turned on: `小点` (`dot`) sends the next message to Dot; `今日消息`
+With Dot turned on: `Dot` (any case) sends the next message to Dot; `今日消息`
 (`dot inbox`) lists today's Dot replies if **Remember today's Dot messages** is
 on; a number previews one; `追问` (`follow up`) then asks about it.
 
@@ -119,7 +119,7 @@ are never reused between overlapping menus.
 While you are choosing, and after any navigation word that fails (an unknown
 name, Dot off, nothing to follow up), forwarding is paused: plain text is
 not sent anywhere until you choose, cancel or exit. A one-message choice
-(`只问`, `小点`) returns to the previous chat afterwards, if it is still
+(`只问`, `Dot`) returns to the previous chat afterwards, if it is still
 shared.
 
 `暂停` stops every new request, Dot message and result body until you click

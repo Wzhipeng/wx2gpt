@@ -19,7 +19,7 @@ impl Gateway {
                 self.t("项目", "Project"),
                 self.project_label(alias)
             ),
-            Item::DotPrompt => self.t("小点", "Dot").to_owned(),
+            Item::DotPrompt => "Dot".to_owned(),
             Item::Task(id) => lock(&self.tasks)
                 .get(*id)
                 .map_or_else(String::new, |t| t.label.clone()),
@@ -192,10 +192,10 @@ impl Gateway {
     ) -> String {
         let head = match since {
             Some(s) => match self.lang {
-                PhoneLanguage::Chinese => format!("小点 · 今日消息（{} 起）", clock_at(s)),
+                PhoneLanguage::Chinese => format!("Dot · 今日消息（{} 起）", clock_at(s)),
                 PhoneLanguage::English => format!("Dot · today (since {})", clock_at(s)),
             },
-            None => self.t("小点 · 今日消息", "Dot · today").to_owned(),
+            None => self.t("Dot · 今日消息", "Dot · today").to_owned(),
         };
         let next = if snapshot.has_next() {
             match self.lang {
@@ -211,7 +211,7 @@ impl Gateway {
         };
         Message::head(head)
             .line(self.t(
-                "只含这台 Mac 今天转发过的小点回复。",
+                "只含这台 Mac 今天转发过的 Dot 回复。",
                 "Only Dot replies this Mac forwarded today.",
             ))
             .section(self.numbered(items))
@@ -430,14 +430,14 @@ impl Gateway {
         ];
         if self.dot.is_some() || self.events.is_some() {
             checking.push(row(
-                self.t("小点", "dot"),
-                self.t("发一条给小点", "one message to Dot"),
+                self.t("Dot", "dot"),
+                self.t("发一条给 Dot", "one message to Dot"),
             ));
         }
         if self.topics.is_some() {
             checking.push(row(
                 self.t("今日消息", "dot inbox"),
-                self.t("今天的小点消息", "today's Dot messages"),
+                self.t("今天的 Dot 消息", "today's Dot messages"),
             ));
         }
         let exit = match self.default_label() {

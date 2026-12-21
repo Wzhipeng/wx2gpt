@@ -179,7 +179,7 @@ fn credentials_are_withheld_in_the_phone_language() {
     // A Dot reply points back to Dot, not Codex.
     assert_eq!(
         answer_body(ZH, "密码：CASE77777", Source::Dot),
-        "回复里可能有密钥，没有发回。请在小点里查看。"
+        "回复里可能有密钥，没有发回。请在 Dot 里查看。"
     );
     assert_eq!(
         answer_body(ZH, "日志见/tmp/CASE55555/a.png，已生成。", Source::Codex),

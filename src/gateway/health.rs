@@ -46,7 +46,7 @@ impl Gateway {
                 Some(e) if !e.connected() => self.t("没连上", "not connected"),
                 _ => self.t("已连上", "connected"),
             };
-            rows.push(row(self.t("小点", "Dot"), dot));
+            rows.push(row("Dot", dot));
         }
         let notify = match &self.notify {
             Some(gate) if gate.allowed() => self.t("已开启", "on"),

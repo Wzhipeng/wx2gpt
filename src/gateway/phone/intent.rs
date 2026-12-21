@@ -119,9 +119,11 @@ const WORDS: &[(&[&str], Intent)] = &[
     (&["今日", "今天", "今日摘要", "today"], Intent::Today),
     (&["检查", "check"], Intent::Check),
     (&["暂停", "pause"], Intent::Pause),
-    (&["小点", "dot"], Intent::Dot),
+    // "小点" and "小点消息" are former names, kept only as input so that an
+    // old habit never reaches another target. Replies always say "Dot".
+    (&["dot", "小点"], Intent::Dot),
     (
-        &["今日消息", "小点消息", "dot inbox", "dot messages"],
+        &["今日消息", "dot inbox", "dot messages", "小点消息"],
         Intent::DotInbox,
     ),
     (&["追问", "follow up"], Intent::FollowUp),
@@ -275,6 +277,16 @@ mod tests {
         assert_eq!(parse("２"), Some(Intent::Number(2)));
         assert_eq!(parse("12。"), Some(Intent::Number(12)));
         assert_eq!(parse("1234"), None);
+    }
+
+    #[test]
+    fn dot_is_one_word_in_any_case_and_former_names_still_work() {
+        for word in ["Dot", "dot", "DOT", "Dot。", "小点"] {
+            assert_eq!(parse(word), Some(Intent::Dot), "{word}");
+        }
+        for word in ["今日消息", "Dot inbox", "dot messages", "小点消息"] {
+            assert_eq!(parse(word), Some(Intent::DotInbox), "{word}");
+        }
     }
 
     #[test]

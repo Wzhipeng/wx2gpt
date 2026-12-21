@@ -2,20 +2,26 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Put your Mac to work from WeChat.**
+**Pick up where you left off on your Mac, right from WeChat.**
 
-> “Rerun the failed tests. If any still fail, find out why.”
+wx2gpt connects WeChat to Codex, the AI assistant on your Mac. Say you’re on your way to meet a client, but your notes are back on your computer. Open WeChat and ask:
 
-Pick up a shared Codex conversation on your phone. Your Mac runs the task and reports back in WeChat. No remote desktop or ChatGPT mobile app needed.
+> **You** Check yesterday’s meeting notes. What did I promise to send the client this week?
+>
+> **Codex** A quote by Wednesday and a revised proposal by Friday.
 
-- **[Codex](#continue-a-project-conversation)** · Switch projects, check progress, and queue the next step while a task runs.
-- **[Dot](docs/usage/dot.md)** · Ask questions in WeChat and optionally keep excerpts of today’s replies for follow-ups. This experimental feature requires cloud setup.
-- **[Custom alerts](#send-mac-alerts-to-wechat)** · Get a WeChat message when a build fails, a backup stalls, or a service recovers.
-- **[Media](docs/usage/share.md)** · Use the Mac CLI to send selected images, audio, or video after you confirm on your phone.
+There’s no need to install ChatGPT on your phone or use a remote desktop. Your Mac can stay locked as long as it’s awake, online, and connected through wx2gpt.
+
+- **[Continue a conversation](#continue-a-project-conversation)** · Open a chat you shared from your Mac and ask “What was the budget for the second option?” You can also line up the next request while Codex is still working.
+- **[Get files back](#get-changes-and-files-back)** · Turn on file delivery and ask Codex to send a finished report or a screenshot to WeChat.
+- **[Get alerts](#send-mac-alerts-to-wechat)** · Connect your backup tool to wx2gpt and your Mac can message you if a backup fails.
+- **[Chat with Dot](docs/usage/dot.md)** · Ask Dot a question in WeChat. Turn on today’s message history to pick a reply and follow up. This experimental feature requires cloud setup.
+
+You can also [send photos, audio, and video from your Mac](docs/usage/share.md) after confirming on your phone.
 
 ## Install
 
-**v0.9.6 · Apple silicon · macOS 13+**
+**v0.9.7 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.

@@ -85,12 +85,12 @@ impl Gateway {
         self.names.get(alias).unwrap_or(alias).to_owned()
     }
 
-    /// "商城 · 支付异常", "安全聊天" or "小点 · 发布提醒".
+    /// "商城 · 支付异常", "安全聊天" or "Dot · 发布提醒".
     pub(super) fn target_label(&self, target: &Target) -> String {
         match target {
             Target::Route(alias) => self.route_label(alias),
             Target::Thread(t) => format!("{} · {}", self.project_label(&t.project), t.title),
-            Target::Topic(topic) => format!("{} · {}", self.t("小点", "Dot"), topic.title),
+            Target::Topic(topic) => format!("Dot · {}", topic.title),
         }
     }
 
