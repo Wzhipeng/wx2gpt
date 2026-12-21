@@ -1,10 +1,12 @@
 use crate::platform;
 use base64::Engine;
 use serde_json::{json, Value};
-use std::io::Read;
 use std::time::Duration;
 
 pub const BASE: &str = "https://ilinkai.weixin.qq.com";
+const APP_ID: &str = "bot";
+/// The pinned iLink client version.
+const APP_VERSION: &str = "132106";
 
 /// Hardened HTTPS client: rustls with verification, HTTPS only, no
 /// redirects, no proxies, no automatic retries, no pooled reuse.
@@ -35,21 +37,17 @@ pub fn with_ilink_headers(
     Ok(req
         .header("AuthorizationType", "ilink_bot_token")
         .header("X-WECHAT-UIN", random_uin()?)
-        .header("iLink-App-Id", "bot")
-        .header("iLink-App-ClientVersion", "132106"))
+        .header("iLink-App-Id", APP_ID)
+        .header("iLink-App-ClientVersion", APP_VERSION))
 }
 
-/// Reads a successful JSON body of at most `limit` bytes.
-pub fn read_json_limited(resp: reqwest::blocking::Response, limit: u64) -> Option<Value> {
-    if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > limit) {
-        return None;
-    }
-    let mut buf = Vec::new();
-    resp.take(limit + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > limit {
-        return None;
-    }
-    serde_json::from_slice(&buf).ok()
+/// The app headers alone, for QR status polls: no authorization type, no
+/// UIN and no token.
+pub fn with_app_headers(
+    req: reqwest::blocking::RequestBuilder,
+) -> reqwest::blocking::RequestBuilder {
+    req.header("iLink-App-Id", APP_ID)
+        .header("iLink-App-ClientVersion", APP_VERSION)
 }
 
 pub(super) fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {

@@ -13,6 +13,6 @@ pub use macos::run;
 #[cfg(test)]
 pub use profile::BindingMeta;
 pub use profile::{
-    valid_label, Expiry, Grant, GrantOptions, NewProject, NotifyGate, NotifyPolicy, Profile,
-    ProfileStore, ProjectGrant, MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS,
+    valid_label, ChatMode, Expiry, Grant, GrantOptions, NewProject, NotifyGate, NotifyPolicy,
+    Profile, ProfileStore, ProjectGrant, MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS,
 };

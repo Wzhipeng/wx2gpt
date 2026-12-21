@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2::AnyThread;
 use objc2::{sel, DefinedClass, MainThreadOnly};
@@ -17,9 +17,12 @@ use objc2_app_kit::{
 use objc2_foundation::NSData;
 
 use crate::codex;
-use crate::desktop::Keychain;
+use crate::desktop::macos::settings::chat;
+use crate::desktop::{ChatMode, Keychain};
 use crate::platform::{self, lock};
-use crate::wechat::pairing::{self, Confirmed, Pairing, Status};
+use crate::wechat::pairing::{
+    self, Confirmed, Failure, Fetch, Flow, Pairing, Progress, Reason, Step,
+};
 
 use crate::desktop::macos::localization::say;
 use crate::desktop::macos::sheet::{Answer, Field, Intent, Invalid, Sheet, Tone};
@@ -33,21 +36,74 @@ const WINDOW: (f64, f64) = (400., 520.);
 #[derive(Clone)]
 enum PairingPhase {
     Starting,
-    Showing(String),
-    Scanned,
-    NetworkDelay,
-    NeedCode,
-    CodeRequested,
+    /// The code is on screen; `delayed` while WeChat is briefly unreachable.
+    Live {
+        qr: String,
+        progress: Progress,
+        delayed: bool,
+    },
+    /// The phone asks for a code; the window asks the owner once.
+    AskCode {
+        again: bool,
+    },
+    /// The code sheet is open.
+    CodeAsked,
     Confirmed(Confirmed),
-    Failed(&'static str),
-    Expired,
+    Failed(Failure),
     Done,
 }
 
 pub(in crate::desktop::macos) struct PairingState {
     phase: PairingPhase,
+    /// A typed code, held only until the pairing thread takes it.
     verify_code: Option<String>,
     cancel: bool,
+}
+
+/// One short sentence per stop, with the stage code people can report.
+fn failure_text(f: Failure) -> String {
+    let text = match f.reason {
+        Reason::Invalid => say(
+            "WeChat sent a reply wx2gpt cannot use.",
+            "微信返回了无法识别的结果。",
+        ),
+        Reason::Expired => say(
+            "This code expired. Get a new QR code.",
+            "二维码已过期，请刷新。",
+        ),
+        Reason::Blocked => say(
+            "Too many codes. Try again later.",
+            "验证码尝试过多，请稍后再试。",
+        ),
+        Reason::AlreadyBound => say(
+            "This WeChat is already linked to a bot. Nothing was changed.",
+            "该微信已绑定机器人，未做更改。",
+        ),
+        Reason::Region => say(
+            "This account uses a WeChat server wx2gpt does not support.",
+            "该账号使用的微信服务器暂不支持。",
+        ),
+        Reason::Unreachable => say(
+            "Cannot reach WeChat. Check the network and retry.",
+            "连不上微信，请检查网络后重试。",
+        ),
+        Reason::Rejected => say(
+            "WeChat refused the request. Try a new QR code.",
+            "微信拒绝了请求，请刷新二维码。",
+        ),
+    };
+    format!("{text}\n{} {}", say("Code", "代码"), f.stage)
+}
+
+fn progress_text(progress: Progress) -> &'static str {
+    match progress {
+        Progress::Waiting => "Scan with WeChat, then confirm on the phone. Expires in 5 minutes.",
+        Progress::Scanned => "Scanned. Confirm on your phone...",
+        Progress::NeedCode { .. } | Progress::Verifying => say(
+            "Code sent. Waiting for your phone…",
+            "验证码已发送，等待手机确认…",
+        ),
+    }
 }
 
 fn placeholder(image: &NSImageView, name: &str, color: &NSColor) {
@@ -60,80 +116,78 @@ fn placeholder(image: &NSImageView, name: &str, color: &NSColor) {
     image.setImage(icon.as_deref());
 }
 
+/// Polls one QR until it is confirmed, fails or runs out of time. Every
+/// write checks `cancel`, so a stopped attempt never touches a newer one.
 fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
-    let set = |p: PairingPhase| lock(&shared).phase = p;
-    let client = match Pairing::new() {
-        Ok(c) => c,
-        Err(e) => return set(PairingPhase::Failed(e)),
+    let set = |p: PairingPhase| {
+        let mut s = lock(&shared);
+        if !s.cancel {
+            s.phase = p;
+        }
+    };
+    let cancelled = || lock(&shared).cancel;
+    let fail = |reason| set(PairingPhase::Failed(Failure::new(reason, "QR-START")));
+    let Ok(client) = Pairing::new() else {
+        return fail(Reason::Rejected);
     };
     let qr = match client.start() {
         Ok(q) => q,
-        Err(e) => return set(PairingPhase::Failed(e)),
+        Err(Fetch::Rejected) => return fail(Reason::Rejected),
+        Err(_) => return fail(Reason::Unreachable),
     };
-    set(PairingPhase::Showing(qr.content.clone()));
-    let created = std::time::SystemTime::now();
-    let fresh = || created.elapsed().is_ok_and(|age| age < pairing::QR_TTL);
+    let created = Instant::now();
+    let fresh = || created.elapsed() < pairing::QR_TTL;
+    let live = |progress, delayed| PairingPhase::Live {
+        qr: qr.content.clone(),
+        progress,
+        delayed,
+    };
+    let mut flow = Flow::new();
     let mut code: Option<String> = None;
-    let mut backoff = Duration::from_secs(1);
-    while fresh() {
-        if lock(&shared).cancel {
-            return;
-        }
-        let status = client.status(&qr.qrcode, code.take().as_deref());
+    set(live(Progress::Waiting, false));
+    while fresh() && !cancelled() {
+        let reply = client.status(flow.host(), &qr.qrcode, code.take().as_deref());
         if !fresh() {
-            return set(PairingPhase::Expired);
+            break;
         }
-        match status {
-            Ok(Status::Wait) => {
-                if matches!(lock(&shared).phase, PairingPhase::NetworkDelay) {
-                    set(PairingPhase::Showing(qr.content.clone()));
-                }
+        match flow.handle(reply) {
+            Step::Poll(progress) => {
+                set(live(progress, false));
+                // Some servers answer at once instead of long-polling.
+                thread::sleep(Duration::from_millis(600));
             }
-            Ok(Status::Scanned) => set(PairingPhase::Scanned),
-            Ok(Status::NeedVerifyCode) => {
-                set(PairingPhase::NeedCode);
-                loop {
-                    thread::sleep(Duration::from_millis(200));
-                    let mut s = lock(&shared);
-                    if s.cancel {
-                        return;
-                    }
-                    if !fresh() {
-                        s.phase = PairingPhase::Expired;
-                        return;
-                    }
-                    if let Some(c) = s.verify_code.take() {
-                        code = Some(c);
-                        s.phase = PairingPhase::Scanned;
-                        break;
-                    }
-                }
+            Step::Delay(wait) => {
+                set(live(flow.progress(), true));
+                thread::sleep(wait);
             }
-            Ok(Status::VerifyBlocked) => {
-                return set(PairingPhase::Failed(
-                    "Verification is blocked for now. Try again later.",
-                ))
+            Step::AskCode { again } => {
+                set(PairingPhase::AskCode { again });
+                let Some(typed) = wait_for_code(&shared, &fresh) else {
+                    break;
+                };
+                code = flow.send_code(&typed);
+                set(live(flow.progress(), false));
             }
-            Ok(Status::Expired) => return set(PairingPhase::Expired),
-            Ok(Status::Redirected) => {
-                return set(PairingPhase::Failed(
-                    "WeChat asked for a redirect, which wx2gpt does not follow.",
-                ))
-            }
-            Ok(Status::Confirmed(c)) => return set(PairingPhase::Confirmed(c)),
-            Err("could not reach WeChat") => {
-                set(PairingPhase::NetworkDelay);
-                thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_secs(10));
-                continue;
-            }
-            Err(e) => return set(PairingPhase::Failed(e)),
+            Step::Done(c) => return set(PairingPhase::Confirmed(c)),
+            Step::Fail(f) => return set(PairingPhase::Failed(f)),
         }
-        backoff = Duration::from_secs(1);
-        // Some servers return a wait state immediately instead of long-polling.
-        thread::sleep(Duration::from_millis(600));
     }
-    set(PairingPhase::Expired);
+    set(PairingPhase::Failed(flow.out_of_time()));
+}
+
+/// The code the owner typed, or `None` if pairing was cancelled or time ran
+/// out first.
+fn wait_for_code(shared: &Mutex<PairingState>, fresh: &dyn Fn() -> bool) -> Option<String> {
+    loop {
+        thread::sleep(Duration::from_millis(200));
+        let mut s = lock(shared);
+        if s.cancel || !fresh() {
+            return None;
+        }
+        if let Some(c) = s.verify_code.take() {
+            return Some(c);
+        }
+    }
 }
 
 impl Controller {
@@ -181,15 +235,20 @@ impl Controller {
         )
         .safe(say("Cancel", "取消"))
         .primary(say("Import Pairing", "导入绑定"), Intent::Grant);
-        if self.show(sheet) != Answer::Primary {
+        let sheet = chat::with_chat_choice(sheet, ChatMode::NEW_PAIRING);
+        let (answer, mode) = self.form(sheet, |v| Ok(chat::chosen(v, 0)));
+        let (Answer::Primary, Some(mode)) = (answer, mode) else {
             return;
-        }
+        };
         let result = crate::wechat::load_account().and_then(|account| {
             let tag = crate::wechat::checkpoint::account_tag(&account.bot);
             let _lock = crate::platform::private_fs::BindingLock::acquire(&tag)?;
-            self.core()
-                .desktop
-                .save_binding(&Keychain, &account.into_pairing(), platform::now_ms())
+            self.core().desktop.save_binding(
+                &Keychain,
+                &account.into_pairing(),
+                mode,
+                platform::now_ms(),
+            )
         });
         match result {
             Ok(()) => self.start_worker(),
@@ -356,9 +415,9 @@ impl Controller {
             return;
         }
         let phase = lock(&shared).phase.clone();
-        if matches!(phase, PairingPhase::Expired | PairingPhase::Failed(_)) {
+        if let PairingPhase::Failed(f) = phase {
             if let Some(view) = self.ivars().pair_image.borrow().as_ref() {
-                let symbol = if matches!(phase, PairingPhase::Expired) {
+                let symbol = if f.reason == Reason::Expired {
                     "clock.arrow.circlepath"
                 } else {
                     "exclamationmark.triangle"
@@ -368,15 +427,20 @@ impl Controller {
             *self.ivars().shown_qr.borrow_mut() = None;
         }
         if let Some(retry) = self.ivars().retry.borrow().as_ref() {
+            // Always available once a code exists, also when stuck after a
+            // scan: it stops this attempt and shows a new code.
             retry.setEnabled(matches!(
                 phase,
-                PairingPhase::Failed(_)
-                    | PairingPhase::Expired
-                    | PairingPhase::NetworkDelay
-                    | PairingPhase::Showing(_)
+                PairingPhase::Failed(_) | PairingPhase::Live { .. }
             ));
-            // A failure retries the connection; otherwise a new code helps.
-            let title = if matches!(phase, PairingPhase::Failed(_) | PairingPhase::NetworkDelay) {
+            let connection = match phase {
+                PairingPhase::Failed(f) => {
+                    matches!(f.reason, Reason::Unreachable | Reason::Rejected)
+                }
+                PairingPhase::Live { delayed, .. } => delayed,
+                _ => false,
+            };
+            let title = if connection {
                 say("Retry Connection", "重试连接")
             } else {
                 say("New QR code", "刷新二维码")
@@ -386,46 +450,54 @@ impl Controller {
             }
         }
         match phase {
-            PairingPhase::NetworkDelay => {
-                self.set_pair_label("WeChat is unreachable. Retrying; check the network.")
-            }
             PairingPhase::Starting => self.set_pair_label("Contacting WeChat..."),
-            PairingPhase::Showing(content) => {
-                if !self.show_qr(&content) {
+            PairingPhase::Live {
+                qr,
+                progress,
+                delayed,
+            } => {
+                if !self.show_qr(&qr) {
                     return;
                 }
-                self.set_pair_label(
-                    "Scan with WeChat, then confirm on the phone. Expires in 5 minutes.",
-                );
+                let text = tr(progress_text(progress));
+                if delayed {
+                    let slow = say("Connection is slow; retrying…", "网络不稳，正在重试…");
+                    self.set_pair_label(&format!("{text}\n{slow}"));
+                } else {
+                    self.set_pair_label(text);
+                }
             }
-            PairingPhase::Scanned => self.set_pair_label("Scanned. Confirm on your phone..."),
-            PairingPhase::CodeRequested => self.set_pair_label("Checking the verification code..."),
-            PairingPhase::NeedCode => {
-                lock(&shared).phase = PairingPhase::CodeRequested;
-                match self.ask_verify_code() {
+            PairingPhase::AskCode { again } => {
+                lock(&shared).phase = PairingPhase::CodeAsked;
+                match self.ask_verify_code(again) {
                     Some(code) => lock(&shared).verify_code = Some(code),
                     None => self.end_pairing(),
                 }
             }
+            PairingPhase::CodeAsked | PairingPhase::Done => {}
             PairingPhase::Confirmed(c) => {
                 lock(&shared).phase = PairingPhase::Done;
-                self.set_pair_label("Scanned. Confirm on your phone...");
+                self.set_pair_label(progress_text(Progress::Verifying));
                 self.confirm_and_save(c);
             }
-            PairingPhase::Failed(msg) => self.set_pair_label(msg),
-            PairingPhase::Expired => {
-                self.set_pair_label("This code expired. Select New QR code and scan again.")
-            }
-            PairingPhase::Done => {}
+            PairingPhase::Failed(f) => self.set_pair_label(&failure_text(f)),
         }
     }
 
-    fn ask_verify_code(&self) -> Option<String> {
-        let sheet = Sheet::new(say("Enter the verification code", "输入验证码"))
-            .subtitle(say(
+    fn ask_verify_code(&self, again: bool) -> Option<String> {
+        let subtitle = if again {
+            say(
+                "That code did not work, or WeChat asked again. Enter the new code.",
+                "验证码未通过或需重新输入，请输入新的验证码。",
+            )
+        } else {
+            say(
                 "Enter the code shown in WeChat on your phone.",
                 "输入手机微信显示的验证码。",
-            ))
+            )
+        };
+        let sheet = Sheet::new(say("Enter the verification code", "输入验证码"))
+            .subtitle(subtitle)
             .field(Field::secure(say("Verification code", "验证码")))
             .note(say("The code is not saved.", "验证码不会保存。"))
             .safe(say("Cancel Pairing", "取消绑定"))
@@ -456,32 +528,26 @@ impl Controller {
                     "只绑定你自己的微信账号",
                 ),
                 say(
-                    "Whoever controls it can use what you share here.",
-                    "控制该账号的人可使用你在本机共享的内容。",
+                    "Whoever controls it can direct Codex here, as far as the level below allows.",
+                    "控制该账号的人可在下方权限内指挥本机 Codex。",
                 ),
             )
-            .fact(
-                say("At first", "初始权限"),
-                say("A read-only chat, no tools", "只读聊天，不使用工具"),
-            )
-            .fact(
-                say("Codex chats", "Codex 会话"),
-                say("Private until you add them", "添加前保持私密"),
-            )
             .note(say(
-                "Unpair any time in Settings.",
-                "可随时在设置中解除绑定。",
+                "WeChat lists only the Codex chats you add. Unpair any time in Settings.",
+                "微信只列出你添加的 Codex 会话。可随时在设置中解除绑定。",
             ))
             .safe(say("Discard", "放弃"))
             .primary(say("Confirm Pairing", "确认绑定"), Intent::Grant);
-        if self.show(sheet) != Answer::Primary {
+        let sheet = chat::with_chat_choice(sheet, ChatMode::NEW_PAIRING);
+        let (answer, mode) = self.form(sheet, |v| Ok(chat::chosen(v, 0)));
+        let (Answer::Primary, Some(mode)) = (answer, mode) else {
             self.end_pairing();
             return;
-        }
+        };
         let saved = self
             .core()
             .desktop
-            .save_binding(&Keychain, &c, platform::now_ms());
+            .save_binding(&Keychain, &c, mode, platform::now_ms());
         drop(c);
         match saved {
             Ok(()) => {
@@ -533,8 +599,8 @@ impl Controller {
             "「菜单」"
         };
         let next = say(
-            "Once connected, send {} to ClawBot in WeChat.\nChats stay private until you share them.",
-            "连接后，在微信给 ClawBot 发{}。\n默认只读，未授权的会话不会共享。",
+            "Once connected, send {} to ClawBot in WeChat.\nIt lists only the Codex chats you add.",
+            "连接后，在微信给 ClawBot 发{}。\n微信只列出你添加的 Codex 会话。",
         )
         .replacen("{}", menu, 1);
         let text = wrapping(

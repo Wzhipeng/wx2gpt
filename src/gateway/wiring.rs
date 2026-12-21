@@ -59,6 +59,7 @@ impl Gateway {
             notify: setup.notify.clone(),
             children: Mutex::new(Vec::new()),
             default_alias: setup.default_alias.clone(),
+            default_since_ms: setup.default_since_ms,
             mac_label: setup.mac_label.clone(),
             phone: Mutex::new(PhoneState::default()),
             tasks: Mutex::new(TaskBook::new(

@@ -12,6 +12,9 @@ pub struct Account {
     pub owner: String,
     token: String,
     pub initial_cursor: String,
+    /// Validated origin for API calls; the fixed host unless pairing named
+    /// another trusted one.
+    base: String,
 }
 
 impl Account {
@@ -22,6 +25,7 @@ impl Account {
             bot: self.bot,
             owner: self.owner,
             token: self.token,
+            base: self.base,
         }
     }
 
@@ -47,7 +51,20 @@ impl Account {
             owner,
             token,
             initial_cursor,
+            base: BASE.to_owned(),
         })
+    }
+
+    /// The same binding talking to `base`, which must be a trusted origin;
+    /// anything else fails closed instead of falling back.
+    pub fn with_base(mut self, base: &str) -> Result<Account, &'static str> {
+        self.base = super::hosts::normalized_origin(base).ok_or("unexpected WeChat server")?;
+        Ok(self)
+    }
+
+    /// The origin API calls go to.
+    pub fn api_base(&self) -> &str {
+        &self.base
     }
 }
 

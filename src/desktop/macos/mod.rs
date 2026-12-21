@@ -68,6 +68,9 @@ pub struct Ivars {
     /// the grants behind the revoke buttons.
     ui: RefCell<window::Ui>,
     in_modal: Cell<bool>,
+    /// The startup steps wait for the first tick: a modal sheet before the
+    /// app has finished launching would keep it from ever finishing.
+    launch_pending: Cell<bool>,
     page: Cell<isize>,
     copied: RefCell<Option<window::CopiedButton>>,
     /// Inputs of the last full refresh, reused for resize relayouts.
@@ -238,6 +241,11 @@ define_class!(
             self.resume_forwarding();
         }
 
+        #[unsafe(method(editChatMode:))]
+        fn edit_chat_mode_action(&self, _sender: Option<&AnyObject>) {
+            self.edit_chat_mode();
+        }
+
         #[unsafe(method(editMacName:))]
         fn edit_mac_name_action(&self, _sender: Option<&AnyObject>) {
             self.edit_mac_name();
@@ -372,6 +380,7 @@ impl Controller {
             menu_sig: RefCell::new(String::new()),
             ui: RefCell::new(window::Ui::default()),
             in_modal: Cell::new(false),
+            launch_pending: Cell::new(true),
             page: Cell::new(window::PAGE_CONVERSATIONS),
             copied: RefCell::new(None),
             snapshot: RefCell::new(None),
@@ -561,9 +570,36 @@ impl Controller {
         self.refresh_menu(true);
     }
 
+    /// Once, after launch. A pairing from before 0.9.3 is asked its level
+    /// first; nothing connects until that is answered, and the answer (or
+    /// any other change meanwhile) is read back before starting.
+    fn finish_launch(&self) {
+        let asks = self
+            .meta()
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.needs_chat_choice());
+        if asks {
+            self.show_window();
+            self.offer_chat_choice();
+        }
+        // Auto-start only for a confirmed pairing with the persistent opt-in.
+        // A settings read error loads as unpaired, so it never connects.
+        let meta = self.meta();
+        if meta.binding.is_some() && meta.auto_start {
+            self.start_worker();
+        }
+        if !meta.auto_start || !login_enabled() {
+            self.show_window();
+        }
+    }
+
     fn on_tick(&self) {
         if self.ivars().in_modal.get() {
             return;
+        }
+        if self.ivars().launch_pending.replace(false) {
+            self.finish_launch();
         }
         // Recover a crashed worker once per minute. Manual stop, revocation
         // and failures to read settings or credentials never enter this path.
@@ -608,9 +644,6 @@ pub fn run() -> Result<(), String> {
             return Err(reason.to_owned());
         }
     };
-    // refresh_menu shows a recovery page on read errors. Never auto-connect then.
-    let meta = desktop.load().unwrap_or_default();
-
     let controller = Controller::new(
         mtm,
         AppState {
@@ -643,14 +676,7 @@ pub fn run() -> Result<(), String> {
     };
     unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
 
-    // Auto-start only for a confirmed pairing with the persistent opt-in.
-    if meta.binding.is_some() && meta.auto_start {
-        controller.start_worker();
-    }
-    if !meta.auto_start || !login_enabled() {
-        controller.show_window();
-    }
-
+    // Startup continues in `finish_launch`, on the first tick.
     app.run();
     drop(timer);
     drop(controller);

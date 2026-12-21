@@ -174,6 +174,9 @@ mod tests {
                 bot: "bot".into(),
                 owner: "owner".into(),
                 paired_ms: 1,
+                base: None,
+                chat: None,
+                chat_since_ms: 0,
             }),
             ..Profile::default()
         }

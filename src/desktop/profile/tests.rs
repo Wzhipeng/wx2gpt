@@ -31,6 +31,7 @@ fn confirmed(bot: &str, owner: &str) -> Confirmed {
         bot: bot.into(),
         owner: owner.into(),
         token: "tok.1".into(),
+        base: crate::wechat::DEFAULT_BASE.into(),
     }
 }
 
@@ -51,7 +52,7 @@ fn pairing_isolation_and_forget() {
         )
         .is_err());
 
-    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), ChatMode::ReadOnly, 1)
         .unwrap();
     assert_eq!(
         lock(&s.0).get("a-im-bot").map(String::as_str),
@@ -63,7 +64,7 @@ fn pairing_isolation_and_forget() {
 
     // No silent replacement.
     assert!(d
-        .save_binding(&s, &confirmed("b-im-bot", "owner2"), 2)
+        .save_binding(&s, &confirmed("b-im-bot", "owner2"), ChatMode::ReadOnly, 2)
         .is_err());
 
     let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
@@ -132,7 +133,7 @@ fn pairing_isolation_and_forget() {
     assert!(lock(&s.0).is_empty());
     assert!(!t.0.join(checkpoint::STATE_NAME).exists());
     assert_eq!(d.load().unwrap().binding, None);
-    d.save_binding(&s, &confirmed("b-im-bot", "owner2"), 3)
+    d.save_binding(&s, &confirmed("b-im-bot", "owner2"), ChatMode::ReadOnly, 3)
         .unwrap();
     let setup = d.worker_setup(&s).unwrap();
     assert_eq!(setup.routes.len(), 1);
@@ -143,7 +144,7 @@ fn grants_are_owner_bound() {
     let t = TempDir::new();
     let d = ProfileStore::at(&t.0).unwrap();
     let s = MemSecrets::default();
-    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), ChatMode::ReadOnly, 1)
         .unwrap();
     let mut meta = d.load().unwrap();
     let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
@@ -184,7 +185,7 @@ fn missing_token_fails_closed() {
     let t = TempDir::new();
     let d = ProfileStore::at(&t.0).unwrap();
     let s = MemSecrets::default();
-    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), ChatMode::ReadOnly, 1)
         .unwrap();
     lock(&s.0).clear();
     assert!(d.worker_setup(&s).is_err());
@@ -198,7 +199,12 @@ fn permissions_and_identity_changes_invalidate_the_worker() {
     let store = ProfileStore::at(&t.0).unwrap();
     let secrets = MemSecrets::default();
     store
-        .save_binding(&secrets, &confirmed("b-im-bot", "owner"), 10)
+        .save_binding(
+            &secrets,
+            &confirmed("b-im-bot", "owner"),
+            ChatMode::ReadOnly,
+            10,
+        )
         .unwrap();
     let before = store.load().unwrap();
     store.set_flags(Some(true), Some(true)).unwrap();
@@ -231,7 +237,12 @@ fn timing_preferences_are_validated_and_never_change_access() {
     let store = ProfileStore::at(&t.0).unwrap();
     let secrets = MemSecrets::default();
     store
-        .save_binding(&secrets, &confirmed("c-im-bot", "owner"), 10)
+        .save_binding(
+            &secrets,
+            &confirmed("c-im-bot", "owner"),
+            ChatMode::ReadOnly,
+            10,
+        )
         .unwrap();
     let before = store.load().unwrap();
     assert_eq!(before.timing, Timing::default());
@@ -271,7 +282,12 @@ fn old_profiles_and_out_of_range_timing_load() {
     let store = ProfileStore::at(&t.0).unwrap();
     let secrets = MemSecrets::default();
     store
-        .save_binding(&secrets, &confirmed("d-im-bot", "owner"), 10)
+        .save_binding(
+            &secrets,
+            &confirmed("d-im-bot", "owner"),
+            ChatMode::ReadOnly,
+            10,
+        )
         .unwrap();
     let raw = private_fs::read_private(&t.0.join(META_NAME), 1 << 20).unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
@@ -303,7 +319,12 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
     store.set_notifications(true).unwrap();
     assert!(!store.load().unwrap().notifications);
     store
-        .save_binding(&secrets, &confirmed("e-im-bot", "owner"), 10)
+        .save_binding(
+            &secrets,
+            &confirmed("e-im-bot", "owner"),
+            ChatMode::ReadOnly,
+            10,
+        )
         .unwrap();
     let before = store.load().unwrap();
     assert!(!before.notifications, "off after a new pairing");
@@ -330,7 +351,12 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
     assert!(!store.load().unwrap().notifications);
     assert!(store.notify_policy("e-im-bot", "owner").is_none());
     store
-        .save_binding(&secrets, &confirmed("e-im-bot", "owner"), 11)
+        .save_binding(
+            &secrets,
+            &confirmed("e-im-bot", "owner"),
+            ChatMode::ReadOnly,
+            11,
+        )
         .unwrap();
     assert!(!store.load().unwrap().notifications);
 }
@@ -341,7 +367,12 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
     let store = ProfileStore::at(&t.0).unwrap();
     let secrets = MemSecrets::default();
     store
-        .save_binding(&secrets, &confirmed("f-im-bot", "owner"), 10)
+        .save_binding(
+            &secrets,
+            &confirmed("f-im-bot", "owner"),
+            ChatMode::ReadOnly,
+            10,
+        )
         .unwrap();
     let (meta, setup) = store.worker_start(&secrets).unwrap();
     let b = meta.binding.unwrap();
@@ -378,11 +409,22 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
 
 const WEB: &str = "11111111-1111-4111-8111-111111111111";
 
+/// Access pinned to the binding saved now, as a worker starts with; another
+/// owner stands for an older or different pairing.
+fn access_for(d: &ProfileStore, owner: &str) -> DesktopAccess {
+    let mut binding = d.load().unwrap().binding.unwrap();
+    binding.owner = owner.into();
+    DesktopAccess {
+        store: d.clone(),
+        binding,
+    }
+}
+
 fn paired() -> (TempDir, ProfileStore, MemSecrets, String) {
     let t = TempDir::new();
     let d = ProfileStore::at(&t.0).unwrap();
     let s = MemSecrets::default();
-    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), 1)
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), ChatMode::ReadOnly, 1)
         .unwrap();
     let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
     (t, d, s, cwd)
@@ -439,11 +481,7 @@ fn desktop_access_rechecks_the_saved_grant_and_reply_policy() {
     let (_t, d, s, cwd) = paired();
     d.add_grant("web", WEB, &cwd, true, &GrantOptions::default(), ACCOUNT)
         .unwrap();
-    let access = DesktopAccess {
-        store: d.clone(),
-        bot: "a-im-bot".into(),
-        owner: "owner1".into(),
-    };
+    let access = access_for(&d, "owner1");
     let web = |replies| GrantRef {
         alias: "web",
         id: Some(WEB),
@@ -502,11 +540,7 @@ fn phone_preferences_are_saved_and_checked() {
 #[test]
 fn a_phone_pause_is_bound_to_its_pairing_and_survives_a_restart() {
     let (_t, d, s, _) = paired();
-    let access = DesktopAccess {
-        store: d.clone(),
-        bot: "a-im-bot".into(),
-        owner: "owner1".into(),
-    };
+    let access = access_for(&d, "owner1");
     assert!(!access.paused());
     access.pause().unwrap();
     assert!(access.paused());
@@ -514,11 +548,7 @@ fn a_phone_pause_is_bound_to_its_pairing_and_survives_a_restart() {
         d.worker_setup(&s).unwrap().dispatch_paused,
         "a new worker starts paused"
     );
-    let stranger = DesktopAccess {
-        store: d.clone(),
-        bot: "a-im-bot".into(),
-        owner: "someone-else".into(),
-    };
+    let stranger = access_for(&d, "someone-else");
     d.set_dispatch_paused(false).unwrap();
     assert!(
         stranger.pause().is_err(),
@@ -579,11 +609,7 @@ fn an_earlier_grant_waits_for_review_and_keeps_its_restrictions() {
     let pending = d.load().unwrap().grants[0].clone();
     assert!(pending.needs_review());
 
-    let access = DesktopAccess {
-        store: d.clone(),
-        bot: "a-im-bot".into(),
-        owner: "owner1".into(),
-    };
+    let access = access_for(&d, "owner1");
     let web = GrantRef {
         alias: "web",
         id: Some(WEB),
@@ -645,11 +671,7 @@ fn a_view_answers_from_one_read_of_the_settings() {
     let (_t, d, s, cwd) = paired();
     d.add_grant("web", WEB, &cwd, false, &GrantOptions::default(), ACCOUNT)
         .unwrap();
-    let access = DesktopAccess {
-        store: d.clone(),
-        bot: "a-im-bot".into(),
-        owner: "owner1".into(),
-    };
+    let access = access_for(&d, "owner1");
     let web = |replies| GrantRef {
         alias: "web",
         id: Some(WEB),
@@ -668,4 +690,235 @@ fn a_view_answers_from_one_read_of_the_settings() {
         id: None,
         replies: true,
     }));
+}
+
+#[test]
+fn a_confirmed_server_is_kept_and_rechecked_before_use() {
+    let t = TempDir::new();
+    let d = ProfileStore::at(&t.0).unwrap();
+    let s = MemSecrets::default();
+    let mut c = confirmed("a-im-bot", "owner1");
+    c.base = "https://idc-4.weixin.qq.com".into();
+    d.save_binding(&s, &c, ChatMode::ReadOnly, 1).unwrap();
+    let reopened = ProfileStore::at(&t.0).unwrap();
+    assert_eq!(
+        reopened.worker_setup(&s).unwrap().account.api_base(),
+        "https://idc-4.weixin.qq.com",
+        "kept across a restart"
+    );
+    // Tampered or corrupt: fails closed, never falls back to another server.
+    d.update(|m| {
+        m.binding.as_mut().unwrap().base = Some("https://evil.example".into());
+        Ok(())
+    })
+    .unwrap();
+    assert!(d.worker_setup(&s).is_err());
+    // Profiles from before 0.9.3 have no server and use the fixed one.
+    d.update(|m| {
+        m.binding.as_mut().unwrap().base = None;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        d.worker_setup(&s).unwrap().account.api_base(),
+        crate::wechat::DEFAULT_BASE
+    );
+    let old: BindingMeta =
+        serde_json::from_str(r#"{"bot":"a-im-bot","owner":"owner1","paired_ms":1}"#).unwrap();
+    assert_eq!(old.base, None);
+    // The fixed server is not written out, so older versions read the file.
+    let t2 = TempDir::new();
+    let d2 = ProfileStore::at(&t2.0).unwrap();
+    d2.save_binding(&s, &confirmed("b-im-bot", "owner2"), ChatMode::ReadOnly, 1)
+        .unwrap();
+    assert_eq!(d2.load().unwrap().binding.unwrap().base, None);
+}
+
+fn default_chat(mode: ChatMode, at: u64) -> (TempDir, ProfileStore, MemSecrets) {
+    let t = TempDir::new();
+    let d = ProfileStore::at(&t.0).unwrap();
+    let s = MemSecrets::default();
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), mode, at)
+        .unwrap();
+    (t, d, s)
+}
+
+fn chat_ref(id: Option<&str>) -> crate::gateway::GrantRef<'_> {
+    crate::gateway::GrantRef {
+        alias: DEFAULT_ALIAS,
+        id,
+        replies: true,
+    }
+}
+
+#[test]
+fn each_level_gives_its_own_default_route_and_safe_stays_read_only() {
+    for (mode, policy) in [
+        (ChatMode::Mac, Some(crate::codex::ToolPolicy::Mac)),
+        (
+            ChatMode::FollowCodex,
+            Some(crate::codex::ToolPolicy::FollowCodex),
+        ),
+        (
+            ChatMode::Workspace,
+            Some(crate::codex::ToolPolicy::Workspace),
+        ),
+        (ChatMode::ReadOnly, None),
+    ] {
+        let (_t, d, s) = default_chat(mode, 7);
+        let setup = d.worker_setup(&s).unwrap();
+        let safe = setup.routes.iter().find(|r| r.alias == SAFE_ALIAS).unwrap();
+        assert_eq!(safe.tools, None, "safe never uses tools");
+        let tools = setup.routes.iter().find(|r| r.alias == DEFAULT_ALIAS);
+        assert_eq!(tools.and_then(|r| r.tools), policy, "{mode:?}");
+        match policy {
+            Some(_) => {
+                let r = tools.unwrap();
+                assert_eq!(setup.default_alias.as_deref(), Some(DEFAULT_ALIAS));
+                assert_eq!(setup.default_since_ms, 7);
+                assert!(r.mode == RouteMode::Managed && r.thread_id.is_none());
+                assert_ne!(r.cwd, safe.cwd, "its own folder");
+                assert!(r.cwd.ends_with("default-chat"));
+            }
+            None => {
+                assert_eq!(setup.default_alias.as_deref(), Some(SAFE_ALIAS));
+                assert_eq!(setup.default_since_ms, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn old_bindings_stay_read_only_until_a_choice() {
+    let (_t, d, s) = default_chat(ChatMode::Mac, 1);
+    d.update(|m| {
+        let b = m.binding.as_mut().unwrap();
+        b.chat = None;
+        b.chat_since_ms = 0;
+        Ok(())
+    })
+    .unwrap();
+    let meta = d.load().unwrap();
+    let b = meta.binding.as_ref().unwrap();
+    assert!(b.needs_chat_choice());
+    assert_eq!(b.chat_mode(), ChatMode::ReadOnly);
+    let setup = d.worker_setup(&s).unwrap();
+    assert!(setup.routes.iter().all(|r| r.tools.is_none()));
+    let old: BindingMeta =
+        serde_json::from_str(r#"{"bot":"a-im-bot","owner":"o","paired_ms":1}"#).unwrap();
+    assert_eq!(old.chat_mode(), ChatMode::ReadOnly);
+    assert!(
+        serde_json::from_str::<BindingMeta>(
+            r#"{"bot":"a-im-bot","owner":"o","paired_ms":1,"chat":"everything"}"#
+        )
+        .is_err(),
+        "an unknown level never loads"
+    );
+}
+
+#[test]
+fn the_saved_level_is_rechecked_at_every_use() {
+    use crate::gateway::Access;
+    let (_t, d, s) = default_chat(ChatMode::Mac, 5);
+    let access = access_for(&d, "owner1");
+    let route = d.worker_setup(&s).unwrap();
+    let tools = route
+        .routes
+        .iter()
+        .find(|r| r.alias == DEFAULT_ALIAS)
+        .unwrap();
+    assert!(access.granted(tools.grant()));
+    assert!(!access.granted(chat_ref(None)), "no level, no access");
+    assert!(!access.granted(chat_ref(Some("workspace"))));
+
+    // Any change stops the worker that started before it, at its next check.
+    d.set_chat_mode(ChatMode::ReadOnly, 50).unwrap();
+    assert!(!access.bound());
+    assert!(!access.granted(tools.grant()));
+    assert!(!access.granted(crate::gateway::GrantRef {
+        alias: SAFE_ALIAS,
+        id: None,
+        replies: true
+    }));
+
+    // A new worker sees the new level; choosing the same level again keeps
+    // the period, and an older level never comes back.
+    d.set_chat_mode(ChatMode::Workspace, 60).unwrap();
+    d.set_chat_mode(ChatMode::Workspace, 70).unwrap();
+    let setup = d.worker_setup(&s).unwrap();
+    assert_eq!(setup.default_since_ms, 60);
+    let fresh = access_for(&d, "owner1");
+    assert!(fresh.granted(chat_ref(Some("workspace"))));
+    assert!(!fresh.granted(chat_ref(Some("mac"))));
+
+    // Unpairing clears the choice; nothing can be set while unpaired.
+    d.forget(&s).unwrap();
+    assert!(d.set_chat_mode(ChatMode::Mac, 80).is_err());
+    assert!(!fresh.granted(chat_ref(Some("workspace"))));
+}
+
+#[test]
+fn a_tools_level_needs_a_valid_period_and_the_clock_cannot_go_back() {
+    let (_t, d, s) = default_chat(ChatMode::Mac, 100);
+    for since in [0, 99] {
+        d.update(|m| {
+            m.binding.as_mut().unwrap().chat_since_ms = since;
+            Ok(())
+        })
+        .unwrap();
+        let b = d.load().unwrap().binding.unwrap();
+        assert_eq!(b.chat_mode(), ChatMode::ReadOnly, "since {since}");
+        assert!(b.needs_chat_choice(), "asked again");
+        assert!(d
+            .worker_setup(&s)
+            .unwrap()
+            .routes
+            .iter()
+            .all(|r| r.tools.is_none()));
+    }
+    let missing: BindingMeta =
+        serde_json::from_str(r#"{"bot":"a-im-bot","owner":"o","paired_ms":5,"chat":"mac"}"#)
+            .unwrap();
+    assert_eq!(
+        missing.chat_mode(),
+        ChatMode::ReadOnly,
+        "tools without a period"
+    );
+    let read_only: BindingMeta =
+        serde_json::from_str(r#"{"bot":"a-im-bot","owner":"o","paired_ms":5,"chat":"read_only"}"#)
+            .unwrap();
+    assert!(!read_only.needs_chat_choice(), "read only needs no period");
+
+    // A clock that went back still moves the period forward.
+    d.set_chat_mode(ChatMode::Workspace, 300).unwrap();
+    d.set_chat_mode(ChatMode::Mac, 200).unwrap();
+    assert_eq!(d.load().unwrap().binding.unwrap().chat_since_ms, 301);
+    assert!(d.set_chat_mode(ChatMode::Workspace, 0).is_err(), "no clock");
+    d.update(|m| {
+        m.binding.as_mut().unwrap().chat_since_ms = u64::MAX;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        d.set_chat_mode(ChatMode::Workspace, 400).is_err(),
+        "no overflow"
+    );
+    let t2 = TempDir::new();
+    let d2 = ProfileStore::at(&t2.0).unwrap();
+    assert!(d2
+        .save_binding(&s, &confirmed("b-im-bot", "o"), ChatMode::Mac, 0)
+        .is_err());
+}
+
+#[test]
+fn a_re_pair_by_the_same_owner_never_passes_an_older_worker() {
+    use crate::gateway::Access;
+    let (_t, d, s) = default_chat(ChatMode::ReadOnly, 5);
+    let old = access_for(&d, "owner1");
+    assert!(old.bound());
+    d.forget(&s).unwrap();
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), ChatMode::Mac, 9)
+        .unwrap();
+    assert!(!old.bound(), "same bot and owner, new pairing");
+    assert!(!old.granted(chat_ref(Some("mac"))));
 }

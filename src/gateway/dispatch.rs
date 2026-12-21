@@ -9,7 +9,7 @@ use crate::platform::{self, lock};
 use crate::wechat;
 
 use super::commands::{self, Command};
-use super::config::RouteMode;
+use super::config::{self, RouteMode};
 use super::copy::{Message, PhoneLanguage};
 use super::intake::{Arrival, Envelope};
 use super::phone::{self, Ended, Input, Item, Plain, Purpose, Stamp, Target, Why};
@@ -58,6 +58,19 @@ impl Gateway {
                 &self
                     .not_sent(&line)
                     .next(self.paused_next(Why::Dropped, resume)),
+            );
+        }
+        // Written before the default chat's level last changed: nothing in
+        // it may act under the new level, whatever it says or names. The
+        // same millisecond counts as before: order within it is unknown.
+        if self.default_since_ms > 0 && message.create_ms <= self.default_since_ms {
+            lock(&self.phone).pause(Why::Dropped, now);
+            return self.say(
+                &context,
+                &self.not_sent(self.t(
+                    "这条早于权限更改，请重新发送。",
+                    "This was sent before the permission change; send it again.",
+                )),
             );
         }
         match commands::parse(&message.text) {
@@ -298,7 +311,7 @@ impl Gateway {
 
     /// `/ask ALIAS TEXT`: one message to a configured route.
     fn ask_command(self: &Arc<Self>, alias: &str, text: String, context: String) {
-        if self.slot(alias).is_some() {
+        if self.typed_slot(alias).is_some() {
             return self.deliver_to(Target::Route(alias.to_owned()), text, context, Via::Command);
         }
         let msg = match self.project(alias) {
@@ -329,7 +342,7 @@ impl Gateway {
     }
 
     fn alias_status(&self, alias: &str, context: &str) {
-        let msg = match (self.slot(alias), self.project(alias)) {
+        let msg = match (self.typed_slot(alias), self.project(alias)) {
             (Some(slot), _) => {
                 let label = self.route_label(alias);
                 let runtime = lock(&slot.runtime);
@@ -363,11 +376,10 @@ impl Gateway {
     /// `/routes`: every destination still granted, with its key and mode.
     fn routes_text(&self) -> String {
         let gap = self.lang.state_gap();
-        let mode = |managed: bool, text: bool| {
-            let kind = if managed {
-                self.t("只读对话", "read-only chat")
-            } else {
-                self.t("原会话权限", "own permissions")
+        let mode = |managed: Option<Option<crate::codex::ToolPolicy>>, text: bool| {
+            let kind = match managed {
+                Some(tools) => self.managed_kind(tools),
+                None => self.t("原会话权限", "own permissions"),
             };
             let reply = if text {
                 self.t("回传文字", "text replies")
@@ -383,15 +395,15 @@ impl Gateway {
             .iter()
             .filter(|s| view.granted(s.config.grant()))
             .map(|s| {
-                format!(
-                    "{} ({}){gap}{}",
-                    self.route_label(&s.config.alias),
-                    s.config.alias,
-                    mode(
-                        s.config.mode == RouteMode::Managed,
-                        s.config.allow_text_reply
-                    )
-                )
+                let managed = (s.config.mode == RouteMode::Managed).then_some(s.config.tools);
+                let kind = mode(managed, s.config.allow_text_reply);
+                let label = self.route_label(&s.config.alias);
+                // The default chat has no alias to type.
+                if config::valid_alias(&s.config.alias) {
+                    format!("{label} ({}){gap}{kind}", s.config.alias)
+                } else {
+                    format!("{label}{gap}{kind}")
+                }
             })
             .collect();
         rows.extend(
@@ -404,7 +416,7 @@ impl Gateway {
                         self.t("项目", "Project"),
                         self.project_label(&p.alias),
                         p.alias,
-                        mode(false, p.allow_text_reply)
+                        mode(None, p.allow_text_reply)
                     )
                 }),
         );

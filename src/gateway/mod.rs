@@ -94,6 +94,9 @@ pub struct GatewaySetup {
     pub access: Arc<dyn Access>,
     /// Route for plain text when nothing is selected (desktop "safe" only).
     pub default_alias: Option<String>,
+    /// Desktop default chat with tools: text written at or before this
+    /// moment (Unix ms) is refused. 0 for none.
+    pub default_since_ms: u64,
     /// Optional friendly name of this Mac, shown by the health check.
     pub mac_label: Option<String>,
     /// Forwarding was paused from the phone and not yet resumed on the Mac.
@@ -159,6 +162,9 @@ struct Gateway {
     notify: Option<Arc<dyn crate::notify::Gate>>,
     children: Mutex<Vec<Weak<Connection>>>,
     default_alias: Option<String>,
+    /// Plain text written before this moment is refused (desktop default
+    /// chat with tools; 0 for none).
+    default_since_ms: u64,
     mac_label: Option<String>,
     phone: Mutex<phone::PhoneState>,
     tasks: Mutex<tasks::TaskBook>,
@@ -310,6 +316,12 @@ impl Gateway {
 
     fn say(&self, context: &str, message: &Message) {
         let _ = self.send(context, message);
+    }
+
+    /// The route a typed alias names. Internal routes (the default chat)
+    /// have no typeable alias, so no command can name them directly.
+    fn typed_slot(&self, alias: &str) -> Option<Arc<RouteSlot>> {
+        self.slot(alias).filter(|_| config::valid_alias(alias))
     }
 
     fn slot(&self, alias: &str) -> Option<Arc<RouteSlot>> {

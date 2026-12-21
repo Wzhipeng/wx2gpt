@@ -222,6 +222,13 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
                 if write_line(&shared, &refusal).is_err() {
                     break;
                 }
+                if let (Some(events), true) = (&events, super::policy::is_approval_request(&method))
+                {
+                    let note = json!({ "method": super::policy::APPROVAL_DECLINED, "params": {} });
+                    if events.try_send(note).is_err() {
+                        break;
+                    }
+                }
             } else if let Some(events) = &events {
                 let Some(event) = managed_event(&method, &msg) else {
                     continue;

@@ -57,8 +57,8 @@ fn sections(meta: &Profile) -> [Section; 4] {
             title: "Ways out",
             steps: vec![
                 (phone("取消", "cancel"), "Close a menu. Tasks keep running."),
-                (phone("退出", "exit"), "Back to the read-only chat."),
-                (phone("任务", "tasks"), "Stop read-only tasks only."),
+                (phone("退出", "exit"), "Back to the default chat."),
+                (phone("任务", "tasks"), "Stop default or safe chat tasks."),
                 (phone("暂停", "pause"), "Pause all. Resume on this Mac."),
             ],
         },

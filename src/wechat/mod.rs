@@ -3,6 +3,7 @@
 mod account;
 pub mod checkpoint;
 mod client;
+pub mod hosts;
 mod http;
 mod inbound;
 mod media;
@@ -13,4 +14,5 @@ mod tests;
 
 pub use account::{binding_ok, load_account, token_ok, Account};
 pub use client::{Client, Delivery, PollError};
+pub use http::BASE as DEFAULT_BASE;
 pub use inbound::{fresh, select_new, Inbound, MAX_INBOUND_TEXT};

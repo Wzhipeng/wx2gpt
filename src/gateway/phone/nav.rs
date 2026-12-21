@@ -141,18 +141,18 @@ impl Gateway {
             Target::Route(alias) => {
                 let slot = self.slot(alias)?;
                 (
-                    slot.config.mode == RouteMode::Managed,
+                    (slot.config.mode == RouteMode::Managed).then_some(slot.config.tools),
                     slot.config.allow_text_reply,
                 )
             }
             Target::Thread(t) => {
                 let p = self.project(&t.project)?;
-                (false, self.thread_text_allowed(p, &t.thread_id))
+                (None, self.thread_text_allowed(p, &t.thread_id))
             }
             Target::Topic(_) => return None,
         };
-        let access = if managed {
-            self.t("只读对话，不能用工具。", "Read-only chat without tools.")
+        let access = if let Some(tools) = managed {
+            self.managed_note(tools)
         } else {
             self.t(
                 "沿用原会话权限，可能修改文件。",

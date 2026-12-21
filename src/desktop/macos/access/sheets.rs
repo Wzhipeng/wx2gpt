@@ -169,7 +169,7 @@ fn lines(list: &[Line]) -> Vec<String> {
 pub(super) fn remaining_summary(r: &Remaining) -> String {
     let mut out = if english() {
         format!(
-            "{} {} · {} {} · the read-only chat",
+            "{} {} · {} {} · the default chat",
             r.chats,
             if r.chats == 1 { "chat" } else { "chats" },
             r.projects,
@@ -180,7 +180,7 @@ pub(super) fn remaining_summary(r: &Remaining) -> String {
             },
         )
     } else {
-        format!("{} 个会话 · {} 个项目 · 只读聊天", r.chats, r.projects)
+        format!("{} 个会话 · {} 个项目 · 默认聊天", r.chats, r.projects)
     };
     if r.pending > 0 {
         out.push_str(&fill(

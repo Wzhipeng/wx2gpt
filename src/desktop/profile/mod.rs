@@ -6,9 +6,13 @@
 //! - The bot token lives only in the macOS Keychain (generic password).
 //! - `state.json`: cursor and dedup claims for the current binding.
 //! - `chat/`: empty private working directory for the managed "safe" route.
+//! - `default-chat/`: private working directory of the default chat when it
+//!   may use tools.
 
+mod chat;
 mod gates;
 mod grants;
+pub use chat::{ChatMode, DEFAULT_ALIAS};
 pub use gates::{DesktopAccess, NotifyGate};
 pub use grants::{valid_label, Expiry, GrantOptions, NewProject, MAX_GRANTS, MAX_PROJECT_GRANTS};
 
@@ -43,6 +47,45 @@ pub struct BindingMeta {
     pub bot: String,
     pub owner: String,
     pub paired_ms: u64,
+    /// The iLink origin pairing confirmed, when it is not the fixed host.
+    /// Checked again before every use; old profiles have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The owner's choice for the default chat; none for a binding saved
+    /// before 0.9.3, which acts as read only until a choice is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ChatMode>,
+    /// When the current choice was made, Unix ms. Messages written before
+    /// it never run in a chat that may use tools.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chat_since_ms: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl BindingMeta {
+    /// The level in force. A tools level counts only with a valid period
+    /// start (positive, not before pairing); without one, or without any
+    /// choice (saved before 0.9.3), the chat is read only.
+    pub fn chat_mode(&self) -> ChatMode {
+        match self.chat {
+            Some(m) if m.tools().is_none() || self.chat_period_ok() => m,
+            _ => ChatMode::ReadOnly,
+        }
+    }
+
+    fn chat_period_ok(&self) -> bool {
+        self.chat_since_ms > 0 && self.chat_since_ms >= self.paired_ms
+    }
+
+    /// No usable choice yet: never asked, or a tools level that cannot be
+    /// trusted. The owner is asked once on this Mac.
+    pub fn needs_chat_choice(&self) -> bool {
+        self.chat
+            .is_none_or(|m| m.tools().is_some() && !self.chat_period_ok())
+    }
 }
 
 /// A locally approved existing conversation, bound to one bot + owner.
@@ -322,9 +365,19 @@ impl ProfileStore {
     }
 
     fn chat_dir(&self) -> Result<String, &'static str> {
-        let chat = self.dir.join("chat");
-        private_fs::ensure_private_dir(&chat)?;
-        let s = chat.to_str().ok_or("invalid chat directory")?;
+        self.private_dir("chat")
+    }
+
+    /// The default chat's own folder when it may use tools, apart from the
+    /// safe chat's.
+    pub fn default_chat_dir(&self) -> Result<String, &'static str> {
+        self.private_dir("default-chat")
+    }
+
+    fn private_dir(&self, name: &str) -> Result<String, &'static str> {
+        let dir = self.dir.join(name);
+        private_fs::ensure_private_dir(&dir)?;
+        let s = dir.to_str().ok_or("invalid chat directory")?;
         config::real_canon(s).ok_or("invalid chat directory")
     }
 
@@ -334,8 +387,12 @@ impl ProfileStore {
         &self,
         secrets: &dyn Secrets,
         c: &Confirmed,
+        chat: ChatMode,
         now_ms: u64,
     ) -> Result<(), &'static str> {
+        if now_ms == 0 {
+            return Err("the clock is not set");
+        }
         let stored = std::cell::Cell::new(false);
         let saved = self.update(|meta| {
             if meta.binding.is_some() {
@@ -348,6 +405,9 @@ impl ProfileStore {
                 bot: c.bot.clone(),
                 owner: c.owner.clone(),
                 paired_ms: now_ms,
+                base: Some(c.base.clone()).filter(|b| b != crate::wechat::DEFAULT_BASE),
+                chat: Some(chat),
+                chat_since_ms: now_ms,
             });
             meta.grants.clear();
             meta.project_grants.clear();
@@ -362,6 +422,28 @@ impl ProfileStore {
             let _ = secrets.delete(&c.bot);
         }
         saved
+    }
+
+    /// Saves the default chat level for the current binding. A change starts
+    /// a new period; choosing the same level again changes nothing.
+    pub fn set_chat_mode(&self, mode: ChatMode, now_ms: u64) -> Result<(), &'static str> {
+        if now_ms == 0 {
+            return Err("the clock is not set");
+        }
+        self.update(|meta| {
+            let b = meta.binding.as_mut().ok_or("not paired")?;
+            if b.chat != Some(mode) || b.needs_chat_choice() {
+                b.chat = Some(mode);
+                // Always later than the previous period and the pairing, even
+                // if the clock went back.
+                let after_last = b
+                    .chat_since_ms
+                    .checked_add(1)
+                    .ok_or("the clock is not valid")?;
+                b.chat_since_ms = now_ms.max(after_last).max(b.paired_ms);
+            }
+            Ok(())
+        })
     }
 
     /// Removes the token, state and every grant. Fails closed: metadata is
@@ -539,8 +621,11 @@ impl ProfileStore {
     fn setup_from(&self, meta: &Profile, secrets: &dyn Secrets) -> Result<GatewaySetup, String> {
         let b = meta.binding.clone().ok_or("not paired")?;
         let token = secrets.get(&b.bot).map_err(str::to_owned)?;
-        let account = Account::new(b.bot.clone(), b.owner.clone(), token, String::new())
+        let mut account = Account::new(b.bot.clone(), b.owner.clone(), token, String::new())
             .map_err(str::to_owned)?;
+        if let Some(base) = &b.base {
+            account = account.with_base(base).map_err(str::to_owned)?;
+        }
         let mut routes = vec![Route {
             alias: SAFE_ALIAS.to_owned(),
             mode: RouteMode::Managed,
@@ -550,6 +635,7 @@ impl ProfileStore {
             allow_text_reply: true,
             label: None,
             codex_account: None,
+            tools: None,
         }];
         routes.extend(meta.usable_grants().into_iter().map(|g| Route {
             alias: g.alias.clone(),
@@ -560,6 +646,7 @@ impl ProfileStore {
             allow_text_reply: g.allow_text_reply,
             label: g.label.clone(),
             codex_account: g.codex_account.clone(),
+            tools: None,
         }));
         let cfg = Config {
             version: 1,
@@ -581,6 +668,22 @@ impl ProfileStore {
             })
             .collect();
         config::validate_projects(&cfg.routes, &projects, &config::real_canon)?;
+        let mut routes = cfg.routes;
+        // Added after validation: its alias is reserved and never a grant's.
+        let tools = b.chat_mode().tools();
+        if let Some(policy) = tools {
+            routes.push(Route {
+                alias: DEFAULT_ALIAS.to_owned(),
+                mode: RouteMode::Managed,
+                cwd: self.default_chat_dir().map_err(str::to_owned)?,
+                thread_id: None,
+                allow_existing_permissions: false,
+                allow_text_reply: true,
+                label: None,
+                codex_account: None,
+                tools: Some(policy),
+            });
+        }
         let status_only = meta
             .active_grants()
             .into_iter()
@@ -588,7 +691,7 @@ impl ProfileStore {
             .map(|g| g.thread_id.clone())
             .collect();
         Ok(GatewaySetup {
-            routes: cfg.routes,
+            routes,
             projects,
             status_only,
             timing: meta.timing.sanitized(),
@@ -603,10 +706,17 @@ impl ProfileStore {
             notify: None,
             access: std::sync::Arc::new(DesktopAccess {
                 store: self.clone(),
-                bot: b.bot.clone(),
-                owner: b.owner.clone(),
+                binding: b.clone(),
             }),
-            default_alias: Some(SAFE_ALIAS.to_owned()),
+            default_alias: Some(
+                if tools.is_some() {
+                    DEFAULT_ALIAS
+                } else {
+                    SAFE_ALIAS
+                }
+                .to_owned(),
+            ),
+            default_since_ms: if tools.is_some() { b.chat_since_ms } else { 0 },
             mac_label: meta.mac_label.clone(),
             dispatch_paused: meta.dispatch_paused,
             account: std::sync::Arc::new(account),

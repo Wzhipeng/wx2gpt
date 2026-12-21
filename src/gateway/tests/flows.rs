@@ -1,9 +1,10 @@
 //! Whole conversations through `dispatch`, against fakes. Each test reads
 //! like the phone screen: what was sent, and what came back.
 
-use super::fakes::Rig;
+use super::fakes::{Rig, INTERNAL_DEFAULT};
 use crate::gateway::copy::Outcome;
 use crate::gateway::phone::Target;
+use crate::platform;
 use crate::wechat::Delivery;
 
 fn web() -> Target {
@@ -437,5 +438,57 @@ fn switching_by_nickname_or_alias_reaches_the_same_chat() {
         rig.send("跑一下");
         rig.reply_after(mark);
         assert_eq!(rig.codex.jobs(), vec![(web(), "跑一下".to_owned())]);
+    }
+}
+
+#[test]
+fn text_written_before_a_permission_change_never_runs() {
+    let rig = Rig::with_since(platform::now_ms() + 60_000);
+    rig.send("整理下载文件夹");
+    assert!(rig.last().contains("早于权限更改"), "{}", rig.last());
+    assert!(rig.codex.jobs().is_empty());
+    let fresh = Rig::with_since(platform::now_ms().saturating_sub(60_000));
+    fresh.send("你好");
+    assert!(!fresh.last().contains("早于权限更改"), "{}", fresh.last());
+}
+
+#[test]
+fn the_default_chat_cannot_be_named_by_its_internal_alias() {
+    let rig = Rig::with_default_chat(0);
+    rig.send(&format!("/use {INTERNAL_DEFAULT}"));
+    assert!(rig.last().contains("没有找到"), "{}", rig.last());
+    rig.send(&format!("/ask {INTERNAL_DEFAULT} 整理下载文件夹"));
+    assert!(rig.last().contains("没有这个别名"), "{}", rig.last());
+    rig.send(&format!("/status {INTERNAL_DEFAULT}"));
+    assert!(rig.last().contains("没有这个别名"), "{}", rig.last());
+    rig.send(&format!("/stop {INTERNAL_DEFAULT} 1234"));
+    assert!(rig.last().contains("没有这个别名"), "{}", rig.last());
+    rig.send("/routes");
+    assert!(rig.last().contains("默认聊天"), "{}", rig.last());
+    assert!(!rig.last().contains(INTERNAL_DEFAULT), "{}", rig.last());
+    // Its handle still reaches it for /stop.
+    rig.send("/stop 默认 1234");
+    assert!(!rig.last().contains("没有这个别名"), "{}", rig.last());
+    assert!(rig.codex.jobs().is_empty());
+}
+
+#[test]
+fn no_message_older_than_the_level_acts_whatever_it_names() {
+    let now = platform::now_ms();
+    for text in [
+        "/ask safe 你好",
+        "/use safe",
+        "/stop 默认 1234",
+        "切换",
+        "1",
+    ] {
+        let rig = Rig::with_default_chat(now + 60_000);
+        rig.send(text);
+        assert!(
+            rig.last().contains("早于权限更改"),
+            "{text}: {}",
+            rig.last()
+        );
+        assert!(rig.codex.jobs().is_empty());
     }
 }

@@ -374,7 +374,7 @@ impl Gateway {
         let item = if self.project(alias).is_some() {
             Some(Item::Project(alias.to_owned()))
         } else {
-            self.slot(alias)
+            self.typed_slot(alias)
                 .map(|_| Item::Target(Target::Route(alias.to_owned())))
         }
         .filter(|item| self.item_granted(item));

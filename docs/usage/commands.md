@@ -30,7 +30,8 @@ WeChat replies in English** for English. Both sets of words always work.
 暂停 | pause                 pause all forwarding; only the Mac can resume
 取消 | cancel                close a menu or prompt
 返回 | back                  back to the previous list
-退出 | exit                  back to the safe chat
+退出 | exit                  back to the default chat
+返回默认聊天 | back to default chat   the same (also 退出项目 exit project, 普通聊天 normal chat)
 帮助 | help                  this list, short
 原文：TEXT | literal: TEXT   send TEXT as ordinary text, even a word or a number
 ```

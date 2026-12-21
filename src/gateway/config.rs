@@ -42,6 +42,10 @@ pub struct Route {
     /// granted under, checked again at every use. The CLI leaves it unset.
     #[serde(skip)]
     pub codex_account: Option<String>,
+    /// Desktop default chat only: a managed chat that may use tools at this
+    /// level. Never read from a config file, so the CLI cannot set it.
+    #[serde(skip)]
+    pub tools: Option<crate::codex::ToolPolicy>,
 }
 
 pub const MAX_LABEL_CHARS: usize = 16;
@@ -57,10 +61,11 @@ pub fn valid_label(label: &str) -> bool {
 }
 
 impl Route {
-    pub(super) fn grant(&self) -> super::GrantRef<'_> {
+    pub(crate) fn grant(&self) -> super::GrantRef<'_> {
         super::GrantRef {
             alias: &self.alias,
-            id: self.thread_id.as_deref(),
+            // A tools chat is checked against the saved level by name.
+            id: self.thread_id.as_deref().or(self.tools.map(|t| t.tag())),
             replies: self.allow_text_reply,
         }
     }

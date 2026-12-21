@@ -1,5 +1,5 @@
 use super::account::Account;
-use super::http::{base_info, business_ok, hardened_http, positive_u64, with_ilink_headers, BASE};
+use super::http::{base_info, business_ok, hardened_http, positive_u64, with_ilink_headers};
 use crate::platform;
 use reqwest::header::AUTHORIZATION;
 use serde_json::{json, Value};
@@ -74,7 +74,12 @@ impl Client {
         limit: u64,
     ) -> Result<Value, PostError> {
         let auth = self.account.authorization().map_err(|_| PostError::Local)?;
-        let req = self.http.post(format!("{BASE}{path}")).timeout(timeout);
+        // Checked again right before a token goes out.
+        let base = self.account.api_base();
+        if super::hosts::normalized_origin(base).as_deref() != Some(base) {
+            return Err(PostError::Local);
+        }
+        let req = self.http.post(format!("{base}{path}")).timeout(timeout);
         let resp = with_ilink_headers(req)
             .map_err(|_| PostError::Local)?
             .header(AUTHORIZATION, auth)

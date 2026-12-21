@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::gateway::{Access, AccessView, GrantRef};
 use crate::notify::{Gate, Policy};
 
-use super::{Profile, ProfileStore, SAFE_ALIAS};
+use super::{BindingMeta, Profile, ProfileStore, DEFAULT_ALIAS, SAFE_ALIAS};
 
 /// Rechecks the notification opt-in and limits before each notification.
 pub struct NotifyGate {
@@ -27,27 +27,31 @@ impl Gate for NotifyGate {
     }
 }
 
-/// Rechecks a grant for exactly the binding the worker started with.
+/// Rechecks a grant for exactly the binding the worker started with: the
+/// same bot, owner, pairing time, server and default chat level. Any
+/// change, including a re-pair by the same owner, grants nothing.
 pub struct DesktopAccess {
     pub store: ProfileStore,
-    pub bot: String,
-    pub owner: String,
+    pub binding: BindingMeta,
 }
 
 impl DesktopAccess {
     fn profile(&self) -> Option<Profile> {
         let meta = self.store.load().ok()?;
-        meta.binding
-            .as_ref()
-            .is_some_and(|b| b.bot == self.bot && b.owner == self.owner)
-            .then_some(meta)
+        (meta.binding.as_ref() == Some(&self.binding)).then_some(meta)
     }
 }
 
-/// Same alias and UUID, and the saved reply policy is not narrower.
+/// Same alias and UUID, and the saved reply policy is not narrower. The
+/// default chat with tools needs exactly the level saved now: a changed
+/// or missing choice stops it at the next check.
 fn allows(meta: &Profile, grant: GrantRef<'_>) -> bool {
     if grant.alias == SAFE_ALIAS && grant.id.is_none() {
         return true;
+    }
+    if grant.alias == DEFAULT_ALIAS {
+        let saved = meta.binding.as_ref().and_then(|b| b.chat_mode().tools());
+        return grant.id.is_some() && saved.map(|t| t.tag()) == grant.id;
     }
     meta.usable_grants().iter().any(|g| {
         g.alias == grant.alias
@@ -85,7 +89,7 @@ impl Access for DesktopAccess {
     }
 
     fn pause(&self) -> Result<(), &'static str> {
-        self.store.pause_for(&self.bot, &self.owner)
+        self.store.pause_for(&self.binding.bot, &self.binding.owner)
     }
 
     fn paused(&self) -> bool {
@@ -101,8 +105,7 @@ impl Access for DesktopAccess {
             return 0;
         };
         let snapshot = (
-            &self.bot,
-            &self.owner,
+            &self.binding,
             &meta.grants,
             &meta.project_grants,
             meta.dot_events,

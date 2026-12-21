@@ -2,11 +2,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or continue a conversation you select on the Mac. The Mac app runs without a terminal, Node.js or a separate server. It lives in the Dock and in the menu bar.
+Use WeChat to talk to Codex on your Mac. Plain text goes to a default chat whose permission you choose on the Mac, or to a conversation you select there. The Mac app runs without a terminal, Node.js or a separate server. It lives in the Dock and in the menu bar.
 
 ## Install
 
-**v0.9.2 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.9.3 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -21,11 +21,28 @@ Already cloned? Run `./install.sh`. It checks prerequisites, builds, verifies an
 ## Get your first reply
 
 1. Choose **English** at the bottom of the sidebar if needed. The interface starts in Simplified Chinese and remembers your choice. Wait for **Codex ready**.
-2. Stop other programs using the same bot. Click **Pair WeChat…**, scan with your phone and confirm in WeChat. Enter a verification code only if prompted. On the Mac, choose **Confirm Pairing**; the pairing window then shows the next step (**Done** or **Add a Chat…**).
+2. Stop other programs using the same bot. Click **Pair WeChat…**, scan with your phone and confirm in WeChat. Enter a verification code only if prompted. On the Mac, choose the [default chat permission](#default-chat-permission) and **Confirm Pairing**; the pairing window then shows the next step (**Done** or **Add a Chat…**).
 3. Wait for **Online**. In a direct chat with ClawBot, send `menu` (or `菜单`). Always send fresh, unquoted text, not a reply or quote. You get a short numbered menu.
-4. Send `/ask safe Reply OK`. Wait for the **final** reply containing `OK`. This checks the model too. Plain text now goes to the read-only chat with no tools.
+4. Send `/ask safe Reply OK`. Wait for the **final** reply containing `OK`. This checks the model too. `/ask safe` always uses the read-only chat with no tools; plain text now goes to the default chat at the level you chose.
 
 Phone replies are in Simplified Chinese by default. Turn on **Settings → WeChat replies in English** to switch.
+
+## Default chat permission
+
+Plain text that is not sent to a shared conversation goes to the **default chat**. Its permission is chosen on the Mac when you pair, and changed under **Settings → Default chat**. WeChat can never change it.
+
+| Level | What the chat can do |
+| --- | --- |
+| **This Mac** (new pairings) | Runs commands and reads and changes any file your macOS user can, within macOS permissions. It never asks for approval. |
+| **Follow Codex** | Uses this Mac's Codex settings, which may be full access. WeChat cannot approve steps: approval requests are declined and the chat says so. |
+| **Workspace** | Writes in its own folder and temporary folders, and can read files elsewhere. No network. |
+| **Read only** | Text replies only, no tools. |
+
+**This Mac gives whoever controls your WeChat account the same reach as you on this Mac.** Pair only your own account. A change applies to messages written after it; anything sent before it is refused and must be sent again. Changing the level starts a fresh default chat without its earlier messages; messages after that continue in it. Unpairing clears the choice.
+
+**Updating from 0.9.2 or earlier:** the default chat stays read only until you choose. You are asked once at launch; nothing connects until you answer. **Enable** saves the level shown (This Mac is selected first). **Keep Read Only** or Esc saves read only and you are not asked again. Return does nothing, so it never enables a level.
+
+To go back to the default chat from a conversation, send `返回默认聊天` (`back to default chat`), `退出` (`exit`) or `/leave`. On the **Conversations** page, **Copy Return Command** copies it.
 
 ## Share a conversation or a project
 
@@ -36,7 +53,7 @@ Nothing is shared by default. On the Mac, open **Conversations** and choose one 
 
 Both pickers take an optional phone nickname. The alias such as `web` is filled in for you. **Access lasts** starts at **Never expires**; pick 1, 7 or 30 days for temporary access. **WeChat receives** starts at **Status only**; choose **Filtered text** to see answers. Choose **Review…** and check the review over the picker: the full folder, the permissions, the WeChat command, the reply mode and the duration. Choose **Grant Access** or **Share Project**; **Back to Edit** returns to the picker with your search and choices intact. Esc always goes back, and Return never grants. If the connection runs, it reconnects.
 
-The page lists the read-only chat first, then your grants. Search (⌘F) and **All / Chats / Projects** only filter the list; they never change access. Click a command to copy what to send in WeChat.
+The page lists the default chat and its level first, then your grants. Search (⌘F) and **All / Chats / Projects** only filter the list; they never change access. Click a command to copy what to send in WeChat.
 
 **Existing conversations keep their original tools and write permissions.** Status-only mode still runs tasks. Share only what you trust. Revoke under **Conversations**. The review says whether the chat is lost or may stay reachable through a shared project with the same folder, counts what stays usable (grants waiting for review are not counted) and asks separately, in red, if removing a status-only grant would let a project's text replies through. Tasks already submitted can continue.
 
@@ -63,7 +80,7 @@ Send `切换` (`switch`) and reply with a number. Plain text then goes to that c
 | `任务` · `今日` | Recent tasks with details, and today's summary. |
 | `状态` · `检查` | Where text goes now; a quick health check of this Mac. |
 | `暂停` (`pause`) | Pause all forwarding, saved on the Mac before you are told; it survives reconnects and restarts. Only **Resume forwarding** on the Mac turns it back on. |
-| `取消` · `退出` | Close a menu; go back to the safe chat. Neither stops a running task. |
+| `取消` · `退出` · `返回默认聊天` | Close a menu; go back to the default chat (`exit`, `back to default chat`, `normal chat`). None stops a running task. |
 | `原文：TEXT` | Send `TEXT` as is, for example a lone number or a word. |
 
 While you choose, or after a word that could not be carried out, nothing you type is forwarded until you choose, cancel or exit. A result from a chat you switched away from says where your text goes now and never moves you; a short message right after it is held so you can say where it belongs. Recents, favorites and tasks last until wx2gpt restarts. Only text is forwarded: pictures, voice and files are dropped without a reply. See [commands](docs/usage/commands.md).

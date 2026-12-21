@@ -9,9 +9,10 @@ use super::super::controls::{button_width, card, rect, rule, symbol, text_height
 use super::super::layout::Layout;
 use super::super::style::{self, Type};
 use super::super::widgets::{self, Kind};
+use crate::desktop::macos::settings::chat;
 use crate::desktop::macos::settings::preferences::limits_summary;
 use crate::desktop::macos::{localization, tr, Controller};
-use crate::desktop::Profile;
+use crate::desktop::{ChatMode, Profile};
 use crate::gateway::Timing;
 
 /// A safe, local example for automation: a dry run that sends nothing.
@@ -330,9 +331,22 @@ fn groups(profile: &Profile, login: bool) -> Vec<Group> {
             },
         ],
     });
+    let chat_mode = profile
+        .binding
+        .as_ref()
+        .map_or(ChatMode::ReadOnly, |b| b.chat_mode());
     groups.push(Group {
         title: "WeChat",
         rows: vec![
+            Row {
+                icon: "person.badge.key",
+                title: "Default chat",
+                hint: chat::mode_scope(chat_mode).to_owned(),
+                control: Control::Value {
+                    value: chat::mode_title(chat_mode).to_owned(),
+                    action: sel!(editChatMode:),
+                },
+            },
             Row {
                 icon: "laptopcomputer",
                 title: "Name on the phone",

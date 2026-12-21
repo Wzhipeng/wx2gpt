@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::codex::ToolPolicy;
 use crate::gateway::config::{Route, RouteMode};
 use crate::gateway::copy::{Outcome, PhoneLanguage};
 use crate::gateway::intake::{Arrival, Envelope, Intake};
@@ -184,15 +185,30 @@ fn route(alias: &str, mode: RouteMode, thread: Option<&str>, label: Option<&str>
         allow_text_reply: true,
         label: label.map(str::to_owned),
         codex_account: None,
+        tools: None,
     }
 }
+
+/// The default chat's alias on a paired Mac: not one a user can type.
+pub const INTERNAL_DEFAULT: &str = "_default";
 
 /// A shared project 商城 (alias `shop`) that allows text replies.
 pub const SHOP_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
 
 impl Rig {
     pub fn new() -> Rig {
-        Rig::build(Vec::new(), Vec::new())
+        Rig::with_since(0)
+    }
+
+    /// A rig whose default chat refuses text written before `since` ms.
+    pub fn with_since(since: u64) -> Rig {
+        Rig::build(Vec::new(), Vec::new(), since, None)
+    }
+
+    /// A desktop rig whose default chat is the internal route
+    /// [`INTERNAL_DEFAULT`] with tools, as a paired Mac sets up.
+    pub fn with_default_chat(since: u64) -> Rig {
+        Rig::build(Vec::new(), Vec::new(), since, Some(ToolPolicy::Mac))
     }
 
     /// Also shares the project 商城.
@@ -215,10 +231,17 @@ impl Rig {
                 allow_text_reply: true,
                 codex_account: "acct".into(),
             }],
+            0,
+            None,
         )
     }
 
-    fn build(status_only: Vec<String>, projects: Vec<ProjectRoute>) -> Rig {
+    fn build(
+        status_only: Vec<String>,
+        projects: Vec<ProjectRoute>,
+        since: u64,
+        tools: Option<ToolPolicy>,
+    ) -> Rig {
         let phone = Arc::new(Phone {
             sent: Mutex::new(Vec::new()),
             delivery: Mutex::new(Delivery::Confirmed),
@@ -231,11 +254,21 @@ impl Rig {
             released: Condvar::new(),
         });
         let intake = Arc::new(Intake::default());
+        let mut routes = vec![
+            route("safe", RouteMode::Managed, None, None),
+            route("web", RouteMode::Existing, Some(WEB_THREAD), Some("支付")),
+        ];
+        let default_alias = match tools {
+            Some(policy) => {
+                let mut chat = route(INTERNAL_DEFAULT, RouteMode::Managed, None, None);
+                chat.tools = Some(policy);
+                routes.push(chat);
+                INTERNAL_DEFAULT
+            }
+            None => "safe",
+        };
         let setup = GatewaySetup {
-            routes: vec![
-                route("safe", RouteMode::Managed, None, None),
-                route("web", RouteMode::Existing, Some(WEB_THREAD), Some("支付")),
-            ],
+            routes,
             projects,
             status_only,
             phone: PhoneLanguage::Chinese,
@@ -245,7 +278,8 @@ impl Rig {
             dot_excerpts: false,
             notify: None,
             access: access.clone(),
-            default_alias: Some("safe".into()),
+            default_alias: Some(default_alias.into()),
+            default_since_ms: since,
             mac_label: None,
             dispatch_paused: false,
             account: Arc::new(

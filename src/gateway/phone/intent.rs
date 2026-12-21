@@ -63,7 +63,19 @@ const WORDS: &[(&[&str], Intent)] = &[
     (&["上一个", "previous", "prev"], Intent::Previous),
     (&["取消", "cancel"], Intent::Cancel),
     (&["返回", "back"], Intent::Back),
-    (&["退出", "exit"], Intent::Exit),
+    (
+        &[
+            "退出",
+            "返回默认聊天",
+            "退出项目",
+            "普通聊天",
+            "exit",
+            "back to default chat",
+            "exit project",
+            "normal chat",
+        ],
+        Intent::Exit,
+    ),
     (&["帮助", "help"], Intent::Help),
     (&["状态", "status"], Intent::Status),
     (&["下一页", "下页", "next"], Intent::Next),
@@ -184,6 +196,30 @@ mod tests {
         assert_eq!(parse("exit"), Some(Intent::Exit));
         assert_eq!(parse("Switch to shop"), Some(Intent::Find("shop".into())));
         assert_eq!(parse("STATUS"), Some(Intent::Status));
+    }
+
+    #[test]
+    fn return_words_are_exact_whole_messages() {
+        for word in [
+            "返回默认聊天",
+            "退出项目。",
+            "普通聊天",
+            "Back to default chat",
+            "exit project",
+            "NORMAL CHAT",
+        ] {
+            assert_eq!(parse(word), Some(Intent::Exit), "{word}");
+        }
+        for text in [
+            "请返回默认聊天",
+            "返回默认聊天吧然后看看",
+            "“返回默认聊天”",
+            "go back to default chat",
+            "normal chat please",
+            "原文：返回默认聊天",
+        ] {
+            assert_ne!(parse(text), Some(Intent::Exit), "{text}");
+        }
     }
 
     #[test]

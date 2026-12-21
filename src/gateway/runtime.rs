@@ -78,6 +78,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         notify: None,
         access: Arc::new(Configured),
         default_alias: None,
+        default_since_ms: 0,
         mac_label: None,
         dispatch_paused: false,
         account: Arc::new(account),

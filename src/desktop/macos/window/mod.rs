@@ -512,7 +512,7 @@ impl Controller {
                 icon: "qrcode.viewfinder",
                 role: Role::Accent,
                 title: format!("2  {}", tr("Pair your own WeChat account")),
-                hint: tr("Scan with your phone. WeChat starts read-only."),
+                hint: tr("Scan with your phone, then choose the default chat permission."),
                 button: (
                     if ready {
                         Kind::Primary

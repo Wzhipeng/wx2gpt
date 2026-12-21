@@ -8,7 +8,7 @@ pub const HELP: &str = "Slash commands (advanced; send help for everyday words):
 /ask ALIAS TEXT - send one message to ALIAS\n\
 /routes (or /projects) - list aliases\n\
 /status [ALIAS]\n\
-/steer ALIAS CODE TEXT · /stop ALIAS CODE - the running task of a read-only chat (code under tasks)";
+/steer ALIAS CODE TEXT · /stop ALIAS CODE - the running task of the default or safe chat (code under tasks)";
 
 pub const HELP_ZH: &str = "斜杠命令（进阶，日常用法发「帮助」）：\n\
 /menu - 按编号选会话\n\
@@ -18,7 +18,7 @@ pub const HELP_ZH: &str = "斜杠命令（进阶，日常用法发「帮助」�
 /ask 别名 内容 - 只发这一条\n\
 /routes（或 /projects）- 查看别名\n\
 /status [别名]\n\
-/steer 别名 代码 内容 · /stop 别名 代码 - 只读对话中进行中的任务（代码见「任务」详情）";
+/steer 别名 代码 内容 · /stop 别名 代码 - 默认聊天或安全聊天中进行中的任务（代码见「任务」详情）";
 
 /// Help text with the actual idle limit filled in.
 pub fn help(template: &str, idle_minutes: u32) -> String {

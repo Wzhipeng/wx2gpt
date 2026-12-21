@@ -61,6 +61,14 @@ The following controls reduce risk. Review each grant before enabling it.
 
 ## Access while connected
 
+- The default chat's level (This Mac, Follow Codex, Workspace or Read only)
+  is chosen on the Mac and saved per pairing with the time it was chosen; no
+  phone message can change it. A message written at or before that time is
+  refused before it is read as a command. The worker is pinned to the exact
+  pairing and level it started with and stops when either changes. A tools
+  level without a valid time counts as read only. wx2gpt refuses every
+  Codex server request, so nothing is approved from WeChat.
+
 - The worker checks the binding and the grant, including its end date and
   reply mode, when a request is accepted, again right before each write to
   Codex (after any slow read), and again before a result is sent back. A

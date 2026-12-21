@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use super::config::Route;
+use super::config::{Route, RouteMode};
 use super::phone::catalog_key;
 use super::phone::Target;
 use super::{Gateway, ProjectRoute};
@@ -63,9 +63,20 @@ fn nickname(label: Option<&str>) -> Option<&str> {
 }
 
 impl Gateway {
+    /// On the desktop (which has a default chat) the text-only managed chat
+    /// is the safe chat and the chat with tools is the default chat,
+    /// wherever plain text goes.
     pub(super) fn route_label(&self, alias: &str) -> String {
-        if self.default_alias.as_deref() == Some(alias) {
-            return self.t("安全聊天", "Safe chat").to_owned();
+        if self.default_alias.is_some() {
+            let managed = self
+                .slot(alias)
+                .filter(|s| s.config.mode == RouteMode::Managed)
+                .map(|s| s.config.tools.is_some());
+            match managed {
+                Some(true) => return self.t("默认聊天", "Default chat").to_owned(),
+                Some(false) => return self.t("安全聊天", "Safe chat").to_owned(),
+                None => {}
+            }
         }
         self.names.get(alias).unwrap_or(alias).to_owned()
     }
@@ -104,6 +115,7 @@ mod tests {
             allow_text_reply: true,
             label: label.map(str::to_owned),
             codex_account: None,
+            tools: None,
         }
     }
 

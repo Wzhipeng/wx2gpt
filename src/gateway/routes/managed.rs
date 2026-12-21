@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::codex::{self, CallError, Connection, TurnEnd, TurnTracker, CALL_TIMEOUT};
-use crate::gateway::config::RouteMode;
+use crate::codex::{self, CallError, Connection, ToolPolicy, TurnEnd, TurnTracker, CALL_TIMEOUT};
+use crate::gateway::config::{self, RouteMode};
 use crate::platform::{self, lock};
 
 use super::existing::lost_tracking;
@@ -83,14 +83,21 @@ impl Gateway {
         let connection = Connection::spawn(true).map_err(|_| NotSent::CodexUnavailable)?;
         self.track(&connection);
         self.write_gate(slot.config.grant())?;
+        let cwd = &slot.config.cwd;
+        // The text-only chat, or the default chat at its saved tool level.
+        // The reply must echo the request; there is no fallback.
+        let params = match slot.config.tools {
+            Some(policy) => codex::tool_start_params(cwd, policy),
+            None => codex::managed_start_params(cwd),
+        };
         let r = connection
-            .call(
-                "thread/start",
-                codex::managed_start_params(&slot.config.cwd),
-                CALL_TIMEOUT,
-            )
+            .call("thread/start", params, CALL_TIMEOUT)
             .map_err(|_| NotSent::CreateFailed)?;
-        let thread_id = codex::verify_started(&r, &slot.config.cwd).ok_or(NotSent::VerifyFailed)?;
+        let thread_id = match slot.config.tools {
+            Some(policy) => codex::verify_tool_start(&r, cwd, policy).map(|s| s.thread_id),
+            None => codex::verify_started(&r, cwd),
+        }
+        .ok_or(NotSent::VerifyFailed)?;
         let session = ManagedSession {
             connection,
             thread_id,
@@ -156,7 +163,7 @@ impl Gateway {
         println!("MANAGED_TURN_STARTED");
         work.progress(State::Running);
         work.control(Some(Control {
-            alias: alias.clone(),
+            alias: self.control_handle(alias),
             code,
         }));
         let mut tracker = TurnTracker::new(&session.thread_id, &turn_id);
@@ -165,6 +172,7 @@ impl Gateway {
         // closes it; it ends on a final event, /stop, a closed session or
         // worker shutdown.
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
+        let mut told_approval = false;
         loop {
             if stopping() {
                 return Outcome::Unknown(Unknown::Stopping);
@@ -181,6 +189,12 @@ impl Gateway {
                 }
             }
             if let Some(ev) = session.connection.next_event(EVENT_WAIT) {
+                if ev.get("method").and_then(|m| m.as_str()) == Some(codex::APPROVAL_DECLINED) {
+                    if !std::mem::replace(&mut told_approval, true) {
+                        self.say(context, &self.approval_declined(&label));
+                    }
+                    continue;
+                }
                 tracker.observe(&ev);
                 if let Some(end) = tracker.outcome() {
                     return self.turn_outcome(end, slot.config.allow_text_reply);
@@ -191,6 +205,69 @@ impl Gateway {
                 return Outcome::Unknown(Unknown::Disconnected);
             }
         }
+    }
+
+    /// The name `/steer` and `/stop` use for a chat. The default chat has
+    /// no alias to type, so it is 「默认」 / "Default", which no grant alias
+    /// can be (aliases are lowercase ASCII).
+    fn control_handle(&self, alias: &str) -> String {
+        if self.default_alias.as_deref() == Some(alias) && !config::valid_alias(alias) {
+            self.t("默认", "Default").to_owned()
+        } else {
+            alias.to_owned()
+        }
+    }
+
+    /// The chat a typed `/steer` or `/stop` name means: the default
+    /// chat's handle, or a typeable alias.
+    fn control_slot(&self, typed: &str) -> Option<(String, Arc<RouteSlot>)> {
+        let internal = self
+            .default_alias
+            .as_ref()
+            .filter(|d| !config::valid_alias(d));
+        if let Some(d) = internal.filter(|_| typed == "默认" || typed == "Default") {
+            return self.slot(d).map(|s| (d.clone(), s));
+        }
+        self.typed_slot(typed).map(|s| (typed.to_owned(), s))
+    }
+
+    /// A managed chat's kind in a list: the text-only chat or the default
+    /// chat at its level.
+    pub(in crate::gateway) fn managed_kind(&self, tools: Option<ToolPolicy>) -> &'static str {
+        match tools {
+            None => self.t("只读对话", "read-only chat"),
+            Some(ToolPolicy::Mac) => self.t("整台 Mac", "this Mac"),
+            Some(ToolPolicy::Workspace) => self.t("工作区写入", "workspace writes"),
+            Some(ToolPolicy::FollowCodex) => self.t("跟随 Codex", "follows Codex"),
+        }
+    }
+
+    /// What a managed chat may do, in one sentence.
+    pub(in crate::gateway) fn managed_note(&self, tools: Option<ToolPolicy>) -> &'static str {
+        match tools {
+            None => self.t("只读对话，不能用工具。", "Read-only chat without tools."),
+            Some(ToolPolicy::Mac) => self.t(
+                "默认聊天，可在这台 Mac 上运行命令、读写文件。",
+                "Default chat; it can run commands and change files on this Mac.",
+            ),
+            Some(ToolPolicy::Workspace) => self.t(
+                "默认聊天，可写入工作区和临时目录，可读取其他文件。",
+                "Default chat; it writes in its workspace and temporary folders and can read other files.",
+            ),
+            Some(ToolPolicy::FollowCodex) => self.t(
+                "默认聊天，按 Mac 上的 Codex 设置运行，微信无法批准操作。",
+                "Default chat; it follows the Mac's Codex settings and WeChat cannot approve steps.",
+            ),
+        }
+    }
+
+    /// Codex asked to approve a step; WeChat cannot approve, so it was
+    /// declined and the task goes on without it.
+    fn approval_declined(&self, label: &str) -> Message {
+        Message::head(label).line(self.t(
+            "有一步需要批准，微信无法批准，已拒绝。可在 Mac 上处理，或在设置里换一档权限。",
+            "A step needed approval, which WeChat cannot give, so it was declined. Handle it on the Mac, or pick another level in Settings.",
+        ))
     }
 
     /// How a followed turn ended.
@@ -221,10 +298,10 @@ impl Gateway {
         steer: Option<String>,
         context: String,
     ) {
-        let Some(slot) = self.slot(alias) else {
+        let Some((alias, slot)) = self.control_slot(alias) else {
             return self.say(&context, &self.unknown_alias());
         };
-        let label = self.route_label(alias);
+        let label = self.route_label(&alias);
         let refuse = |line: &str| {
             Message::status(self.lang, &label, self.t("没有发送", "not sent")).line(line)
         };
@@ -237,8 +314,8 @@ impl Gateway {
                     .map(|s| (s.clone(), active.turn_id.clone()))
                     .ok_or(self.t("没有进行中的任务。", "Nothing is running.")),
                 Err(ControlError::NotManaged) => Err(self.t(
-                    "只有安全聊天这类只读会话可以调整或停止。",
-                    "Only read-only chats like the safe chat can be steered or stopped.",
+                    "只有默认聊天和安全聊天的任务可以调整或停止。",
+                    "Only tasks of the default chat and the safe chat can be steered or stopped.",
                 )),
                 Err(ControlError::NoActiveTurn) => {
                     Err(self.t("没有进行中的任务。", "Nothing is running."))

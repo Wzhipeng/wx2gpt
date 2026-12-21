@@ -16,9 +16,10 @@ use super::super::style::{self, Type};
 use super::super::widgets::{self, surface, Button, Fill, Kind, Role};
 use crate::desktop::macos::access::grant_options::ends_note;
 use crate::desktop::macos::app::readiness::Status;
-use crate::desktop::macos::localization::hits;
+use crate::desktop::macos::localization::{hits, say};
+use crate::desktop::macos::settings::chat;
 use crate::desktop::macos::{ns, tr, Controller};
-use crate::desktop::Profile;
+use crate::desktop::{ChatMode, Profile};
 use rows::{Counts, Row, Scope};
 
 /// Height of a group heading inside the list.
@@ -199,7 +200,11 @@ impl Controller {
         }
 
         let list = l.list;
-        self.safe_chat_banner(view, list, meta.phone_english);
+        let mode = meta
+            .binding
+            .as_ref()
+            .map_or(ChatMode::ReadOnly, |b| b.chat_mode());
+        self.default_chat_banner(view, list, meta.phone_english, mode);
         let area = Frame::new(list.x, list.y, list.w, list.h - BANNER - 12.);
         card(view, super::super::frame(area));
         let p = style::current();
@@ -292,32 +297,38 @@ impl Controller {
     }
 
     /// The default read-only chat, apart from the grants.
-    fn safe_chat_banner(&self, view: &NSView, list: Frame, phone_english: bool) {
+    /// 默认聊天: the level in force, and the phone words that return to it.
+    fn default_chat_banner(&self, view: &NSView, list: Frame, phone_english: bool, mode: ChatMode) {
         let p = style::current();
         let top = list.top();
         let banner = rect(list.x, top - BANNER, list.w, BANNER);
-        surface(view, banner, Fill::Tint, style::SURFACE_RADIUS);
+        let (fill, icon, tint) = if mode.tools().is_some() {
+            (Fill::Caution, "person.badge.key.fill", p.warning)
+        } else {
+            (Fill::Tint, "lock.shield.fill", p.accent)
+        };
+        surface(view, banner, fill, style::SURFACE_RADIUS);
         crate::desktop::macos::window::controls::symbol(
             view,
-            "lock.shield.fill",
+            icon,
             rect(list.x + 18., top - 37., 20., 20.),
             15.,
-            &style::color(p.accent),
+            &style::color(tint),
         );
-        let name_w = 150.;
+        let name_w = 110.;
         widgets::label(
             view,
-            tr("Read-only chat"),
+            tr("Default chat"),
             rect(list.x + 48., top - 36., name_w, 20.),
             Type::Name,
             p.text,
         );
-        let exit = if phone_english { "exit" } else { "退出" };
-        let copy_title = format!("{} {exit}", tr("Copy"));
-        let copy_w = 40. + copy_title.chars().count() as f64 * 9.;
+        let back = return_command(phone_english);
+        let copy_title = say("Copy Return Command", "复制返回指令");
+        let copy_w = 52. + copy_title.chars().count() as f64 * 8.;
         widgets::label(
             view,
-            tr("Default, no tools"),
+            &chat::mode_caption(mode),
             rect(
                 list.x + 48. + name_w,
                 top - 35.,
@@ -329,12 +340,13 @@ impl Controller {
         );
         let copy = self.copy_button(
             view,
-            exit,
-            &copy_title,
+            back,
+            copy_title,
             rect(list.right() - copy_w - 12., top - 45., copy_w, 36.),
         );
-        copy.setToolTip(Some(&NSString::from_str(tr(
-            "Copy the phone word that returns to this chat. Nothing changes on this Mac.",
+        copy.setToolTip(Some(&NSString::from_str(&format!(
+            "{} {back}",
+            say("Copies the phone words:", "拷贝手机指令："),
         ))));
     }
 
@@ -539,5 +551,14 @@ impl Controller {
                 true,
             );
         }
+    }
+}
+
+/// What to send on the phone to return to the default chat.
+pub(in crate::desktop::macos) fn return_command(phone_english: bool) -> &'static str {
+    if phone_english {
+        "back to default chat"
+    } else {
+        "返回默认聊天"
     }
 }
