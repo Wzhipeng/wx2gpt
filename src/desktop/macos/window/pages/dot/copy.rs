@@ -276,20 +276,20 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>) -> Next {
         Step::Testing => simple(
             say("Checking that Dot answers…", "正在确认 Dot 能回复…"),
             say(
-                "One test request went to Dot. Its answer stays on this Mac; nothing goes to WeChat.",
-                "已向 Dot 发送一次测试，回复只留在本机，不会发到微信。",
+                "The test stays between this Mac and Dot. A reply can take up to 10 minutes.",
+                "测试只在本机和 Dot 之间进行，不会发到微信。最多等待 10 分钟。",
             ),
             Vec::new(),
         ),
         Step::TestFailed => simple(
             say("Dot didn't answer the test", "Dot 没有回复测试"),
             say(
-                "Check that the plugin is on and that you sent the connection message in the same Dot conversation. Then try again.",
-                "请确认那个 Dot 对话里已开启插件，并已发送连接消息，然后重新测试。",
+                "Check that the plugin is on, then test again. If you switched Dot conversations, reconnect.",
+                "确认 Dot 对话已启用插件，再点「重新测试」。若已换对话，请重新连接。",
             ),
             vec![
                 act(say("Test Again", "重新测试"), "antenna.radiowaves.left.and.right", Kind::Primary, sel!(testDot:)),
-                act(say("New Connection Message…", "重新生成连接消息…"), "text.bubble", Kind::Secondary, sel!(showDotCode:)),
+                act(say("Reconnect Dot…", "重新连接 Dot…"), "link", Kind::Secondary, sel!(reconnectDot:)),
             ],
         ),
         Step::TryWeChat => Next {
@@ -315,6 +315,34 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>) -> Next {
             actions: Vec::new(),
         },
     }
+}
+
+/// Until the worker acknowledges a reconnect, avoid issuing another one
+/// or offering a code for a subscription that is still active.
+pub(super) fn recovery(state: crate::desktop::worker::Reconnect) -> Next {
+    use crate::desktop::worker::Reconnect;
+    let mut page = next(Step::TestFailed, None);
+    match state {
+        Reconnect::Pending => {
+            page.title = say("Reconnecting Dot…", "正在重新连接 Dot…");
+            page.body = say(
+                "Wait for the option to create a new connection message.",
+                "请稍等，下一步将生成新的连接消息。",
+            )
+            .into();
+            page.actions.clear();
+        }
+        Reconnect::Failed => {
+            page.title = say("Couldn’t reset the connection", "未能重置连接");
+            page.body = say(
+                "Check Keychain access and file permissions, then reconnect.",
+                "请检查钥匙串和文件访问权限，再点「重新连接 Dot」。",
+            )
+            .into();
+        }
+        Reconnect::Idle => {}
+    }
+    page
 }
 
 /// A checklist line: its title and what was observed.
@@ -447,5 +475,15 @@ mod tests {
         assert_ne!(stage(Step::SetUpCloud), stage(Step::AddPlugin));
         assert!(next(Step::Testing, None).command.is_none());
         assert!(next(Step::TryWeChat, None).command.is_some());
+    }
+    #[test]
+    fn a_failed_test_cannot_offer_an_activation_for_a_live_subscription() {
+        let failed = next(Step::TestFailed, None);
+        assert_eq!(failed.actions[0].action, sel!(testDot:));
+        assert_eq!(failed.actions[1].action, sel!(reconnectDot:));
+        assert!(!failed
+            .actions
+            .iter()
+            .any(|action| action.action == sel!(showDotCode:)));
     }
 }

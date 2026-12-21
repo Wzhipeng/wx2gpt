@@ -14,7 +14,7 @@ You don’t need ChatGPT on your phone or a remote desktop. Your Mac can stay lo
 
 ## Install
 
-**v0.9.10 · Apple silicon · macOS 13+**
+**v0.9.11 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.

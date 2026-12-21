@@ -111,6 +111,8 @@ pub enum DotStatus {
     ProbeOk,
     /// The test request was refused, or no answer came in time.
     ProbeFailed,
+    /// Could not remove a previous subscription during manual recovery.
+    ReconnectFailed,
 }
 
 impl DotStatus {
@@ -125,6 +127,7 @@ impl DotStatus {
             DotStatus::ProbeSent => "probe-sent",
             DotStatus::ProbeOk => "probe-ok",
             DotStatus::ProbeFailed => "probe-failed",
+            DotStatus::ReconnectFailed => "reconnect-failed",
         }
     }
 }
@@ -145,6 +148,14 @@ pub fn take_probe_request() -> bool {
     PROBE_ASKED.swap(false, Ordering::SeqCst)
 }
 
+// Only the parent app can request a reconnect through the worker pipe.
+// A WeChat message or an MCP call cannot trigger this operation.
+static RECONNECT_ASKED: AtomicBool = AtomicBool::new(false);
+
+pub fn ask_reconnect() {
+    RECONNECT_ASKED.store(true, Ordering::SeqCst);
+}
+
 /// The fixed text of a connection test. No user data.
 pub const PROBE_TEXT: &str = "wx2gpt connection test from the Mac. Please answer with wx_reply for this request_id; any short text is fine. Nothing is sent to WeChat.";
 
@@ -152,7 +163,7 @@ pub const PROBE_TEXT: &str = "wx2gpt connection test from the Mac. Please answer
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taken {
     /// The WeChat chat the request came from.
-    Chat(String),
+    Chat { context: String, generation: u64 },
     /// The Mac's connection test.
     Probe,
 }
@@ -413,6 +424,31 @@ impl Service {
         purge(&self.dir, self.secrets.as_ref(), old.as_deref())
     }
 
+    /// Reset only the Dot conversation. Leave the tunnel, the WeChat
+    /// worker and unrelated Codex requests running. If a verification is
+    /// in progress, defer to the next sweep rather than wait on its HTTP call.
+    pub fn reconnect_if_requested(&self) -> bool {
+        if !RECONNECT_ASKED.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(_op) = self.lifecycle.try_lock() else {
+            return false;
+        };
+        if !RECONNECT_ASKED.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        let current = lock(&self.inner).live.as_ref().map(|live| live.id.clone());
+        if purge(&self.dir, self.secrets.as_ref(), current.as_deref()).is_err() {
+            report(DotStatus::ReconnectFailed);
+            return false;
+        }
+        Self::drop_live(&mut lock(&self.inner));
+        *lock(&ACTIVATION) = None;
+        PROBE_ASKED.store(false, Ordering::SeqCst);
+        report(DotStatus::Waiting);
+        true
+    }
+
     fn save(&self, s: &Stored) -> Result<(), &'static str> {
         let bytes = serde_json::to_vec(s).map_err(|_| "encode failed")?;
         private_fs::write_private_atomic(&self.dir, STATE_NAME, &bytes)
@@ -533,23 +569,16 @@ impl Service {
     /// request becomes answerable only after a 2xx answer, and only while
     /// the same subscription is still live.
     pub fn submit(&self, text: &str, context: &str) -> Result<(), SubmitError> {
-        self.send_request(text, context, false)?;
-        report(DotStatus::Accepted);
-        Ok(())
+        self.send_request(text, context, false)
     }
 
     /// The Mac's connection test: one fixed request through the same
     /// signed event path. A correlated reply reports `probe-ok`; nothing
     /// reaches WeChat.
     pub fn probe(&self) {
-        // One test at a time: a second one never replaces the first's state.
-        if lock(&self.inner).pending.iter().any(|r| r.probe) {
-            return;
+        if self.send_request(PROBE_TEXT, "", true).is_err() {
+            report(DotStatus::ProbeFailed);
         }
-        report(match self.send_request(PROBE_TEXT, "", true) {
-            Ok(()) => DotStatus::ProbeSent,
-            Err(_) => DotStatus::ProbeFailed,
-        });
     }
 
     fn send_request(&self, text: &str, context: &str, probe: bool) -> Result<(), SubmitError> {
@@ -564,7 +593,11 @@ impl Service {
                 _ => return Err(SubmitError::NotConnected),
             };
             let now_ms = platform::now_ms();
-            inner.pending.retain(|r| !expired(r, now_ms));
+            // Only expire() removes timed-out requests, so it can notify
+            // the original chat or end a pending connection test.
+            if probe && inner.pending.iter().any(|r| r.probe) {
+                return Ok(());
+            }
             if inner.pending.len() >= MAX_PENDING {
                 return Err(SubmitError::TooMany);
             }
@@ -595,6 +628,12 @@ impl Service {
         match (sent, current, pos) {
             (true, true, Some(i)) => {
                 inner.pending[i].accepted = true;
+                // Publish acceptance before a fast reply can take the request.
+                report(if probe {
+                    DotStatus::ProbeSent
+                } else {
+                    DotStatus::Accepted
+                });
                 Ok(())
             }
             (_, _, pos) => {
@@ -634,10 +673,16 @@ impl Service {
         let mut inner = lock(&self.inner);
         let i = Self::usable(&inner, id, platform::now_ms())?;
         let r = inner.pending.remove(i);
+        // Publish the result while it still belongs to this subscription.
         Some(if r.probe {
+            report(DotStatus::ProbeOk);
             Taken::Probe
         } else {
-            Taken::Chat(r.context)
+            report(DotStatus::CloudReplied);
+            Taken::Chat {
+                context: r.context,
+                generation: r.generation,
+            }
         })
     }
 
@@ -646,8 +691,18 @@ impl Service {
         self.status(now_secs()) == DotStatus::Verified
     }
 
-    pub fn mark_replied(&self) {
-        report(DotStatus::Replied);
+    /// A slow WeChat confirmation for an earlier subscription cannot
+    /// establish that a new conversation is working.
+    fn mark_replied(&self, generation: u64) {
+        let inner = lock(&self.inner);
+        if inner.generation == generation
+            && inner
+                .live
+                .as_ref()
+                .is_some_and(|live| live.refresh_before > now_secs())
+        {
+            report(DotStatus::Replied);
+        }
     }
 
     /// Expired requests, plus every accepted request once the subscription
@@ -677,7 +732,6 @@ impl Service {
             if let Some(l) = inner.live.as_mut() {
                 l.refresh_before = 0;
             }
-            drop(inner);
             report(DotStatus::Expired);
         }
         gone
@@ -764,15 +818,14 @@ pub fn handle(service: &Service, sink: &dyn Sink, line: &[u8]) -> Value {
                 )));
             }
             match service.take(id) {
-                Some(Taken::Probe) => {
-                    report(DotStatus::ProbeOk);
-                    rpc(Ok(json!({ "delivery": "test" })))
-                }
-                Some(Taken::Chat(context)) => {
-                    report(DotStatus::CloudReplied);
+                Some(Taken::Probe) => rpc(Ok(json!({ "delivery": "test" }))),
+                Some(Taken::Chat {
+                    context,
+                    generation,
+                }) => {
                     let delivery = sink.deliver(&context, text);
                     if delivery == crate::wechat::Delivery::Confirmed {
-                        service.mark_replied();
+                        service.mark_replied(generation);
                     }
                     rpc(Ok(json!({ "delivery": delivery.label() })))
                 }

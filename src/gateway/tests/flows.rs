@@ -352,7 +352,8 @@ fn dot_replies_follow_pause() {
     rig.gateway.deliver_dot_reply("ctx", "发布提醒：周五上线");
     assert_eq!(rig.last(), "Dot　回复\n\n发布提醒：周五上线");
     rig.send("暂停");
-    rig.gateway.deliver_dot_reply("ctx", "第二条提醒");
+    let delivery = rig.gateway.deliver_dot_reply("ctx", "第二条提醒");
+    assert_eq!(delivery, crate::wechat::Delivery::Failed);
     assert_eq!(rig.last(), "Dot　回复\n转发已暂停，回复没有发回。");
 }
 

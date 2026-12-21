@@ -160,13 +160,16 @@ impl Gateway {
         }
         let head = Message::status(self.lang, self.dot_label(), self.t("回复", "reply"));
         if self.dispatch_paused() {
-            return self.send(
+            // Only a status notice reaches the phone. It must not count
+            // as a delivered answer in the MCP result or the Dot setup.
+            self.say(
                 context,
                 &head.line(self.t(
                     "转发已暂停，回复没有发回。",
                     "Forwarding is paused, so the reply was not sent.",
                 )),
             );
+            return Delivery::Failed;
         }
         let delivery = self.send(
             context,
@@ -364,6 +367,9 @@ impl Gateway {
             expired.extend(hub.expire(platform::now_ms()));
         }
         if let Some(events) = &self.events {
+            if events.reconnect_if_requested() {
+                self.forget_topics();
+            }
             expired.extend(events.expire());
             // A connection test asked for on the Mac; never blocks the sweep.
             if crate::dot::events::take_probe_request() {

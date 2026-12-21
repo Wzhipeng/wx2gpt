@@ -256,6 +256,11 @@ define_class!(
             self.show_dot_code();
         }
 
+        #[unsafe(method(reconnectDot:))]
+        fn reconnect_dot_action(&self, _sender: Option<&AnyObject>) {
+            self.reconnect_dot();
+        }
+
         #[unsafe(method(testDot:))]
         fn test_dot_action(&self, _sender: Option<&AnyObject>) {
             self.test_dot();

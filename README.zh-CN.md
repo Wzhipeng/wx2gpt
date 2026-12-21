@@ -14,7 +14,7 @@
 
 ## 安装
 
-**v0.9.10 · Apple 芯片 Mac · macOS 13 及以上**
+**v0.9.11 · Apple 芯片 Mac · macOS 13 及以上**
 
 1. 把 ChatGPT 安装到「应用程序」，登录 Codex。请使用内置 Codex 命令行工具的版本。
 2. 确认你的微信账号支持 **ClawBot**。绑定二维码由 Mac 上的 wx2gpt 提供。

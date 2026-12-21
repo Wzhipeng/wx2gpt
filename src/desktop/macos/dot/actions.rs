@@ -508,6 +508,40 @@ impl Controller {
         }
     }
 
+    /// A verified subscription cannot accept a new activation message.
+    /// Ask the worker to end just that subscription before offering one.
+    pub(in crate::desktop::macos) fn reconnect_dot(&self) {
+        if next(&self.dot_facts(&self.meta())) != Step::TestFailed {
+            self.refresh_menu(true);
+            return;
+        }
+        let sheet = Sheet::new(say("Reconnect your Dot conversation?", "重新连接 Dot 对话？"))
+            .subtitle(say(
+                "This ends the current Dot connection and discards pending Dot replies. Your tunnel, key and Codex chats stay in place.",
+                "将断开当前 Dot 对话，未返回的 Dot 回复会丢失。隧道、密钥和 Codex 会话不受影响。",
+            ))
+            .note(say(
+                "Next, create a new connection message and send it to Dot.",
+                "之后请生成新的连接消息，发给 Dot。",
+            ))
+            .safe(say("Cancel", "取消"))
+            .primary(say("Reconnect", "重新连接"), Intent::Destructive);
+        if self.show(sheet) != Answer::Primary {
+            return;
+        }
+        if next(&self.dot_facts(&self.meta())) == Step::TestFailed {
+            let sent = self
+                .core_mut()
+                .worker
+                .as_mut()
+                .is_some_and(|w| w.is_running() && w.reconnect_dot());
+            if sent {
+                self.end_dot_session();
+            }
+        }
+        self.refresh_menu(true);
+    }
+
     /// Test Connection: one fixed request through the live subscription;
     /// the page shows the agent's correlated answer, or that none came.
     pub(in crate::desktop::macos) fn test_dot(&self) {

@@ -19,6 +19,8 @@ Pair WeChat, open **Dot** in wx2gpt and choose **Turn On Dot…**. Connect WeCha
 
 When Dot subscribes, wx2gpt sends a fixed test without user data. Wait for Dot to answer, then send the suggested message to your bot in WeChat. A successful test verifies the Dot connection. Check your phone for the WeChat reply.
 
+If the test times out, check the plugin in your Dot conversation and choose **Test Again**. To switch conversations after a failed test, choose **Reconnect Dot…** and confirm. This clears pending Dot replies while keeping your tunnel, key and Codex chats. Generate a fresh connection message and send it to the new Dot conversation.
+
 If a page or option is missing, check your organization, workspace and [tunnel permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The plugin operator also needs **Tunnels → Read** and **Use**. An admin key is never needed.
 
 **Disconnect Cloud Access…**, **Turn Off Dot…**, **Forget Pairing…** and pairing another account stop the helper and remove the subscription and any saved key from this Mac. Your tunnel and key on the OpenAI Platform stay; delete them there if you no longer need them. Changing the Tunnel ID or switching to your own tunnel asks first, then ends the current subscription.

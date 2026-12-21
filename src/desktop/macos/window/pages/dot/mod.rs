@@ -99,7 +99,17 @@ impl Controller {
         let (scroll, width) = self.scroll_frame(l.body);
         let full = width - 4.;
         let tw = full - 2. * PAD;
-        let next = copy::next(step, minutes);
+        let next = if step == Step::TestFailed {
+            let state = self
+                .core()
+                .worker
+                .as_ref()
+                .map(|w| w.dot().reconnect)
+                .unwrap_or_default();
+            copy::recovery(state)
+        } else {
+            copy::next(step, minutes)
+        };
         let title_h = text_height(mtm, next.title, Type::Name, tw).max(20.);
         let body_h = text_height(mtm, &next.body, Type::Body, tw);
         let help_h = next

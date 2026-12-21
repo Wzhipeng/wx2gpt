@@ -89,6 +89,7 @@ pub fn parse_activation(line: &str) -> Option<(&str, u64)> {
 
 /// The app asks the worker for a Dot connection test with this line.
 pub const PROBE_LINE: &str = "DOT-PROBE";
+const RECONNECT_LINE: &str = "DOT-RECONNECT";
 
 /// What the last Dot connection test showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,6 +122,7 @@ pub fn parse_dot(line: &str) -> Option<&'static str> {
         "probe-sent" => "probe-sent",
         "probe-ok" => "probe-ok",
         "probe-failed" => "probe-failed",
+        "reconnect-failed" => "reconnect-failed",
         _ => return None,
     })
 }
@@ -177,6 +179,8 @@ pub fn worker_main() -> Result<(), String> {
                             gateway::resume_dispatch();
                         } else if line.trim_end() == PROBE_LINE {
                             crate::dot::events::ask_probe();
+                        } else if line.trim_end() == RECONNECT_LINE {
+                            crate::dot::events::ask_reconnect();
                         } else if let Some(timing) = gateway::Timing::parse_line(&line) {
                             gateway::timing::set_current(timing);
                         }
@@ -236,6 +240,14 @@ pub struct Worker {
     awake: Option<Child>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reconnect {
+    #[default]
+    Idle,
+    Pending,
+    Failed,
+}
+
 /// What the app shows on its Dot page. A reply is only counted once the
 /// gateway actually delivered a Dot answer to WeChat in this run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -248,6 +260,7 @@ pub struct DotReport {
     /// WeChat confirmed a Dot reply.
     pub replied: bool,
     pub probe: Probe,
+    pub reconnect: Reconnect,
 }
 
 impl DotReport {
@@ -267,22 +280,28 @@ impl DotReport {
                 };
             }
             "verified" => self.state = DotState::Verified,
+            _ if self.state != DotState::Verified => {}
+            "reconnect-failed" => self.reconnect = Reconnect::Failed,
             "accepted" => self.awaiting = true,
             "cloud-replied" => {
                 self.awaiting = false;
                 self.cloud_replied = true;
             }
-            "probe-sent" => self.probe = Probe::Sent,
+            "probe-sent" => {
+                self.probe = Probe::Sent;
+                self.reconnect = Reconnect::Idle;
+            }
             "probe-ok" => {
                 self.probe = Probe::Ok;
                 self.cloud_replied = true;
             }
             "probe-failed" => self.probe = Probe::Failed,
-            _ => {
+            "replied" => {
                 self.awaiting = false;
                 self.cloud_replied = true;
                 self.replied = true;
             }
+            _ => {}
         }
     }
 }
@@ -405,28 +424,45 @@ impl Worker {
         lock(&self.phone).take()
     }
 
-    /// Resumes forwarding after a pause from the phone.
-    pub fn send_resume(&mut self) -> bool {
+    fn send_line(&mut self, command: &str) -> bool {
         use std::io::Write;
         let Some(stdin) = self.stdin.as_mut() else {
             return false;
         };
-        stdin
-            .write_all(format!("{RESUME_LINE}\n").as_bytes())
-            .is_ok()
-            && stdin.flush().is_ok()
+        writeln!(stdin, "{command}").is_ok() && stdin.flush().is_ok()
     }
 
-    /// Asks the worker for one Dot connection test.
+    /// Resumes forwarding after a pause from the phone.
+    pub fn send_resume(&mut self) -> bool {
+        self.send_line(RESUME_LINE)
+    }
+
     pub fn send_probe(&mut self) -> bool {
-        use std::io::Write;
-        let Some(stdin) = self.stdin.as_mut() else {
-            return false;
-        };
-        stdin
-            .write_all(format!("{PROBE_LINE}\n").as_bytes())
-            .is_ok()
-            && stdin.flush().is_ok()
+        self.send_line(PROBE_LINE)
+    }
+
+    /// A confirmed recovery after a failed test, never a successful or
+    /// already replaced conversation. The worker acknowledges with waiting.
+    pub fn reconnect_dot(&mut self) -> bool {
+        {
+            let mut report = lock(&self.dot);
+            if report.state != DotState::Verified
+                || report.probe != Probe::Failed
+                || report.cloud_replied
+                || report.reconnect == Reconnect::Pending
+            {
+                return false;
+            }
+            report.reconnect = Reconnect::Pending;
+        }
+        if self.send_line(RECONNECT_LINE) {
+            return true;
+        }
+        let mut report = lock(&self.dot);
+        if report.reconnect == Reconnect::Pending {
+            report.reconnect = Reconnect::Failed;
+        }
+        false
     }
 
     /// Hands a one-time activation digest to the worker. Never the code itself.
@@ -507,6 +543,22 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_must_be_acknowledged_by_the_worker() {
+        let mut r = DotReport::default();
+        r.apply("verified");
+        r.apply("probe-failed");
+        r.reconnect = Reconnect::Pending;
+        r.apply(parse_dot("DOT reconnect-failed\n").unwrap());
+        assert_eq!(r.reconnect, Reconnect::Failed);
+        assert_eq!(r.state, DotState::Verified);
+        r.apply("waiting");
+        assert_eq!(r.reconnect, Reconnect::Idle);
+        assert_eq!(r.probe, Probe::None);
+        r.apply("unknown");
+        assert!(!r.replied);
+    }
+
+    #[test]
     fn a_new_subscription_never_shows_earlier_success() {
         let mut r = DotReport::default();
         for label in ["verified", "probe-sent", "probe-ok", "replied"] {
@@ -522,6 +574,17 @@ mod tests {
             r.apply(label);
             assert!(!r.cloud_replied && !r.replied && !r.awaiting);
             assert_eq!(r.probe, Probe::None);
+            for stale in [
+                "probe-ok",
+                "cloud-replied",
+                "replied",
+                "accepted",
+                "reconnect-failed",
+            ] {
+                r.apply(stale);
+            }
+            assert!(!r.cloud_replied && !r.replied && !r.awaiting);
+            assert_eq!(r.reconnect, Reconnect::Idle);
             r.apply("verified");
             assert_eq!(r.state, DotState::Verified);
             assert!(!r.cloud_replied);

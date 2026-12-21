@@ -446,6 +446,7 @@ fn mcp_lists_events_and_never_exposes_wx_next() {
 
 #[test]
 fn the_mac_probe_goes_the_same_way_but_never_into_wechat() {
+    let _g = lock(&TEST_SERIAL);
     let t = TempDir::new();
     let (post, seen) = echo();
     let s = Service::open_with(&t.0, "owner-a", Arc::new(MemSecrets::default()), post).unwrap();
@@ -504,4 +505,57 @@ fn the_mac_probe_goes_the_same_way_but_never_into_wechat() {
     ask_probe();
     assert!(take_probe_request());
     assert!(!take_probe_request());
+}
+
+#[test]
+fn new_requests_do_not_swallow_expiry_notices_before_the_sweep() {
+    let t = TempDir::new();
+    let (post, _) = echo();
+    let s = Service::open_with(&t.0, "owner-a", Arc::new(MemSecrets::default()), post).unwrap();
+    s.install(URL, now_secs() + 100);
+    s.submit("first", "first-context").unwrap();
+    s.probe();
+    for request in &mut lock(&s.inner).pending {
+        request.created_ms = 0;
+    }
+    s.submit("next", "next-context").unwrap();
+    assert_eq!(s.expire(), ["first-context"]);
+    assert!(s.expire().is_empty());
+    assert_eq!(lock(&s.inner).pending.len(), 1);
+}
+
+#[test]
+fn reconnect_only_clears_the_current_dot_subscription_and_requires_a_new_code() {
+    let _g = lock(&TEST_SERIAL);
+    let t = TempDir::new();
+    let secrets = Arc::new(MemSecrets::default());
+    let (post, seen) = echo();
+    let service = Service::open_with(&t.0, "owner-a", secrets.clone(), post).unwrap();
+    activate();
+    service.subscribe(&params(Some("abc123"))).unwrap();
+    service.submit("pending", "original").unwrap();
+    let previous = lock(&seen)[1]["data"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    activate();
+    ask_probe();
+    ask_reconnect();
+    {
+        let _busy = lock(&service.lifecycle);
+        assert!(!service.reconnect_if_requested());
+        assert!(service.connected());
+    }
+    assert!(service.reconnect_if_requested());
+    assert!(!service.connected());
+    assert!(!take_probe_request());
+    assert!(service.fetch(&previous).is_none());
+    assert!(!t.0.join(STATE_NAME).exists());
+    assert!(lock(&secrets.0).is_empty());
+    assert!(service.subscribe(&params(Some("abc123"))).is_err());
+    activate();
+    service.subscribe(&params(Some("abc123"))).unwrap();
+    assert!(!service.reconnect_if_requested());
+    assert!(service.connected());
+    assert!(service.take(&previous).is_none());
 }
