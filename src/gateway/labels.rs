@@ -107,6 +107,7 @@ mod tests {
 
     fn route(alias: &str, label: Option<&str>) -> Route {
         Route {
+            deliver_results: false,
             alias: alias.into(),
             mode: RouteMode::Existing,
             cwd: "/tmp".into(),
@@ -121,6 +122,7 @@ mod tests {
 
     fn project(alias: &str, name: &str, label: Option<&str>) -> ProjectRoute {
         ProjectRoute {
+            deliver_results: false,
             alias: alias.into(),
             project_id: String::new(),
             root: String::new(),

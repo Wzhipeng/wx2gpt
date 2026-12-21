@@ -52,6 +52,7 @@ impl Gateway {
                 .collect(),
             projects: setup.projects.clone(),
             status_only: setup.status_only.iter().cloned().collect(),
+            results_off: setup.results_off.iter().cloned().collect(),
             lang: setup.phone,
             dot: setup.dot_enabled.then(|| Arc::new(Hub::new())),
             events: wiring.events,
@@ -70,6 +71,9 @@ impl Gateway {
             pause_unsaved: AtomicBool::new(false),
             busy_threads: Mutex::new(HashSet::new()),
             loading: AtomicBool::new(false),
+            results_busy: AtomicBool::new(false),
+            phone_approvals: setup.phone_approvals,
+            approval: Mutex::new(None),
             access_revision: setup.access.revision(),
             stale: AtomicBool::new(false),
         }

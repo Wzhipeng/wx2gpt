@@ -108,9 +108,18 @@ pub struct Grant {
     /// until the owner reviews them again on the Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_account: Option<String>,
+    /// Opt-in: a task's file changes and the files it delivers may come
+    /// back to WeChat. Only with text replies; see [`Grant::returns_results`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub results: bool,
 }
 
 impl Grant {
+    /// Changes and delivered files come back: opted in, and answers may.
+    pub fn returns_results(&self) -> bool {
+        self.results && self.allow_text_reply && !self.needs_review()
+    }
+
     /// Saved before grants were tied to a Codex account; never used until
     /// reviewed again on the Mac.
     pub fn needs_review(&self) -> bool {
@@ -138,6 +147,16 @@ pub struct ProjectGrant {
     /// Optional end of the grant, Unix ms. An expired grant is inert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_ms: Option<u64>,
+    /// Opt-in, as for [`Grant::results`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub results: bool,
+}
+
+impl ProjectGrant {
+    /// Changes and delivered files come back: opted in, and answers may.
+    pub fn returns_results(&self) -> bool {
+        self.results && self.allow_text_reply
+    }
 }
 
 fn is_false(v: &bool) -> bool {
@@ -211,6 +230,36 @@ pub struct Profile {
     /// Forwarding was paused from the phone; only the Mac resumes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dispatch_paused: bool,
+    /// Opt-in: in Follow Codex, the default chat's command approvals are
+    /// asked on the paired phone instead of declined. Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub phone_approvals: bool,
+}
+
+impl Profile {
+    /// Phone approvals apply: opted in and the default chat follows Codex.
+    pub fn approvals_on_phone(&self) -> bool {
+        self.phone_approvals
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|b| b.chat_mode() == ChatMode::FollowCodex)
+    }
+
+    /// Drops opt-ins whose preconditions are gone, so they never come back
+    /// by themselves: results on a status-only grant or one waiting for
+    /// review (so reviewing or changing it later starts from off), and phone
+    /// approvals once the default chat stops following Codex or the
+    /// pairing ends.
+    fn settle_opt_ins(&mut self) {
+        for g in &mut self.grants {
+            g.results &= g.allow_text_reply && !g.needs_review();
+        }
+        for g in &mut self.project_grants {
+            g.results &= g.allow_text_reply;
+        }
+        self.phone_approvals = self.approvals_on_phone();
+    }
 }
 
 impl Default for Profile {
@@ -230,6 +279,7 @@ impl Default for Profile {
             dot_excerpts: false,
             mac_label: None,
             dispatch_paused: false,
+            phone_approvals: false,
         }
     }
 }
@@ -246,6 +296,7 @@ impl Profile {
             && self.dot_events == other.dot_events
             && self.dot_excerpts == other.dot_excerpts
             && self.mac_label == other.mac_label
+            && self.approvals_on_phone() == other.approvals_on_phone()
     }
 
     fn valid(&self) -> bool {
@@ -351,7 +402,11 @@ impl ProfileStore {
         let _lock = private_fs::lock_file_wait(&self.dir.join(LOCK_NAME), wait)
             .map_err(|_| "desktop settings are busy; try again")?;
         let mut meta = self.load()?;
+        // Before, so a stale opt-in in the file cannot carry into the
+        // change; after, for opt-ins the change itself ends.
+        meta.settle_opt_ins();
         let out = change(&mut meta)?;
+        meta.settle_opt_ins();
         self.save(&meta)?;
         Ok(out)
     }
@@ -416,6 +471,7 @@ impl ProfileStore {
             meta.dot_excerpts = false;
             meta.notifications = false;
             meta.dispatch_paused = false;
+            meta.phone_approvals = false;
             Ok(())
         });
         if saved.is_err() && stored.get() {
@@ -622,6 +678,7 @@ impl ProfileStore {
             account = account.with_base(base).map_err(str::to_owned)?;
         }
         let mut routes = vec![Route {
+            deliver_results: false,
             alias: SAFE_ALIAS.to_owned(),
             mode: RouteMode::Managed,
             cwd: self.chat_dir().map_err(str::to_owned)?,
@@ -633,6 +690,7 @@ impl ProfileStore {
             tools: None,
         }];
         routes.extend(meta.usable_grants().into_iter().map(|g| Route {
+            deliver_results: g.returns_results(),
             alias: g.alias.clone(),
             mode: RouteMode::Existing,
             cwd: g.cwd.clone(),
@@ -653,6 +711,7 @@ impl ProfileStore {
             .active_project_grants()
             .into_iter()
             .map(|g| ProjectRoute {
+                deliver_results: g.returns_results(),
                 alias: g.alias.clone(),
                 project_id: g.project_id.clone(),
                 root: g.root.clone(),
@@ -668,6 +727,7 @@ impl ProfileStore {
         let tools = b.chat_mode().tools();
         if let Some(policy) = tools {
             routes.push(Route {
+                deliver_results: false,
                 alias: DEFAULT_ALIAS.to_owned(),
                 mode: RouteMode::Managed,
                 cwd: self.default_chat_dir().map_err(str::to_owned)?,
@@ -686,6 +746,13 @@ impl ProfileStore {
             .map(|g| g.thread_id.clone())
             .collect();
         Ok(GatewaySetup {
+            phone_approvals: meta.approvals_on_phone(),
+            results_off: meta
+                .active_grants()
+                .into_iter()
+                .filter(|g| !g.returns_results())
+                .map(|g| g.thread_id.clone())
+                .collect(),
             routes,
             projects,
             status_only,

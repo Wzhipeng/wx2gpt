@@ -54,6 +54,8 @@ Only authorized titles and paths appear in the conversation list. Access decisio
    | [copy/](../src/gateway/copy/) | The one formatter for every phone message: source and state, blank line, result, one next step. Answers are screened before they are shortened. |
    | [tasks/](../src/gateway/tasks/) | In-memory task book for `任务` and `今日`. |
    | [forward.rs](../src/gateway/forward.rs), [dot_link.rs](../src/gateway/dot_link.rs), [health.rs](../src/gateway/health.rs) | Sending text and results, Dot, and `检查` / `暂停`. |
+   | [results/](../src/gateway/results/) | `变更` / `diff` (a task's reported changes as a `.diff`) and `验收` / `deliver` (the per-task export folder in [export.rs](../src/gateway/results/export.rs)), gated by the per-grant opt-in before every send. |
+   | [approvals.rs](../src/gateway/approvals.rs) | Opt-in command approvals for the default chat in Follow Codex: prompt, one-time code, and declining on any change. |
 
    [ports.rs](../src/gateway/ports.rs) is the seam for tests: the outbox,
    the Codex runner and `Access`, which rechecks the binding and each grant
@@ -71,8 +73,10 @@ Only authorized titles and paths appear in the conversation list. Access decisio
    fakes.
 4. [Codex](../src/codex/) owns the process connection, inventory, protocol
    checks and turn correlation. [projects.rs](../src/codex/projects.rs)
-   parses projects, the account tag and project thread scope. Route policy
-   stays in the gateway.
+   parses projects, the account tag and project thread scope.
+   [changes.rs](../src/codex/changes.rs) turns one turn's `fileChange` items
+   into a diff, and [approvals.rs](../src/codex/approvals.rs) checks a held
+   command approval. Route policy stays in the gateway.
 5. [Redaction](../src/redaction.rs) filters answers that the route allows
    through. The WeChat client replies in the original message context.
    A failed or uncertain submission is never automatically resubmitted.

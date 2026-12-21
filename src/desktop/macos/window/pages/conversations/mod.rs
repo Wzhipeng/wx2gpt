@@ -70,11 +70,11 @@ fn troubled(status: &str) -> bool {
     )
 }
 
-fn reply_mode(text_replies: bool) -> &'static str {
-    if text_replies {
-        "Filtered text"
-    } else {
-        "Status only"
+fn reply_mode(text_replies: bool, results: bool) -> &'static str {
+    match (text_replies, results) {
+        (true, true) => "Text + files",
+        (true, false) => "Filtered text",
+        (false, _) => "Status only",
     }
 }
 
@@ -403,7 +403,7 @@ impl Controller {
         }
         meta.extend(ends_note(row.expires_ms));
         if c.compact {
-            meta.push(tr(reply_mode(row.text_replies)).to_owned());
+            meta.push(tr(reply_mode(row.text_replies, row.results)).to_owned());
         }
         meta.push(match row.key.kind {
             rows::Kind::Chat => row.context.clone(),
@@ -422,8 +422,35 @@ impl Controller {
             Type::Caption,
             p.body,
         );
-        if !c.compact {
-            let mode = tr(reply_mode(row.text_replies));
+        let index = {
+            let mut ui = self.ivars().ui.borrow_mut();
+            ui.grants.push(row.key.clone());
+            ui.grants.len() as isize - 1
+        };
+        // Changes and files: the reply chip when there is room, a small
+        // button by the command when narrow. Same action, same purpose.
+        let purpose = format!(
+            "{} {}",
+            tr("Changes and files from WeChat tasks:"),
+            row.title
+        );
+        let edit = if c.compact {
+            Button::new(
+                self.mtm(),
+                Kind::Link,
+                "",
+                Some(if row.results {
+                    "doc.badge.arrow.up.fill"
+                } else {
+                    "doc.badge.arrow.up"
+                }),
+                rect(c.files_x, y + 14., c.files_w, 36.),
+                self.target(),
+                sel!(editResults:),
+            )
+        } else {
+            // "›" says the chip opens a choice.
+            let mode = format!("{} ›", tr(reply_mode(row.text_replies, row.results)));
             let chip_w = (mode
                 .chars()
                 .map(|ch| if ch.is_ascii() { 6.6 } else { 12.2 })
@@ -441,23 +468,21 @@ impl Controller {
                 },
                 7.,
             );
-            let tag = widgets::label(
-                doc,
-                mode,
-                rect(c.chip_x, y + 24., chip_w, 16.),
-                Type::Caption,
-                if row.text_replies { p.accent } else { p.body },
-            );
-            tag.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-            tag.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
-                12., 0.3,
-            )));
-        }
-        let index = {
-            let mut ui = self.ivars().ui.borrow_mut();
-            ui.grants.push(row.key.clone());
-            ui.grants.len() as isize - 1
+            Button::new(
+                self.mtm(),
+                Kind::Link,
+                &mode,
+                None,
+                chip,
+                self.target(),
+                sel!(editResults:),
+            )
         };
+        edit.setTag(index);
+        edit.setEnabled(enabled && !row.needs_review);
+        edit.setToolTip(Some(&NSString::from_str(&purpose)));
+        edit.setAccessibilityLabel(Some(&NSString::from_str(&purpose)));
+        doc.addSubview(&edit);
         let command = rect(c.command_x, y + 14., c.command_w, 36.);
         if row.needs_review {
             // The phone cannot use it yet, so the row offers the review

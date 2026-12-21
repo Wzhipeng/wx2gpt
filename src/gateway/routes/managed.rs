@@ -80,7 +80,12 @@ impl Gateway {
             }
         };
         lock(&slot.runtime).session = None;
-        let connection = Connection::spawn(true).map_err(|_| NotSent::CodexUnavailable)?;
+        let events = if self.approvals_for(slot) {
+            codex::Events::ForwardHoldingApprovals
+        } else {
+            codex::Events::Forward
+        };
+        let connection = Connection::spawn_with(events).map_err(|_| NotSent::CodexUnavailable)?;
         self.track(&connection);
         self.write_gate(slot.config.grant())?;
         let cwd = &slot.config.cwd;
@@ -173,7 +178,10 @@ impl Gateway {
         // worker shutdown.
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
         let mut told_approval = false;
+        // Declined when dropped unanswered, on every way out of the loop.
+        let mut held = None;
         loop {
+            self.settle_approval(slot, &mut held);
             if stopping() {
                 return Outcome::Unknown(Unknown::Stopping);
             }
@@ -189,6 +197,26 @@ impl Gateway {
                 }
             }
             if let Some(ev) = session.connection.next_event(EVENT_WAIT) {
+                if ev.get("method").and_then(|m| m.as_str())
+                    == Some(codex::approvals::APPROVAL_REQUEST)
+                {
+                    self.ask_approval(
+                        slot,
+                        &session,
+                        &turn_id,
+                        &ev["params"],
+                        &label,
+                        context,
+                        &mut held,
+                    );
+                    continue;
+                }
+                if ev.get("method").and_then(|m| m.as_str())
+                    == Some(codex::approvals::REQUEST_RESOLVED)
+                {
+                    self.approval_resolved(&ev["params"], &mut held);
+                    continue;
+                }
                 if ev.get("method").and_then(|m| m.as_str()) == Some(codex::APPROVAL_DECLINED) {
                     if !std::mem::replace(&mut told_approval, true) {
                         self.say(context, &self.approval_declined(&label));
@@ -253,6 +281,10 @@ impl Gateway {
             Some(ToolPolicy::Workspace) => self.t(
                 "默认聊天，可写入工作区和临时目录，可读取其他文件。",
                 "Default chat; it writes in its workspace and temporary folders and can read other files.",
+            ),
+            Some(ToolPolicy::FollowCodex) if self.phone_approvals => self.t(
+                "默认聊天，按 Mac 上的 Codex 设置运行；需要审批的命令会发到微信，由你单次同意或拒绝。",
+                "Default chat; it follows the Mac's Codex settings. Commands that need approval come to WeChat for a one-time yes or no.",
             ),
             Some(ToolPolicy::FollowCodex) => self.t(
                 "默认聊天，按 Mac 上的 Codex 设置运行，微信无法批准操作。",

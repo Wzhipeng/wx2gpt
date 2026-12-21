@@ -1,3 +1,4 @@
+mod approvals;
 mod expiry;
 mod fakes;
 mod flows;

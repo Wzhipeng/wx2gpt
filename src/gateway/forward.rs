@@ -11,6 +11,7 @@ use crate::platform::lock;
 use super::copy::{Message, NotSent, Outcome};
 use super::phone::{Stamp, Target, Where, Why};
 use super::ports::Job;
+use super::results::ExportDir;
 use super::tasks::Via;
 use super::{BusyGuard, Gateway, WorkGuard};
 
@@ -22,6 +23,20 @@ impl Gateway {
         text: String,
         context: String,
         via: Via,
+    ) {
+        self.dispatch_to(target, text, context, via, None);
+    }
+
+    /// As [`Gateway::deliver_to`]; with `export`, the files the task saves
+    /// there are sent after the result (`验收`). Dropping it on any refusal
+    /// removes the empty folder.
+    pub(super) fn dispatch_to(
+        self: &Arc<Self>,
+        target: Target,
+        text: String,
+        context: String,
+        via: Via,
+        export: Option<ExportDir>,
     ) {
         let label = self.target_label(&target);
         if self.dispatch_paused() {
@@ -37,7 +52,7 @@ impl Gateway {
         match target {
             Target::Topic(topic) => self.dot_follow_up(&topic, text, context),
             Target::Route(_) | Target::Thread(_) => {
-                self.start_codex(target, label, text, context, via)
+                self.start_codex(target, label, text, context, via, export)
             }
         }
     }
@@ -49,6 +64,7 @@ impl Gateway {
         text: String,
         context: String,
         via: Via,
+        export: Option<ExportDir>,
     ) {
         let busy = match &target {
             Target::Route(alias) => match self.slot(alias) {
@@ -81,6 +97,9 @@ impl Gateway {
             work.finish(&outcome);
             drop(work);
             gateway.deliver_result(&job.target, &outcome, &job.context);
+            if let Some(export) = export {
+                gateway.deliver_exports(&job.target, export, &outcome, &job.context);
+            }
         });
     }
 

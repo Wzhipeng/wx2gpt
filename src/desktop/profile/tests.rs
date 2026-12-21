@@ -149,6 +149,7 @@ fn grants_are_owner_bound() {
     let mut meta = d.load().unwrap();
     let cwd = config::real_canon(t.0.to_str().unwrap()).unwrap();
     meta.grants.push(Grant {
+        results: false,
         alias: "stale".into(),
         thread_id: "33333333-3333-4333-8333-333333333333".into(),
         cwd,
@@ -418,6 +419,8 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
 }
 
 const WEB: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER: &str = "44444444-4444-4444-8444-444444444444";
+const SHOP: &str = "55555555-5555-4555-8555-555555555555";
 
 /// The saved binding with another bot and owner (or a made-up one when
 /// unpaired), as an older or foreign worker would hold it.
@@ -511,6 +514,7 @@ fn desktop_access_rechecks_the_saved_grant_and_reply_policy() {
         .unwrap();
     let access = access_for(&d, "owner1");
     let web = |replies| GrantRef {
+        results: false,
         alias: "web",
         id: Some(WEB),
         replies,
@@ -525,6 +529,7 @@ fn desktop_access_rechecks_the_saved_grant_and_reply_policy() {
     assert!(access.granted(web(false)));
     assert_ne!(access.revision(), before);
     assert!(!access.granted(GrantRef {
+        results: false,
         alias: "web",
         id: Some("22222222-2222-4222-8222-222222222222"),
         replies: false,
@@ -645,6 +650,7 @@ fn an_earlier_grant_waits_for_review_and_keeps_its_restrictions() {
 
     let access = access_for(&d, "owner1");
     let web = GrantRef {
+        results: false,
         alias: "web",
         id: Some(WEB),
         replies: false,
@@ -707,6 +713,7 @@ fn a_view_answers_from_one_read_of_the_settings() {
         .unwrap();
     let access = access_for(&d, "owner1");
     let web = |replies| GrantRef {
+        results: false,
         alias: "web",
         id: Some(WEB),
         replies,
@@ -720,6 +727,7 @@ fn a_view_answers_from_one_read_of_the_settings() {
     assert!(!access.view().granted(web(false)));
     d.forget(&s).unwrap();
     assert!(!access.view().granted(GrantRef {
+        results: false,
         alias: SAFE_ALIAS,
         id: None,
         replies: true,
@@ -779,6 +787,7 @@ fn default_chat(mode: ChatMode, at: u64) -> (TempDir, ProfileStore, MemSecrets) 
 
 fn chat_ref(id: Option<&str>) -> crate::gateway::GrantRef<'_> {
     crate::gateway::GrantRef {
+        results: false,
         alias: DEFAULT_ALIAS,
         id,
         replies: true,
@@ -870,6 +879,7 @@ fn the_saved_level_is_rechecked_at_every_use() {
     assert!(!access.bound());
     assert!(!access.granted(tools.grant()));
     assert!(!access.granted(crate::gateway::GrantRef {
+        results: false,
         alias: SAFE_ALIAS,
         id: None,
         replies: true
@@ -1050,4 +1060,119 @@ fn a_pause_waiting_for_the_lock_rechecks_the_pairing_after_it() {
     };
     assert_eq!(waiter.join().unwrap(), Err("the pairing changed"));
     assert!(!d.load().unwrap().dispatch_paused);
+}
+
+#[test]
+fn returning_results_is_an_explicit_opt_in_per_grant_with_text_replies() {
+    let (_t, d, s, cwd) = paired();
+    let none = GrantOptions::default();
+    d.add_grant("web", WEB, &cwd, true, &none, ACCOUNT).unwrap();
+    d.add_grant("ops", OTHER, &cwd, false, &none, ACCOUNT)
+        .unwrap();
+    let route = |d: &ProfileStore, alias: &str| {
+        d.worker_setup(&s)
+            .unwrap()
+            .routes
+            .into_iter()
+            .find(|r| r.alias == alias)
+            .unwrap()
+    };
+    // Off by default, including for grants saved before 0.9.6.
+    assert!(!route(&d, "web").deliver_results);
+    let access = access_for(&d, "owner1");
+    let web = route(&d, "web");
+    assert!(access.granted(web.grant()));
+    assert!(!access.granted(web.grant().for_results()));
+    // Only the exact grant: the alias with another conversation is not it.
+    assert!(d.set_grant_results("web", OTHER, true).is_err());
+    // Never for a status-only grant.
+    assert!(d.set_grant_results("ops", OTHER, true).is_err());
+    let before = d.load().unwrap();
+    let started = access.revision();
+    d.set_grant_results("web", WEB, true).unwrap();
+    let after = d.load().unwrap();
+    assert!(!before.same_access(&after), "a running worker restarts");
+    assert_ne!(access.revision(), started, "the old worker stops sending");
+    let fresh = access_for(&d, "owner1");
+    let web = route(&d, "web");
+    assert!(web.deliver_results);
+    assert!(fresh.granted(web.grant().for_results()));
+    // A saved grant narrowed to status only stops results at once.
+    d.update(|m| {
+        m.grants[0].allow_text_reply = false;
+        Ok(())
+    })
+    .unwrap();
+    let narrowed = access_for(&d, "owner1");
+    assert!(!narrowed.granted(web.grant().for_results()));
+    assert!(!route(&d, "web").deliver_results);
+    // Text replies coming back later do not bring the opt-in back.
+    d.update(|m| {
+        m.grants[0].allow_text_reply = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!route(&d, "web").deliver_results);
+    assert!(!d.load().unwrap().grants[0].results);
+    // A file carrying the opt-in on a status-only grant or one waiting for
+    // review drops it on the next save, so reviewing it starts from off.
+    let mut stale: Profile = serde_json::from_str(
+        r#"{"version":1,"binding":null,"phone_approvals":true,"grants":[
+            {"alias":"a","thread_id":"t1","cwd":"/","allow_text_reply":false,"owner_tag":"o","results":true},
+            {"alias":"b","thread_id":"t2","cwd":"/","allow_text_reply":true,"owner_tag":"o","results":true}
+        ]}"#,
+    )
+    .unwrap();
+    assert!(stale.grants.iter().all(|g| !g.returns_results()));
+    stale.settle_opt_ins();
+    assert!(stale.grants.iter().all(|g| !g.results));
+    assert!(!stale.phone_approvals, "no pairing, no approvals");
+    // The default and safe chats never return results.
+    let safe = route(&d, SAFE_ALIAS);
+    assert!(!narrowed.granted(safe.grant().for_results()));
+    // Old profiles without the field read as off.
+    let raw: Profile = serde_json::from_str(
+        r#"{"version":1,"binding":null,"grants":[{"alias":"x","thread_id":"t","cwd":"/","allow_text_reply":true,"owner_tag":"o"}]}"#,
+    )
+    .unwrap();
+    assert!(!raw.grants[0].returns_results());
+}
+
+#[test]
+fn project_results_and_phone_approvals_follow_their_preconditions() {
+    let (_t, d, s, cwd) = paired();
+    let none = GrantOptions::default();
+    let project = NewProject {
+        id: SHOP,
+        root: &cwd,
+        name: "商城",
+        codex_account: ACCOUNT,
+    };
+    d.add_project_grant("shop", &project, false, &none).unwrap();
+    assert!(
+        d.set_project_results("shop", SHOP, true).is_err(),
+        "status only"
+    );
+    d.revoke_project_grant("shop").unwrap();
+    d.add_project_grant("shop", &project, true, &none).unwrap();
+    d.set_project_results("shop", SHOP, true).unwrap();
+    assert!(d.worker_setup(&s).unwrap().projects[0].deliver_results);
+    d.set_project_results("shop", SHOP, false).unwrap();
+    assert!(!d.worker_setup(&s).unwrap().projects[0].deliver_results);
+
+    // Phone approvals only in Follow Codex; switching away turns them off
+    // in effect, and unpairing clears them.
+    assert!(d.set_phone_approvals(true).is_err());
+    d.set_chat_mode(ChatMode::FollowCodex, 10).unwrap();
+    d.set_phone_approvals(true).unwrap();
+    assert!(d.worker_setup(&s).unwrap().phone_approvals);
+    d.set_chat_mode(ChatMode::Mac, 20).unwrap();
+    assert!(!d.worker_setup(&s).unwrap().phone_approvals);
+    // Coming back to Follow Codex needs a new opt-in.
+    d.set_chat_mode(ChatMode::FollowCodex, 30).unwrap();
+    assert!(!d.worker_setup(&s).unwrap().phone_approvals);
+    assert!(!d.load().unwrap().phone_approvals);
+    d.set_phone_approvals(true).unwrap();
+    d.forget(&s).unwrap();
+    assert!(!d.load().unwrap().phone_approvals);
 }

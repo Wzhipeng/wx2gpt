@@ -25,12 +25,28 @@ const CONTEXT: &str = "ctx";
 pub struct Phone {
     sent: Mutex<Vec<String>>,
     delivery: Mutex<Delivery>,
+    /// Files that were sent (after the check that follows the upload), as
+    /// their WeChat name and size.
+    pub files: Mutex<Vec<(String, usize)>>,
 }
 
 impl Outbox for Phone {
     fn send(&self, _context: &str, text: &str) -> Delivery {
         lock(&self.sent).push(text.to_owned());
         *lock(&self.delivery)
+    }
+
+    fn send_file(
+        &self,
+        _context: &str,
+        file: &crate::wechat::Attachment,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> crate::gateway::ports::FileDelivery {
+        if !still_allowed() {
+            return crate::gateway::ports::FileDelivery::Withheld;
+        }
+        lock(&self.files).push((file.kind().label().to_owned(), file.len()));
+        crate::gateway::ports::FileDelivery::Sent(*lock(&self.delivery))
     }
 }
 
@@ -136,6 +152,14 @@ pub struct Codex {
     outcome: Mutex<Outcome>,
     held: Mutex<bool>,
     released: Condvar,
+    /// Codex now reports a different account or project.
+    pub account_changed: AtomicBool,
+    /// Saved access changes while Codex is checked for the n-th time from
+    /// now, like a revoke that lands while Codex is slow to answer.
+    pub change_on_check: Mutex<Option<(usize, Arc<Grants>)>>,
+    /// Files the fake task saves into the folder named in a delivery
+    /// request, as (name, bytes).
+    pub saves: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl Codex {
@@ -154,9 +178,32 @@ impl Codex {
 }
 
 impl Runner for Codex {
+    fn same_codex_side(&self, _: &Gateway, _: &Target) -> bool {
+        if let Some((checks_left, grants)) = lock(&self.change_on_check).as_mut() {
+            *checks_left -= 1;
+            if *checks_left == 0 {
+                grants.change_saved();
+            }
+        }
+        !self.account_changed.load(Ordering::SeqCst)
+    }
+
     fn run(&self, _: &Arc<Gateway>, job: &Job, work: &WorkGuard) -> Outcome {
         lock(&self.jobs).push((job.target.clone(), job.text.clone()));
         work.accept();
+        // Like a queued request: it is known as one Codex message.
+        work.sent(WEB_THREAD, "client-1");
+        // A delivery request names its folder; save the planned files there.
+        if let Some(dir) = job
+            .text
+            .split_once("directly in ")
+            .and_then(|(_, rest)| rest.split_once(" (no subfolders"))
+            .map(|(dir, _)| std::path::PathBuf::from(dir))
+        {
+            for (name, bytes) in lock(&self.saves).iter() {
+                std::fs::write(dir.join(name), bytes).expect("save");
+            }
+        }
         let mut held = lock(&self.held);
         while *held {
             held = self.released.wait(held).unwrap_or_else(|e| e.into_inner());
@@ -177,6 +224,7 @@ pub struct Rig {
 
 fn route(alias: &str, mode: RouteMode, thread: Option<&str>, label: Option<&str>) -> Route {
     Route {
+        deliver_results: false,
         alias: alias.into(),
         mode,
         cwd: "/".into(),
@@ -202,13 +250,30 @@ impl Rig {
 
     /// A rig whose default chat refuses text written before `since` ms.
     pub fn with_since(since: u64) -> Rig {
-        Rig::build(Vec::new(), Vec::new(), since, None)
+        Rig::build(Vec::new(), Vec::new(), since, None, None)
+    }
+
+    /// 支付 returns changes and files, its folder being `cwd`.
+    pub fn with_results(cwd: &str) -> Rig {
+        Rig::build(Vec::new(), Vec::new(), 0, None, Some(cwd))
     }
 
     /// A desktop rig whose default chat is the internal route
     /// [`INTERNAL_DEFAULT`] with tools, as a paired Mac sets up.
     pub fn with_default_chat(since: u64) -> Rig {
-        Rig::build(Vec::new(), Vec::new(), since, Some(ToolPolicy::Mac))
+        Rig::build(Vec::new(), Vec::new(), since, Some(ToolPolicy::Mac), None)
+    }
+
+    /// A desktop rig whose default chat follows Codex with approvals on
+    /// the phone turned on.
+    pub fn with_phone_approvals() -> Rig {
+        Rig::build(
+            Vec::new(),
+            Vec::new(),
+            0,
+            Some(ToolPolicy::FollowCodex),
+            None,
+        )
     }
 
     /// Also shares the project 商城.
@@ -223,6 +288,7 @@ impl Rig {
         Rig::build(
             status_only,
             vec![ProjectRoute {
+                deliver_results: false,
                 alias: "shop".into(),
                 project_id: SHOP_PROJECT.into(),
                 root: "/".into(),
@@ -233,6 +299,7 @@ impl Rig {
             }],
             0,
             None,
+            None,
         )
     }
 
@@ -241,10 +308,12 @@ impl Rig {
         projects: Vec<ProjectRoute>,
         since: u64,
         tools: Option<ToolPolicy>,
+        results_cwd: Option<&str>,
     ) -> Rig {
         let phone = Arc::new(Phone {
             sent: Mutex::new(Vec::new()),
             delivery: Mutex::new(Delivery::Confirmed),
+            files: Mutex::new(Vec::new()),
         });
         let access = Arc::new(Grants::default());
         let codex = Arc::new(Codex {
@@ -252,12 +321,19 @@ impl Rig {
             outcome: Mutex::new(Outcome::Answer("支付测试全部通过。".into())),
             held: Mutex::new(false),
             released: Condvar::new(),
+            account_changed: AtomicBool::new(false),
+            change_on_check: Mutex::new(None),
+            saves: Mutex::new(Vec::new()),
         });
         let intake = Arc::new(Intake::default());
         let mut routes = vec![
             route("safe", RouteMode::Managed, None, None),
             route("web", RouteMode::Existing, Some(WEB_THREAD), Some("支付")),
         ];
+        if let Some(cwd) = results_cwd {
+            routes[1].deliver_results = true;
+            routes[1].cwd = cwd.into();
+        }
         let default_alias = match tools {
             Some(policy) => {
                 let mut chat = route(INTERNAL_DEFAULT, RouteMode::Managed, None, None);
@@ -268,6 +344,8 @@ impl Rig {
             None => "safe",
         };
         let setup = GatewaySetup {
+            phone_approvals: tools == Some(ToolPolicy::FollowCodex),
+            results_off: Vec::new(),
             routes,
             projects,
             status_only,

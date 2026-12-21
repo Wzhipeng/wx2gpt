@@ -94,6 +94,45 @@ fn who_callout(sheet: Sheet) -> Sheet {
     )
 }
 
+/// Consent for approving the default chat's commands from the phone.
+fn approvals_consent() -> Sheet {
+    Sheet::new(say(
+        "Approve commands from WeChat?",
+        "在微信中批准命令？",
+    ))
+    .callout(
+        Tone::Warning,
+        say(
+            "An approved command runs on this Mac",
+            "批准的命令会在本机运行",
+        ),
+        say(
+            "It runs once, with your Codex settings, as your macOS user. Whoever controls your WeChat can approve.",
+            "命令只运行一次，使用本机 Codex 设置，以当前 macOS 用户身份运行。控制你微信的人都可以批准。",
+        ),
+    )
+    .fact(
+        say("Asked", "询问"),
+        say(
+            "Only for the default chat in Follow Codex. Each request shows the full command and a one-time code; reply 同意 CODE or 拒绝 CODE in a new message within 5 minutes.",
+            "仅用于「跟随 Codex」下的默认聊天。每次请求显示完整命令和一次性代码；请在 5 分钟内另发一条「同意 代码」或「拒绝 代码」。",
+        ),
+    )
+    .fact(
+        say("Not covered", "不包括"),
+        say(
+            "Lasting permissions, rule changes, file-change approvals, or other conversations. Anything unclear, expired or interrupted is declined.",
+            "长期权限、规则修改、文件改动批准或其他会话。任何不明确、超时或中断的请求都会被拒绝。",
+        ),
+    )
+    .note(say(
+        "Turn off any time in Settings; requests are then declined as before.",
+        "可随时在设置中关闭；之后的请求照旧拒绝。",
+    ))
+    .safe(say("Cancel", "取消"))
+    .primary(say("Turn On Phone Approvals", "开启手机审批"), Intent::Widen)
+}
+
 /// One use of the choice: its sheet, what is picked first, and its buttons.
 struct Question {
     sheet: Sheet,
@@ -146,6 +185,19 @@ impl Controller {
             primary: say("Enable", "启用"),
             dismissed: Some(ChatMode::ReadOnly),
         });
+    }
+
+    /// Settings → Approve on the phone. Turning on needs consent; both
+    /// directions change access, so a running connection restarts.
+    pub(in crate::desktop::macos) fn toggle_phone_approvals(&self) {
+        let before = self.meta();
+        let on = !before.phone_approvals;
+        if on && self.show(approvals_consent()) != Answer::Primary {
+            self.refresh_menu(true);
+            return;
+        }
+        self.apply_access(&before, |store| store.set_phone_approvals(on));
+        self.refresh_menu(true);
     }
 
     /// One sheet, one save.

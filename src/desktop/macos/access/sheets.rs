@@ -356,6 +356,7 @@ mod tests {
 
     fn grant(alias: &str, text: bool) -> Grant {
         Grant {
+            results: false,
             alias: alias.into(),
             thread_id: "33333333-3333-4333-8333-333333abcdef".into(),
             cwd: "/w/site".into(),
@@ -482,6 +483,7 @@ mod tests {
             overlapping: left().lines,
         };
         let project_grant = ProjectGrant {
+            results: false,
             alias: "site".into(),
             project_id: "p-123456".into(),
             name: "Site".into(),

@@ -34,11 +34,58 @@ WeChat replies in English** for English. Both sets of words always work.
 返回默认聊天 | back to default chat   the same (also 退出项目 exit project, 普通聊天 normal chat)
 帮助 | help                  this list, short
 原文：TEXT | literal: TEXT   send TEXT as ordinary text, even a word or a number
+变更 | diff [N]              the code changes of a finished task, as a .diff (needs Text + files)
+验收 TEXT | deliver TEXT     a request whose saved files come back when it finishes (needs Text + files)
+同意 CODE | approve CODE     run a command that is waiting for approval, once (Follow Codex, opted in)
+拒绝 CODE | deny CODE        decline it
 ```
 
 With Dot turned on: `小点` (`dot`) sends the next message to Dot; `今日消息`
 (`dot inbox`) lists today's Dot replies if **Remember today's Dot messages** is
 on; a number previews one; `追问` (`follow up`) then asks about it.
+
+### Changes and delivered files
+
+Both need **Text + files** turned on for that chat or project on the Mac
+(click the **Filtered text ›** chip on its row). It is off for every grant, impossible
+for status-only grants, and a narrower grant for the same conversation that
+has it off wins. Settings are rechecked before every send: the pairing, the
+saved grant, pause, the selected conversation and the signed-in Codex
+account or project. Nothing is retried.
+
+- `变更` (`diff`) uses the newest task of the conversation you are in, once
+  it has finished. `变更 N` uses number N of the `任务` list that WeChat
+  confirmed as delivered; a list is never rebuilt or renumbered. It never
+  picks a task from another conversation, the default chat or Dot.
+- The `.diff` contains exactly the file changes Codex reported for that
+  task's own turn, with paths relative to the project. Shell edits, binary
+  files and other turns are not included, and the summary says so. It is
+  refused whole if it is over 1 MB or 200 files, leaves the project, touches
+  a credentials file such as `.env` or a private key, contains a personal
+  path such as `/Users/name`, or looks like it holds a credential.
+- `验收 TEXT` (`deliver TEXT`) sends TEXT to the conversation you are in,
+  together with a fresh folder `.wx2gpt-deliver/<random>` inside its project.
+  When the task finishes, up to 5 files that the task saved there are sent:
+  PNG, JPEG, `.txt`, `.md` and `.pdf`, at most 16 MB each and 24 MB in total.
+  Links, extra hard links, files from before the task, unknown names and
+  text that looks like a credential or personal path are skipped and
+  counted. PDFs cannot be checked. The folder and the files it held are
+  removed afterwards. Nothing outside that folder is ever taken, and
+  wx2gpt itself takes no screenshots. The task may still use its own tools.
+
+### Approvals on the phone
+
+Only the default chat in **Follow Codex**, after **Settings → Approve on the
+phone** is turned on. A command approval for its running task arrives with
+the full command and a one-time code. `同意 CODE` runs it once, and `拒绝 CODE`
+declines it. Only a later message within 5 minutes counts. Three wrong codes,
+a pause, changed access, a closed session, the end of the task or wx2gpt
+stopping decline it. A command that is too long, contains hidden characters,
+looks like it holds a credential, needs network or other permissions, or
+runs outside the chat's folder is declined without asking. Lasting rules
+and session-wide permissions are never granted. Conversations shared from
+the Codex desktop app still decline approvals as before. A code-like answer
+(`同意 K7Q2M`, `approve K7Q2MX now`) is refused and never sent as chat.
 
 ### What a reply looks like
 

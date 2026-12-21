@@ -102,6 +102,7 @@ impl Gateway {
             _ => return Outcome::Unknown(Unknown::NoAck),
         }
         println!("EXISTING_QUEUED");
+        work.sent(thread, &client_id);
         work.progress(State::Queued);
         self.say(to.context, &self.accepted(to.label, to.allow_text_reply));
         // Follow by activity, not by a fixed deadline. Only positive evidence
@@ -207,7 +208,10 @@ impl Gateway {
 
 /// A desktop grant is used only under the Codex account and workspace it
 /// was granted for. CLI routes carry no account and are not checked here.
-fn same_account(connection: &Connection, route: &Route) -> Result<(), NotSent> {
+pub(in crate::gateway) fn same_account(
+    connection: &Connection,
+    route: &Route,
+) -> Result<(), NotSent> {
     let Some(expected) = &route.codex_account else {
         return Ok(());
     };

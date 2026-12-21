@@ -184,6 +184,7 @@ mod tests {
 
     fn grant(alias: &str, cwd: &str, text: bool, reviewed: bool) -> Grant {
         Grant {
+            results: false,
             alias: alias.into(),
             thread_id: format!("id-{alias}"),
             cwd: cwd.into(),
@@ -197,6 +198,7 @@ mod tests {
 
     fn project(alias: &str, root: &str, text: bool) -> ProjectGrant {
         ProjectGrant {
+            results: false,
             alias: alias.into(),
             project_id: format!("p-{alias}"),
             root: root.into(),

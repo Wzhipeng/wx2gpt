@@ -837,6 +837,14 @@ impl PhoneState {
         }
     }
 
+    /// The purpose of the pending menu, if one is waiting.
+    pub fn menu_purpose(&self) -> Option<&Purpose> {
+        match &self.pending.as_ref()?.waiting {
+            Waiting::Menu(m) => Some(&m.purpose),
+            Waiting::Form(_) => None,
+        }
+    }
+
     /// Resolves a number against the pending menu. A switching menu is
     /// consumed; a read-only list stays for further numbers.
     pub fn choose(

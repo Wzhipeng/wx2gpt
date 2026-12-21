@@ -110,7 +110,8 @@ pub fn layout(width: f64, height: f64) -> Layout {
 }
 
 /// Horizontal slots inside one list row of width `w`. Narrow lists drop
-/// the reply column; the reply mode then joins the row's second line.
+/// the reply column; the reply mode then joins the row's second line and
+/// a small button before the command opens the same choice.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Columns {
     pub compact: bool,
@@ -119,6 +120,9 @@ pub struct Columns {
     pub text_w: f64,
     pub chip_x: f64,
     pub chip_w: f64,
+    /// The compact stand-in for the chip; zero width when the chip shows.
+    pub files_x: f64,
+    pub files_w: f64,
     pub command_x: f64,
     pub command_w: f64,
     pub action_x: f64,
@@ -134,8 +138,10 @@ pub fn columns(w: f64) -> Columns {
     let command_x = action_x - 10. - command_w;
     let chip_w = if compact { 0. } else { 104. };
     let chip_x = command_x - 14. - chip_w;
+    let files_w = if compact { 36. } else { 0. };
+    let files_x = command_x - 8. - files_w;
     let text_x = pad + 36. + 14.;
-    let text_end = if compact { command_x } else { chip_x };
+    let text_end = if compact { files_x } else { chip_x };
     Columns {
         compact,
         icon_x: pad,
@@ -143,6 +149,8 @@ pub fn columns(w: f64) -> Columns {
         text_w: (text_end - 12. - text_x).max(80.),
         chip_x,
         chip_w,
+        files_x,
+        files_w,
         command_x,
         command_w,
         action_x,
@@ -310,9 +318,12 @@ mod tests {
         assert!(b.text_w > a.text_w, "longer names when wider");
         assert!(name_chars(b.text_w) > name_chars(a.text_w));
         for (w, c) in [(small.list.w - gutter, a), (big.list.w - gutter, b)] {
-            let text_end = if c.compact { c.command_x } else { c.chip_x };
+            let text_end = if c.compact { c.files_x } else { c.chip_x };
             assert!(c.text_x + c.text_w <= text_end);
             assert!(c.compact || c.chip_x + c.chip_w <= c.command_x);
+            // Changes and files stay reachable at every width.
+            assert!(c.chip_w > 0. || c.files_w >= 36., "{c:?}");
+            assert!(c.files_x + c.files_w <= c.command_x);
             assert!(c.command_x + c.command_w <= c.action_x);
             assert!(c.action_x + c.action_w <= w);
             assert!(c.text_w >= 120., "{c:?}");

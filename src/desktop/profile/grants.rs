@@ -4,7 +4,7 @@ use crate::gateway::config;
 use crate::platform;
 use crate::wechat::checkpoint;
 
-use super::{Grant, Profile, ProfileStore, ProjectGrant, SAFE_ALIAS};
+use super::{ChatMode, Grant, Profile, ProfileStore, ProjectGrant, SAFE_ALIAS};
 
 pub const MAX_GRANTS: usize = 16;
 pub const MAX_PROJECT_GRANTS: usize = 8;
@@ -227,6 +227,8 @@ impl ProfileStore {
                 label,
                 expires_ms,
                 codex_account: Some(codex_account.to_owned()),
+                // Opted in separately, after the grant exists.
+                results: false,
             });
             Ok(())
         })
@@ -292,6 +294,7 @@ impl ProfileStore {
                 codex_account: codex_account.to_owned(),
                 label,
                 expires_ms,
+                results: false,
             });
             Ok(())
         })
@@ -325,6 +328,73 @@ impl ProfileStore {
                 .filter(|_| live)
                 .ok_or("access changed")?;
             grant.codex_account = Some(codex_account.to_owned());
+            Ok(())
+        })
+    }
+
+    /// Turns returning changes and delivered files on or off for one
+    /// conversation: the live grant `alias` for exactly `thread_id` under
+    /// the current pairing, never a later grant reusing the alias. On needs
+    /// text replies and a reviewed grant.
+    pub fn set_grant_results(
+        &self,
+        alias: &str,
+        thread_id: &str,
+        on: bool,
+    ) -> Result<(), &'static str> {
+        self.update(|meta| {
+            let is = |g: &Grant| g.alias == alias && g.thread_id == thread_id;
+            let live = meta.active_grants().into_iter().any(is);
+            let grant = meta
+                .grants
+                .iter_mut()
+                .find(|g| is(g))
+                .filter(|_| live)
+                .ok_or("no such grant")?;
+            if on && (!grant.allow_text_reply || grant.needs_review()) {
+                return Err("only for a reviewed chat with text replies");
+            }
+            grant.results = on;
+            Ok(())
+        })
+    }
+
+    /// The same for a shared project, exactly `project_id`.
+    pub fn set_project_results(
+        &self,
+        alias: &str,
+        project_id: &str,
+        on: bool,
+    ) -> Result<(), &'static str> {
+        self.update(|meta| {
+            let is = |g: &ProjectGrant| g.alias == alias && g.project_id == project_id;
+            let live = meta.active_project_grants().into_iter().any(is);
+            let grant = meta
+                .project_grants
+                .iter_mut()
+                .find(|g| is(g))
+                .filter(|_| live)
+                .ok_or("no such grant")?;
+            if on && !grant.allow_text_reply {
+                return Err("only for a project with text replies");
+            }
+            grant.results = on;
+            Ok(())
+        })
+    }
+
+    /// Phone approvals for the default chat in Follow Codex.
+    pub fn set_phone_approvals(&self, on: bool) -> Result<(), &'static str> {
+        self.update(|meta| {
+            if on
+                && !meta
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.chat_mode() == ChatMode::FollowCodex)
+            {
+                return Err("only when the default chat follows Codex");
+            }
+            meta.phone_approvals = on;
             Ok(())
         })
     }

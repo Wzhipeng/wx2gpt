@@ -93,6 +93,7 @@ impl Service {
             created_ms: platform::now_ms(),
             generation,
             accepted,
+            probe: false,
         });
     }
 
@@ -399,6 +400,7 @@ fn replies_are_single_use_and_go_to_the_original_chat() {
     assert_eq!(handle(&s, &sink, reply)["result"]["delivery"], "confirmed");
     assert_eq!(handle(&s, &sink, reply)["ok"], false);
     assert_eq!(*lock(&sink.0), [("ctx-1".to_owned(), "answer".to_owned())]);
+    assert!(s.take("req_1").is_none());
     s.inject("req_3", "q", "ctx", true);
     let empty = br#"{"op":"reply","params":{"request_id":"req_3","text":"  "}}"#;
     assert_eq!(handle(&s, &sink, empty)["ok"], false);
@@ -440,4 +442,66 @@ fn mcp_lists_events_and_never_exposes_wx_next() {
     .unwrap();
     assert_eq!(sub["error"]["code"], SUBSCRIBE_FAILED);
     assert_eq!(sub["error"]["data"]["reason"], "timeout");
+}
+
+#[test]
+fn the_mac_probe_goes_the_same_way_but_never_into_wechat() {
+    let t = TempDir::new();
+    let (post, seen) = echo();
+    let s = Service::open_with(&t.0, "owner-a", Arc::new(MemSecrets::default()), post).unwrap();
+    // Without a live subscription the probe fails without sending.
+    s.probe();
+    assert!(lock(&seen).is_empty());
+    s.install(URL, now_secs() + 100);
+    s.probe();
+    let event = lock(&seen)[0].clone();
+    assert_eq!(event["data"]["text"], PROBE_TEXT);
+    let id = event["data"]["request_id"].as_str().unwrap().to_owned();
+    // A correlated reply answers it; nothing is delivered to WeChat.
+    // A second test while one is pending sends nothing.
+    s.probe();
+    assert_eq!(lock(&seen).len(), 1);
+    // Through MCP, as the tunnel calls it: wx_request, then wx_reply.
+    let sink = Recorder::default();
+    let mut worker = |req: &Value| Ok(handle(&s, &sink, req.to_string().as_bytes()));
+    let fetched = mcp::handle(
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "wx_request", "arguments": { "request_id": id } } }),
+        &mut worker,
+    )
+    .unwrap();
+    assert_eq!(fetched["result"]["isError"], false);
+    let replied = mcp::handle(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "wx_reply", "arguments": { "request_id": id, "text": "ok" } } }),
+        &mut worker,
+    )
+    .unwrap();
+    assert_eq!(replied["result"]["isError"], false, "{replied}");
+    assert!(replied["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Nothing was sent to WeChat"));
+    let again = mcp::handle(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "wx_reply", "arguments": { "request_id": id, "text": "ok" } } }),
+        &mut worker,
+    )
+    .unwrap();
+    assert_eq!(again["result"]["isError"], true, "single use");
+    assert!(lock(&sink.0).is_empty());
+    // A pending test dies with its subscription.
+    s.probe();
+    s.unsubscribe(&unsub_params(URL)).unwrap();
+    assert!(lock(&s.inner).pending.is_empty());
+    s.install(URL, now_secs() + 100);
+    // An unanswered probe expires without a WeChat notice.
+    s.probe();
+    lock(&s.inner).pending[0].created_ms = 0;
+    assert!(s.expire().is_empty());
+    assert!(lock(&s.inner).pending.is_empty());
+    // The request flag from the Mac is taken once.
+    ask_probe();
+    assert!(take_probe_request());
+    assert!(!take_probe_request());
 }

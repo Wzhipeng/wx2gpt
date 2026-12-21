@@ -12,7 +12,7 @@ use super::super::widgets::{self, Kind, Role};
 use crate::desktop::macos::localization::say;
 use crate::desktop::macos::sheet::{Answer, Intent, Sheet, Tone};
 use crate::desktop::macos::{tr, Controller};
-use crate::desktop::worker::{DotReport, DotState};
+use crate::desktop::worker::{DotReport, DotState, Probe};
 use crate::desktop::{DotKeychain, Profile};
 use crate::dot::events;
 use crate::platform;
@@ -40,13 +40,16 @@ impl Place {
 pub(in crate::desktop::macos) const SERVER_COMMAND: &str =
     "/Applications/wx2gpt.app/Contents/MacOS/wx2gpt dot-events";
 
-/// One indicator row: (done, title, detail).
+/// One indicator row: (done, title, detail). Each stage is shown only as
+/// observed: a 2xx from Dot's endpoint is never shown as a working agent,
+/// and an agent reply is not shown as a WeChat delivery.
 fn indicators(
     meta: &Profile,
     running: bool,
     dot: DotReport,
-) -> [(bool, &'static str, &'static str); 3] {
+) -> [(bool, &'static str, &'static str); 4] {
     let local = meta.dot_events && running && dot.state != DotState::Off;
+    let verified = local && dot.state == DotState::Verified;
     [
         (
             local,
@@ -60,15 +63,34 @@ fn indicators(
             },
         ),
         (
-            local && dot.state == DotState::Verified,
+            verified,
             "Event subscription",
             match dot.state {
                 _ if !meta.dot_events => "Off.",
                 DotState::Verified if local => {
-                    "Verified: the callback answered a signed challenge."
+                    "Verified: the callback answered a signed challenge. Refresh within 24 hours."
                 }
                 DotState::Expired if local => "Expired. Subscribe again with a new code.",
                 _ => "None yet. Subscribe to wx.requested with an activation code.",
+            },
+        ),
+        (
+            local && dot.cloud_replied,
+            "Agent reply",
+            if !meta.dot_events {
+                "Off."
+            } else if !local {
+                "Starts with wx2gpt."
+            } else if dot.probe == Probe::Ok {
+                "The agent answered the test with wx_reply. Nothing went to WeChat."
+            } else if dot.cloud_replied {
+                "The agent answered a WeChat request with a matching wx_reply."
+            } else if dot.probe == Probe::Failed {
+                "The test was refused or got no reply in time. Check the tunnel with tunnel-client doctor and the subscription."
+            } else if dot.probe == Probe::Sent || dot.awaiting {
+                "Dot's endpoint accepted the request (2xx). Waiting for the agent's wx_reply; a 2xx alone does not show Dot works."
+            } else {
+                "Not tested yet. Choose Test Connection once the subscription is verified."
             },
         ),
         (
@@ -76,12 +98,10 @@ fn indicators(
             "WeChat reply",
             if !meta.dot_events {
                 "Off."
-            } else if local && dot.awaiting {
-                "The callback accepted a request. No reply yet."
             } else if local && dot.replied {
                 "WeChat accepted a Dot reply in this session. This does not show it was read."
             } else {
-                "None yet. Send /dot TEXT in WeChat to test."
+                "None yet. Send /dot TEXT in WeChat; you can paste text after /dot."
             },
         ),
     ]
@@ -234,8 +254,8 @@ impl Controller {
         };
         let live = running && dot.state != DotState::Off;
         let rows = indicators(meta, running, dot);
-        let places = [Place::Mac, Place::Cloud, Place::WeChat];
-        let has_button = |i: usize| i < 2;
+        let places = [Place::Mac, Place::Cloud, Place::Cloud, Place::WeChat];
+        let has_button = |i: usize| i < 3;
         let heights: Vec<f64> = rows
             .iter()
             .enumerate()
@@ -318,6 +338,21 @@ impl Controller {
                         frame,
                         live,
                     );
+                }
+                2 => {
+                    // One fixed test request; its answer never reaches WeChat.
+                    let test = self.styled_button(
+                        &doc,
+                        Kind::Secondary,
+                        "Test Connection",
+                        Some("antenna.radiowaves.left.and.right"),
+                        sel!(testDot:),
+                        frame,
+                        live && dot.state == DotState::Verified && dot.probe != Probe::Sent,
+                    );
+                    test.setToolTip(Some(&objc2_foundation::NSString::from_str(tr(
+                        "Sends one fixed test request through the subscription. No WeChat message is involved.",
+                    ))));
                 }
                 _ => {}
             }
@@ -543,6 +578,29 @@ impl Controller {
                 ))
                 .safe(say("Done", "完成")),
         );
+    }
+
+    /// Test Connection: one fixed request through the live subscription;
+    /// the page shows the agent's correlated answer, or that none came.
+    pub(in crate::desktop::macos) fn test_dot(&self) {
+        let sent = self
+            .core_mut()
+            .worker
+            .as_mut()
+            .is_some_and(|w| w.is_running() && w.send_probe());
+        if !sent {
+            self.inform(
+                Tone::Info,
+                say("Start wx2gpt first", "请先开始连接"),
+                say(
+                    "The running connection sends the test.",
+                    "测试由运行中的连接发送。",
+                ),
+                say("Choose Start, then try again.", "点击「开始连接」后重试。"),
+            );
+            return;
+        }
+        self.refresh_menu(true);
     }
 
     pub(in crate::desktop::macos) fn copy_dot_command(&self) {

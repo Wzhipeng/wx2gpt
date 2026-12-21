@@ -75,6 +75,12 @@ impl Gateway {
         }
         match commands::parse(&message.text) {
             Command::Plain => match phone::parse(&message.text) {
+                // Ordinary text after all when no approval waits for it.
+                Some(phone::Intent::Approval { approve, code }) => {
+                    if !self.answer_approval(approve, code.as_deref(), &context, arrival) {
+                        self.plain(message.text.trim().to_owned(), context, arrival);
+                    }
+                }
                 Some(intent) => self.handle_intent(intent, context, arrival),
                 None => self.plain(message.text.trim().to_owned(), context, arrival),
             },

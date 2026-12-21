@@ -47,20 +47,22 @@ impl DesktopAccess {
 /// or missing choice stops it at the next check.
 fn allows(meta: &Profile, grant: GrantRef<'_>) -> bool {
     if grant.alias == SAFE_ALIAS && grant.id.is_none() {
-        return true;
+        return !grant.results;
     }
     if grant.alias == DEFAULT_ALIAS {
         let saved = meta.binding.as_ref().and_then(|b| b.chat_mode().tools());
-        return grant.id.is_some() && saved.map(|t| t.tag()) == grant.id;
+        return !grant.results && grant.id.is_some() && saved.map(|t| t.tag()) == grant.id;
     }
     meta.usable_grants().iter().any(|g| {
         g.alias == grant.alias
             && Some(g.thread_id.as_str()) == grant.id
             && (g.allow_text_reply || !grant.replies)
+            && (g.returns_results() || !grant.results)
     }) || meta.active_project_grants().iter().any(|g| {
         g.alias == grant.alias
             && Some(g.project_id.as_str()) == grant.id
             && (g.allow_text_reply || !grant.replies)
+            && (g.returns_results() || !grant.results)
     })
 }
 
@@ -110,6 +112,7 @@ impl Access for DesktopAccess {
             &meta.project_grants,
             meta.dot_events,
             meta.dot_excerpts,
+            meta.approvals_on_phone(),
         );
         let Ok(bytes) = serde_json::to_vec(&snapshot) else {
             return 0;

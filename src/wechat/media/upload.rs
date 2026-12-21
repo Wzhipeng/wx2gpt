@@ -45,8 +45,41 @@ pub(super) fn encrypt(key: &[u8; 16], bytes: &[u8]) -> Vec<u8> {
     Aes128::new(key.into()).encrypt_padded_vec::<Pkcs7>(bytes)
 }
 
+/// Why an upload did not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadError {
+    /// Access changed before any bytes were sent to the CDN.
+    Withheld,
+    Failed(&'static str),
+}
+
+impl From<&'static str> for UploadError {
+    fn from(why: &'static str) -> Self {
+        UploadError::Failed(why)
+    }
+}
+
+impl UploadError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            UploadError::Withheld => "access changed before the upload",
+            UploadError::Failed(why) => why,
+        }
+    }
+}
+
 impl Client {
-    pub(super) fn upload(&self, file: &Attachment) -> Result<(Value, usize), &'static str> {
+    /// Uploads `file` to the CDN. `still_allowed` is asked right before the
+    /// upload ticket is requested and again between the ticket and the CDN
+    /// transfer, so no bytes leave once access has changed.
+    pub(super) fn upload(
+        &self,
+        file: &Attachment,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> Result<(Value, usize), UploadError> {
+        if !still_allowed() {
+            return Err(UploadError::Withheld);
+        }
         let key = platform::random::<16>()?;
         let file_key = platform::hex(&platform::random::<16>()?);
         let encrypted = encrypt(&key, &file.bytes);
@@ -68,6 +101,9 @@ impl Client {
             .map_err(|_| "upload ticket request failed")?;
         let url = upload_url(&ticket, &file_key)
             .ok_or("WeChat rejected upload or returned an untrusted destination")?;
+        if !still_allowed() {
+            return Err(UploadError::Withheld);
+        }
         // Deliberately omit all API and account headers on the CDN host.
         let response = self
             .http
@@ -78,7 +114,7 @@ impl Client {
             .send()
             .map_err(|_| "CDN upload failed")?;
         if response.status() != reqwest::StatusCode::OK {
-            return Err("CDN did not accept media");
+            return Err("CDN did not accept media".into());
         }
         let param = response
             .headers()

@@ -87,6 +87,19 @@ pub fn parse_activation(line: &str) -> Option<(&str, u64)> {
         .then_some((digest, expires))
 }
 
+/// The app asks the worker for a Dot connection test with this line.
+pub const PROBE_LINE: &str = "DOT-PROBE";
+
+/// What the last Dot connection test showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Probe {
+    #[default]
+    None,
+    Sent,
+    Ok,
+    Failed,
+}
+
 /// Dot event state reported by the worker as `DOT <label>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DotState {
@@ -103,7 +116,11 @@ pub fn parse_dot(line: &str) -> Option<&'static str> {
         "verified" => "verified",
         "expired" => "expired",
         "accepted" => "accepted",
+        "cloud-replied" => "cloud-replied",
         "replied" => "replied",
+        "probe-sent" => "probe-sent",
+        "probe-ok" => "probe-ok",
+        "probe-failed" => "probe-failed",
         _ => return None,
     })
 }
@@ -158,6 +175,8 @@ pub fn worker_main() -> Result<(), String> {
                             crate::dot::events::set_activation(digest, expires);
                         } else if line.trim_end() == RESUME_LINE {
                             gateway::resume_dispatch();
+                        } else if line.trim_end() == PROBE_LINE {
+                            crate::dot::events::ask_probe();
                         } else if let Some(timing) = gateway::Timing::parse_line(&line) {
                             gateway::timing::set_current(timing);
                         }
@@ -222,9 +241,13 @@ pub struct Worker {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DotReport {
     pub state: DotState,
-    /// Dot accepted a request that has no reply yet.
+    /// Dot's endpoint accepted a request (2xx) that has no reply yet.
     pub awaiting: bool,
+    /// The agent answered with a correlated reply (a request or the test).
+    pub cloud_replied: bool,
+    /// WeChat confirmed a Dot reply.
     pub replied: bool,
+    pub probe: Probe,
 }
 
 impl Worker {
@@ -278,8 +301,19 @@ impl Worker {
                                 }
                                 "verified" => r.state = DotState::Verified,
                                 "accepted" => r.awaiting = true,
+                                "cloud-replied" => {
+                                    r.awaiting = false;
+                                    r.cloud_replied = true;
+                                }
+                                "probe-sent" => r.probe = Probe::Sent,
+                                "probe-ok" => {
+                                    r.probe = Probe::Ok;
+                                    r.cloud_replied = true;
+                                }
+                                "probe-failed" => r.probe = Probe::Failed,
                                 _ => {
                                     r.awaiting = false;
+                                    r.cloud_replied = true;
                                     r.replied = true;
                                 }
                             }
@@ -373,6 +407,18 @@ impl Worker {
             && stdin.flush().is_ok()
     }
 
+    /// Asks the worker for one Dot connection test.
+    pub fn send_probe(&mut self) -> bool {
+        use std::io::Write;
+        let Some(stdin) = self.stdin.as_mut() else {
+            return false;
+        };
+        stdin
+            .write_all(format!("{PROBE_LINE}\n").as_bytes())
+            .is_ok()
+            && stdin.flush().is_ok()
+    }
+
     /// Hands a one-time activation digest to the worker. Never the code itself.
     pub fn send_activation(&mut self, digest: &str, expires_ms: u64) -> bool {
         use std::io::Write;
@@ -444,6 +490,9 @@ mod tests {
         assert_eq!(parse_phone("PHONE resume"), None);
         assert_eq!(parse_health("PHONE paused"), None);
         assert_eq!(parse_dot("DOT secret"), None);
+        for label in ["cloud-replied", "probe-sent", "probe-ok", "probe-failed"] {
+            assert_eq!(parse_dot(&format!("DOT {label}\n")), Some(label));
+        }
         assert_eq!(parse_health("DOT verified"), None);
     }
 

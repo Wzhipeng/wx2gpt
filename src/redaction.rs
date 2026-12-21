@@ -324,6 +324,202 @@ pub fn high_risk(text: &str) -> bool {
     false
 }
 
+/// Credentials in source code or a patch, which is refused rather than
+/// redacted (a redacted patch is useless). Unlike [`high_risk`], a key name
+/// alone is ordinary code (`token: String`, `password = input()`); only a
+/// private key, a credential URL, URL user info, a bearer value, a known
+/// key prefix, or a literal value assigned to a secret-looking name counts.
+pub fn secret_in_code(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("-----begin")
+        || SECRET_URLS.iter().any(|k| lower.contains(k))
+        || has_userinfo_url(&lower)
+        || has_bearer_value(&lower)
+        || has_secret_prefix(text)
+        || has_secret_query(&lower)
+    {
+        return true;
+    }
+    lower.lines().any(|line| {
+        // A diff line's marker is not part of the code.
+        let code = line
+            .strip_prefix(['+', '-', ' '])
+            .unwrap_or(line)
+            .trim_start();
+        SECRET_KEYS.iter().any(|key| {
+            code.match_indices(key)
+                .any(|(i, _)| assigned_literal(code, i, key.len()))
+        })
+    })
+}
+
+/// Whether the secret-looking name at `code[i..i + len]` is assigned a
+/// literal credential. The name must be a whole word or joined by `_`/`-`
+/// (`DB_PASSWORD`, `api_key_prod`), so `tokenizer` or `detokenize` never
+/// count.
+fn assigned_literal(code: &str, i: usize, len: usize) -> bool {
+    if code[..i].ends_with(|c: char| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let mut rest = &code[i + len..];
+    while let Some(tail) = rest.strip_prefix(['_', '-']) {
+        rest = tail.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    }
+    if rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let rest = rest.trim_start_matches(['"', '\'', ' ', '\t']);
+    let Some((op, mut after)) = rest
+        .strip_prefix('=')
+        .map(|a| ('=', a))
+        .or_else(|| rest.strip_prefix(':').map(|a| (':', a)))
+    else {
+        return false;
+    };
+    // A typed assignment, `apiKey: string = "..."`: the value follows `=`.
+    if op == ':' {
+        if let Some((ty, value)) = after.split_once('=') {
+            let is_type = !ty.trim().is_empty()
+                && ty
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " \t_<>[]?&,:'".contains(c));
+            if is_type && !value.starts_with(['=', '>']) {
+                after = value;
+            }
+        }
+    }
+    let after = after.trim_start_matches([' ', '\t', '=']);
+    if let Some(quoted) = after.strip_prefix(['"', '\'', '`']) {
+        // A literal: "hunter22", 'a phrase 001', `合成值001`.
+        let value: String = quoted
+            .chars()
+            .take_while(|c| !matches!(c, '"' | '\'' | '`'))
+            .collect();
+        return quoted_secret(&value);
+    }
+    let value: String = after
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '#')
+        .collect();
+    // Unquoted: `DB_PASSWORD=any-value` or `export DB_PASSWORD=…` at the
+    // start of an env or shell line (any plain word), `password: s3cret99`
+    // in YAML or a header such as `Cookie: sid=abc123` (letters and
+    // digits). A type or an expression (`token: String,`,
+    // `token = get()`, `password = input()`) never matches.
+    let plain = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '='));
+    let mixed =
+        value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic());
+    let head = code[..i].strip_prefix("export ").unwrap_or(&code[..i]);
+    let line_start = head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let env_line = op == '=' && line_start && !after.starts_with(' ');
+    plain && (env_line || (op == ':' && mixed)) && literal_secret(&value)
+}
+
+/// A quoted value assigned to a secret-looking name: at least 6
+/// characters with a digit, or at least 12 of any kind (spaces and
+/// non-ASCII included), and not a placeholder.
+fn quoted_secret(value: &str) -> bool {
+    let v = value.trim();
+    let n = v.chars().count();
+    let placeholder = v.starts_with(['$', '<', '{', '%'])
+        || matches!(
+            v.to_ascii_lowercase().as_str(),
+            "changeme" | "password" | "example" | "placeholder" | "redacted" | "xxxxxx"
+        )
+        || v.chars().all(|c| c == 'x' || c == '*' || c == '.');
+    !placeholder && ((n >= 6 && v.chars().any(|c| c.is_ascii_digit())) || n >= 12)
+}
+
+/// A credential in a URL query: `?access_token=…`, `&api_key=…`.
+fn has_secret_query(lower: &str) -> bool {
+    const KEYS: [&str; 10] = [
+        "access_token=",
+        "token=",
+        "api_key=",
+        "apikey=",
+        "secret=",
+        "password=",
+        "sig=",
+        "signature=",
+        "key=",
+        "auth=",
+    ];
+    KEYS.iter().any(|k| {
+        lower.match_indices(k).any(|(i, _)| {
+            lower[..i].ends_with(['?', '&'])
+                && lower[i + k.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '%'))
+                    .count()
+                    >= 6
+        })
+    })
+}
+
+/// A personal absolute path, such as `/Users/name/…` or `/home/name/…`,
+/// which exported text must not carry.
+pub fn personal_path(text: &str) -> bool {
+    ["/Users/", "/home/", "C:\\Users\\"].iter().any(|p| {
+        text.match_indices(p).any(|(i, _)| {
+            text[i + p.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        })
+    })
+}
+
+/// A literal that looks like a credential: at least 6 visible characters
+/// with no spaces, not a placeholder such as `changeme` or `${TOKEN}`.
+fn literal_secret(value: &str) -> bool {
+    let v = value.trim();
+    v.chars().count() >= 6
+        && v.chars().all(|c| c.is_ascii_graphic())
+        && !v.starts_with(['$', '<', '{', '%'])
+        && !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "changeme" | "password" | "example" | "placeholder" | "redacted" | "xxxxxx"
+        )
+        && !v.chars().all(|c| c == 'x' || c == '*' || c == '.')
+}
+
+fn has_userinfo_url(lower: &str) -> bool {
+    lower.split_whitespace().any(|word| {
+        word.split("://").skip(1).any(|part| {
+            let authority = part.split(['/', '?', '#']).next().unwrap_or_default();
+            authority.contains('@')
+        })
+    })
+}
+
+fn has_bearer_value(lower: &str) -> bool {
+    lower.match_indices("bearer ").any(|(i, _)| {
+        !lower[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
+            && lower[i + 7..].split_whitespace().next().is_some_and(|w| {
+                let w = w.trim_matches(EDGE_PUNCT);
+                w.len() >= 8 && w != "token" && !w.starts_with(['$', '{', '<'])
+            })
+    })
+}
+
+fn has_secret_prefix(text: &str) -> bool {
+    SECRET_PREFIXES.iter().any(|p| {
+        text.match_indices(p).any(|(i, _)| {
+            let boundary = text[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let run = text[i + p.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .count();
+            boundary && run >= 8
+        })
+    })
+}
+
 /// True if `reply` would mask any word as a path, ID or secret.
 pub fn needs_masking(text: &str) -> bool {
     text.split_whitespace().any(|word| mask_word(word) != word)
@@ -411,6 +607,49 @@ pub fn terminal_safe(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn code_keeps_secret_names_but_refuses_secret_values() {
+        for ok in [
+            "+    token: String,\n+    let password = input();\n",
+            "+const MAX_TOKENS: usize = 4096;\n",
+            "+let api_key = std::env::var(\"API_KEY\")?;\n",
+            "+password: ${DB_PASSWORD}\n+secret = \"changeme\"\n",
+            "+// Authorization: Bearer <token>\n",
+            "+fn sk_live() {}\n+let task = \"sk-\";\n",
+            "@@ -1 +1 @@\n-before\n+after\n",
+            "+tokenizer = \"bert-base-uncased\"\n+    secret_count: u32,\n",
+            "+token = get_token(\"web\")\n",
+            "+password=input()\n+TOKEN=$API_TOKEN\n",
+        ] {
+            assert!(!secret_in_code(ok), "{ok}");
+        }
+        for bad in [
+            "+password = \"hunter22\"\n",
+            "+  \"api_key\": \"a1b2c3d4e5\",\n",
+            "+DB_PASSWORD=s3cretPass\n",
+            &format!("+let k = \"{}{}\";\n", "sk-", "abcdefghijklmnop"),
+            &format!("+-----{} OPENSSH PRIVATE {}-----\n", "BEGIN", "KEY"),
+            "+url = \"postgres://me:pw@db.example/x\"\n",
+            "+headers[\"Authorization\"] = \"Bearer abcdefgh12345678\"\n",
+            &format!("+hook = \"https://{}/services/T/B/X\"\n", "hooks.slack.com"),
+            "+export DB_PASSWORD=fiction1234\n",
+            "+password = \"fiction phrase 000\"\n",
+            "+password=\"合成测试内容001\"\n",
+            "+Cookie: sid=fixtureAlpha123456\n",
+            "+fetch(\"https://example.invalid/x?access_token=fixtureTestXX\")\n",
+            "+const apiKey: string = \"fixture12345\";\n",
+            "+PASSWORD=internal-test-value\n",
+            "+export API_TOKEN=generic-example-text\n",
+        ] {
+            assert!(secret_in_code(bad), "{bad}");
+        }
+        assert!(personal_path("+let p = \"/Users/someone/notes\";\n"));
+        assert!(!personal_path(
+            "+// see /Users/ on macOS\n+let p = \"src/main.rs\";\n"
+        ));
+    }
+
     use super::*;
 
     #[test]

@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 mod upload;
+pub use upload::UploadError;
 
 use super::{Client, Delivery};
 use serde_json::{json, Value};
@@ -15,7 +16,12 @@ pub enum MediaKind {
     Image,
     Video,
     AudioFile,
-    Voice { duration_ms: u32 },
+    Voice {
+        duration_ms: u32,
+    },
+    /// A file attachment with a fixed safe name: a diff, text, Markdown or
+    /// PDF a task produced.
+    Document,
 }
 
 impl MediaKind {
@@ -24,7 +30,7 @@ impl MediaKind {
         match self {
             Self::Image => 1,
             Self::Video => 2,
-            Self::AudioFile => 3,
+            Self::AudioFile | Self::Document => 3,
             Self::Voice { .. } => 4,
         }
     }
@@ -35,6 +41,7 @@ impl MediaKind {
             Self::Video => "video",
             Self::AudioFile => "mp3",
             Self::Voice { .. } => "voice",
+            Self::Document => "file",
         }
     }
 }
@@ -42,9 +49,64 @@ impl MediaKind {
 pub struct Attachment {
     kind: MediaKind,
     bytes: Vec<u8>,
+    /// The name WeChat shows for a document; fixed by the sender.
+    file_name: &'static str,
 }
 
+/// An uploaded attachment, ready to send once.
+pub struct Uploaded {
+    media: Value,
+    encrypted_size: usize,
+}
+
+/// Fixed, safe names for documents. Nothing from a path, a message or
+/// model output ever names a file on the phone.
+pub const DOCUMENT_NAMES: &[&str] = &[
+    "wx2gpt-changes.diff",
+    "wx2gpt-file-1.txt",
+    "wx2gpt-file-2.txt",
+    "wx2gpt-file-3.txt",
+    "wx2gpt-file-4.txt",
+    "wx2gpt-file-5.txt",
+    "wx2gpt-file-1.md",
+    "wx2gpt-file-2.md",
+    "wx2gpt-file-3.md",
+    "wx2gpt-file-4.md",
+    "wx2gpt-file-5.md",
+    "wx2gpt-file-1.pdf",
+    "wx2gpt-file-2.pdf",
+    "wx2gpt-file-3.pdf",
+    "wx2gpt-file-4.pdf",
+    "wx2gpt-file-5.pdf",
+];
+
 impl Attachment {
+    /// A document under one of the fixed [`DOCUMENT_NAMES`]. Text kinds
+    /// (`.diff`, `.txt`, `.md`) must be UTF-8; a PDF must start like one.
+    pub fn document(name: &str, bytes: Vec<u8>) -> Result<Self, &'static str> {
+        let file_name = DOCUMENT_NAMES
+            .iter()
+            .find(|n| **n == name)
+            .copied()
+            .ok_or("not a fixed document name")?;
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return Err("media must be between 1 byte and 16 MiB");
+        }
+        let ok = if file_name.ends_with(".pdf") {
+            bytes.starts_with(b"%PDF-")
+        } else {
+            std::str::from_utf8(&bytes).is_ok()
+        };
+        if !ok {
+            return Err("unsupported file type or unexpected header");
+        }
+        Ok(Self {
+            kind: MediaKind::Document,
+            bytes,
+            file_name,
+        })
+    }
+
     pub fn load(extension: &str, bytes: Vec<u8>) -> Result<Self, &'static str> {
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err("media must be between 1 byte and 16 MiB");
@@ -74,7 +136,19 @@ impl Attachment {
             },
             _ => return Err("unsupported file type or unexpected header"),
         };
-        Ok(Self { kind, bytes })
+        Ok(Self {
+            kind,
+            bytes,
+            file_name: "wx2gpt-audio.mp3",
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
     }
 
     pub fn kind(&self) -> MediaKind {
@@ -89,8 +163,9 @@ impl Attachment {
             MediaKind::Video => {
                 json!({"type":5,"video_item":{"media": media,"video_size":encrypted_size}})
             }
-            MediaKind::AudioFile => {
-                json!({"type":4,"file_item":{"media": media,"file_name":"wx2gpt-audio.mp3","len":self.bytes.len().to_string()}})
+            // `len` is the plaintext size in bytes, as a decimal string.
+            MediaKind::AudioFile | MediaKind::Document => {
+                json!({"type":4,"file_item":{"media": media,"file_name":self.file_name,"len":self.bytes.len().to_string()}})
             }
             MediaKind::Voice { duration_ms } => json!({"type":3,"voice_item":{
                 "media":media,"encode_type":6,"bits_per_sample":16,"sample_rate":24000,"playtime":duration_ms
@@ -124,7 +199,32 @@ impl Client {
         if context.trim().is_empty() {
             return Err("a fresh message context is required");
         }
-        let (media, encrypted_size) = self.upload(attachment)?;
-        Ok(self.send_item(context, attachment.message(media, encrypted_size)))
+        let uploaded = self
+            .upload_media(attachment, &|| true)
+            .map_err(UploadError::reason)?;
+        Ok(self.send_uploaded(context, attachment, uploaded))
+    }
+
+    /// The upload alone, so a caller can recheck access before sending.
+    /// `still_allowed` is asked before the ticket and before the CDN
+    /// transfer.
+    pub fn upload_media(
+        &self,
+        attachment: &Attachment,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> Result<Uploaded, UploadError> {
+        let (media, encrypted_size) = self.upload(attachment, still_allowed)?;
+        Ok(Uploaded {
+            media,
+            encrypted_size,
+        })
+    }
+
+    /// Sends an upload once. Never retried.
+    pub fn send_uploaded(&self, context: &str, attachment: &Attachment, up: Uploaded) -> Delivery {
+        if context.trim().is_empty() {
+            return Delivery::Failed;
+        }
+        self.send_item(context, attachment.message(up.media, up.encrypted_size))
     }
 }

@@ -33,7 +33,7 @@ impl Gateway {
     /// Rechecks the Codex account, the project and its single root, which
     /// must not equal, contain or sit inside another project's root. Only
     /// then are threads without a project ID attributable to it.
-    pub(super) fn verify_project(
+    pub(in crate::gateway) fn verify_project(
         &self,
         conn: &Connection,
         p: &ProjectRoute,

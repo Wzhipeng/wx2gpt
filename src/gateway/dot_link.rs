@@ -365,6 +365,11 @@ impl Gateway {
         }
         if let Some(events) = &self.events {
             expired.extend(events.expire());
+            // A connection test asked for on the Mac; never blocks the sweep.
+            if crate::dot::events::take_probe_request() {
+                let events = events.clone();
+                std::thread::spawn(move || events.probe());
+            }
         }
         if self.topics_lapsed() {
             self.forget_topics();

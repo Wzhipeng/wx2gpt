@@ -112,8 +112,13 @@ Forgetting a pairing does not remove those original files.
     macOS permissions.
   - **Follow Codex**: no sandbox or approval policy is sent, so the local
     Codex settings apply (possibly full access). The reply must name a known
-    sandbox and approval policy. Approval requests are always declined and
-    the chat says so once per turn.
+    sandbox and approval policy. Approval requests are declined and the chat
+    says so once per turn, unless **Settings → Approve on the phone** is on.
+    Then a command approval of the running task comes to WeChat with a
+    one-time code and can be answered once (see
+    [approvals on the phone](commands.md#approvals-on-the-phone)). Turning it
+    on needs a confirmation. Leaving Follow Codex, a new pairing or
+    forgetting the pairing turns it off, and coming back needs a new opt-in.
   - **Workspace**: `workspace-write`, no approvals, in the private folder
     `~/.wx2gpt/desktop/default-chat`. It writes there and in the temporary
     folders Codex allows, and can read files elsewhere. Extra writable roots
@@ -203,10 +208,22 @@ Forgetting a pairing does not remove those original files.
   [WeChat commands](commands.md)).
   From the phone you can open, continue, start (`new`) and rename (`rename`,
   then `confirm`) conversations in a shared project. New conversations use a
-  read-only sandbox with no approvals. Nothing can be deleted or approved
-  remotely. Revoking a project lists any access that remains. Projects with
+  read-only sandbox with no approvals. Nothing can be deleted remotely, and
+  approvals in shared conversations are not answered from WeChat. Revoking a project lists any access that remains. Projects with
   the same name also show their folder name and an ID suffix, in the list and
   in the review.
+
+- **Changes and files** (opt-in per chat or project): click the **Filtered
+  text ›** chip on a row, or the file button next to its command in a narrow
+  window. The sheet shows the scope, what comes back and how to turn it off.
+  Turning it on needs **Filtered text** and a reviewed grant. It is never
+  available for status-only grants, and a narrower grant for the same
+  conversation that has it off wins. Turning it on or off reconnects a
+  running worker. The opt-in is dropped for good if a grant becomes status
+  only or needs review. The phone then gets `变更` / `diff` and
+  `验收` / `deliver` (see [WeChat commands](commands.md#changes-and-delivered-files)).
+  Only text is checked for likely secrets. Images and PDFs can expose
+  private data, so turn it on only for trusted projects.
 
 ## When access changes while connected
 
@@ -265,6 +282,7 @@ Settings in detail:
 | WeChat replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
 | Conversation timing | Idle, menu, page size and notice preferences. Applies without a restart. |
 | Local notifications | Opt-in, off by default and after every new pairing. See [notifications](notifications.md). Takes effect immediately without a restart. |
+| Approve on the phone | Opt-in, only for the default chat in Follow Codex while paired. Commands that need approval come to WeChat with a one-time code; anything else is declined as before. Off after leaving Follow Codex, a new pairing or Forget Pairing. Reconnects a running worker. |
 | Name on the phone | Optional short name for this Mac, shown at the top of the phone's `检查` (`check`) reply, useful with more than one Mac. |
 | Notification limits | Quiet hours and the hourly limit for local notifications. See [notifications](notifications.md). |
 | Forwarding paused | Shown after `暂停` (`pause`) from the phone. **Resume forwarding** is the only way to turn forwarding back on. The pause is saved and survives restarts. |

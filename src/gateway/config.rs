@@ -46,6 +46,11 @@ pub struct Route {
     /// level. Never read from a config file, so the CLI cannot set it.
     #[serde(skip)]
     pub tools: Option<crate::codex::ToolPolicy>,
+    /// Desktop grants only: the owner opted in on the Mac to getting this
+    /// chat's file changes and delivered files. Never read from a config
+    /// file; rechecked against the saved grant before anything is sent.
+    #[serde(skip)]
+    pub deliver_results: bool,
 }
 
 pub const MAX_LABEL_CHARS: usize = 16;
@@ -63,6 +68,7 @@ pub fn valid_label(label: &str) -> bool {
 impl Route {
     pub(crate) fn grant(&self) -> super::GrantRef<'_> {
         super::GrantRef {
+            results: false,
             alias: &self.alias,
             // A tools chat is checked against the saved level by name.
             id: self.thread_id.as_deref().or(self.tools.map(|t| t.tag())),

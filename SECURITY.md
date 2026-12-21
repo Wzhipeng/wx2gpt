@@ -10,6 +10,7 @@ Never include WeChat QR codes, pairing or receive codes, session tokens, chat tr
 
 - Pair only a WeChat account that you control. Anyone who controls that account can send requests to the conversations you grant.
 - Choose the default chat permission deliberately. **This Mac** lets whoever controls the paired WeChat account run commands and change any file your macOS user can; **Read only** uses no tools. Only the Mac can change the level. Review a conversation's Codex permissions before granting it. The status-only setting hides reply text but still allows tasks to run.
+- **Text + files** and **Approve on the phone** are off until you turn them on for a chat, project or the default chat. Only text is checked for likely secrets; images and PDFs a task saves can expose private data. Approvals run one command once, and anyone who controls the paired WeChat account can give them.
 - Treat the local macOS user and any local MCP client you run as trusted. Do not expose the local socket to a network.
 - Keep secrets out of messages and files. Filtering is best effort and does not inspect the contents of binary attachments. WeChat and the Codex service receive the data needed to fulfill a request.
 - Build from a trusted checkout or use a verified release. Do not disable Gatekeeper or paste credentials into build scripts.

@@ -1,8 +1,8 @@
 //! Bounded JSON-lines connection to one app-server child.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -33,15 +33,31 @@ pub enum CallError {
 pub type Reply = Result<Value, CallError>;
 
 struct Shared {
-    stdin: Mutex<ChildStdin>,
+    stdin: Mutex<Box<dyn Write + Send>>,
     pending: Mutex<HashMap<u64, SyncSender<Reply>>>,
+    /// Server requests held for an answer, by their JSON id; each is
+    /// answered at most once.
+    held: Mutex<HashSet<String>>,
     closed: AtomicBool,
+}
+
+/// What a connection passes on besides call replies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Events {
+    /// Nothing; every server request is refused.
+    None,
+    /// Turn and final-answer events for `next_event`.
+    Forward,
+    /// As `Forward`, and command approvals of the running turn are held
+    /// and forwarded instead of refused, to be answered with
+    /// [`Connection::answer`].
+    ForwardHoldingApprovals,
 }
 
 /// One `codex app-server --stdio` child. Thread-safe: calls may be issued
 /// from several threads; responses are matched by numeric id.
 pub struct Connection {
-    child: Mutex<Child>,
+    child: Mutex<Option<Child>>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
     events: Mutex<Receiver<Value>>,
@@ -59,6 +75,14 @@ impl Connection {
     /// and turn-completion notifications are buffered for `next_event`; a full
     /// buffer closes the link rather than silently dropping a completion.
     pub fn spawn(forward_events: bool) -> Result<Arc<Connection>, &'static str> {
+        Self::spawn_with(if forward_events {
+            Events::Forward
+        } else {
+            Events::None
+        })
+    }
+
+    pub fn spawn_with(events: Events) -> Result<Arc<Connection>, &'static str> {
         let mut cmd = Command::new(CODEX_BIN);
         cmd.args(["app-server", "--stdio"]);
         minimal_env(&mut cmd);
@@ -73,21 +97,7 @@ impl Connection {
             let _ = child.wait();
             return Err("Codex app-server unavailable");
         };
-        let shared = Arc::new(Shared {
-            stdin: Mutex::new(stdin),
-            pending: Mutex::new(HashMap::new()),
-            closed: AtomicBool::new(false),
-        });
-        let (etx, erx) = mpsc::sync_channel(EVENT_BUFFER);
-        let reader_shared = shared.clone();
-        let etx = forward_events.then_some(etx);
-        thread::spawn(move || read_loop(stdout, reader_shared, etx));
-        let conn = Arc::new(Connection {
-            child: Mutex::new(child),
-            shared,
-            next_id: AtomicU64::new(1),
-            events: Mutex::new(erx),
-        });
+        let conn = Self::over(Box::new(stdin), stdout, Some(child), events);
         let params = json!({
             "clientInfo": { "name": "wx2gpt", "version": env!("CARGO_PKG_VERSION") },
             "capabilities": { "experimentalApi": true }
@@ -100,6 +110,70 @@ impl Connection {
             return Err("Codex app-server did not initialize");
         }
         Ok(conn)
+    }
+
+    /// A connection over any line stream; the reader runs on its own thread.
+    fn over(
+        writer: Box<dyn Write + Send>,
+        reader: impl Read + Send + 'static,
+        child: Option<Child>,
+        events: Events,
+    ) -> Arc<Connection> {
+        let shared = Arc::new(Shared {
+            stdin: Mutex::new(writer),
+            pending: Mutex::new(HashMap::new()),
+            held: Mutex::new(HashSet::new()),
+            closed: AtomicBool::new(false),
+        });
+        let (etx, erx) = mpsc::sync_channel(EVENT_BUFFER);
+        let reader_shared = shared.clone();
+        let hold = events == Events::ForwardHoldingApprovals;
+        let etx = (events != Events::None).then_some(etx);
+        thread::spawn(move || read_loop(reader, reader_shared, etx, hold));
+        Arc::new(Connection {
+            child: Mutex::new(child),
+            shared,
+            next_id: AtomicU64::new(1),
+            events: Mutex::new(erx),
+        })
+    }
+
+    /// A connection to a fake app-server for tests elsewhere: returns the
+    /// stream the connection's writes arrive on and the one whose lines it
+    /// reads.
+    #[cfg(test)]
+    pub fn fake(
+        events: Events,
+    ) -> (
+        Arc<Connection>,
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    ) {
+        use std::os::unix::net::UnixStream;
+        let (client_w, server_r) = UnixStream::pair().expect("socket pair");
+        let (client_r, server_w) = UnixStream::pair().expect("socket pair");
+        let conn = Connection::over(Box::new(client_w), client_r, None, events);
+        (conn, server_r, server_w)
+    }
+
+    /// Answers a held server request once. Fails if it was not held, was
+    /// already answered, or the link is closed.
+    pub fn answer(&self, request_id: &Value, result: Value) -> Result<(), CallError> {
+        if !lock(&self.shared.held).remove(&request_id.to_string()) {
+            return Err(CallError::Rpc);
+        }
+        if self.is_closed() {
+            return Err(CallError::Closed);
+        }
+        write_line(&self.shared, &json!({ "id": request_id, "result": result }))
+    }
+
+    /// Refuses a held server request as unsupported, once.
+    pub fn refuse(&self, request_id: &Value) -> Result<(), CallError> {
+        if !lock(&self.shared.held).remove(&request_id.to_string()) {
+            return Err(CallError::Rpc);
+        }
+        write_line(&self.shared, &unsupported(request_id))
     }
 
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Reply {
@@ -135,9 +209,10 @@ impl Connection {
 
     pub fn kill(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        let mut child = lock(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        if let Some(child) = lock(&self.child).as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -192,7 +267,32 @@ fn rpc_reply(mut msg: Value) -> Reply {
     }
 }
 
-fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender<Value>>) {
+fn unsupported(id: &Value) -> Value {
+    json!({
+        "id": id,
+        "error": { "code": -32601, "message": "not supported by wx2gpt" }
+    })
+}
+
+/// A command approval as forwarded: all of its params, so every field is
+/// checked, plus its JSON-RPC id. Params that are not an object are
+/// marked and declined.
+fn held_approval(id: &Value, msg: &Value) -> Value {
+    let mut params = msg.get("params").cloned().unwrap_or(Value::Null);
+    if let Some(fields) = params.as_object_mut() {
+        fields.insert("requestId".into(), id.clone());
+    } else {
+        params = json!({ "requestId": id, "malformed": true });
+    }
+    json!({ "method": super::approvals::APPROVAL_REQUEST, "params": params })
+}
+
+fn read_loop(
+    stdout: impl Read,
+    shared: Arc<Shared>,
+    events: Option<SyncSender<Value>>,
+    hold_approvals: bool,
+) {
     let mut reader = BufReader::new(stdout);
     loop {
         let mut buf = Vec::new();
@@ -214,12 +314,19 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
         };
         if let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) {
             if let Some(id) = msg.get("id") {
-                // Server-initiated request (tool, approval, ...): always refused.
-                let refusal = json!({
-                    "id": id,
-                    "error": { "code": -32601, "message": "not supported by wx2gpt" }
-                });
-                if write_line(&shared, &refusal).is_err() {
+                // A command approval may be held for the phone to answer.
+                if let (Some(events), true) = (
+                    &events,
+                    hold_approvals && method == super::approvals::COMMAND_APPROVAL,
+                ) {
+                    lock(&shared.held).insert(id.to_string());
+                    if events.try_send(held_approval(id, &msg)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                // Any other server request (tool, approval, ...): refused.
+                if write_line(&shared, &unsupported(id)).is_err() {
                     break;
                 }
                 if let (Some(events), true) = (&events, super::policy::is_approval_request(&method))
@@ -227,6 +334,24 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
                     let note = json!({ "method": super::policy::APPROVAL_DECLINED, "params": {} });
                     if events.try_send(note).is_err() {
                         break;
+                    }
+                }
+            } else if method == super::approvals::REQUEST_RESOLVED {
+                // Settled by Codex: a held request can no longer be
+                // answered, from this moment on.
+                let id = msg
+                    .pointer("/params/requestId")
+                    .cloned()
+                    .unwrap_or_default();
+                if lock(&shared.held).remove(&id.to_string()) {
+                    if let Some(events) = &events {
+                        let resolved = json!({
+                            "method": super::approvals::REQUEST_RESOLVED,
+                            "params": { "requestId": id }
+                        });
+                        if events.try_send(resolved).is_err() {
+                            break;
+                        }
                     }
                 }
             } else if let Some(events) = &events {
@@ -250,10 +375,13 @@ fn read_loop(stdout: ChildStdout, shared: Arc<Shared>, events: Option<SyncSender
     }
     shared.closed.store(true, Ordering::SeqCst);
     lock(&shared.pending).clear();
+    lock(&shared.held).clear();
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+
     use super::*;
 
     #[test]
@@ -265,6 +393,109 @@ mod tests {
         assert_eq!(rpc_reply(json!({"id":2})), Err(CallError::Closed));
         assert_eq!(rpc_reply(json!({"error":{"code":-1}})), Err(CallError::Rpc));
         assert_eq!(rpc_reply(json!({"result":{}})), Ok(json!({})));
+    }
+
+    /// A connection to a fake app-server over two socket pairs: what the
+    /// test writes on `server_out` arrives as server messages; what the
+    /// connection writes can be read from `server_in`.
+    fn fake(events: Events) -> (Arc<Connection>, BufReader<UnixStream>, UnixStream) {
+        let (conn, from_client, to_client) = Connection::fake(events);
+        (conn, BufReader::new(from_client), to_client)
+    }
+
+    fn line(reader: &mut BufReader<UnixStream>) -> Value {
+        let mut buf = String::new();
+        reader.read_line(&mut buf).unwrap();
+        serde_json::from_str(&buf).unwrap()
+    }
+
+    fn approval(id: u64, decisions: Value) -> String {
+        format!(
+            "{}\n",
+            json!({
+                "id": id,
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": "th_1", "turnId": "tu_1", "itemId": "call_1",
+                    "environmentId": "local", "command": "/bin/zsh -c 'ls'",
+                    "cwd": "/work", "availableDecisions": decisions,
+                    "proposedExecpolicyAmendment": ["ls"]
+                }
+            })
+        )
+    }
+
+    #[test]
+    fn held_command_approvals_are_answered_once_and_everything_else_refused() {
+        let (conn, mut from_client, mut to_client) = fake(Events::ForwardHoldingApprovals);
+        // Approve once.
+        to_client
+            .write_all(approval(7, json!(["accept", "cancel"])).as_bytes())
+            .unwrap();
+        let ev = conn.next_event(Duration::from_secs(5)).unwrap();
+        assert_eq!(ev["method"], crate::codex::approvals::APPROVAL_REQUEST);
+        assert_eq!(ev["params"]["requestId"], 7);
+        let request =
+            crate::codex::approvals::command_approval(&ev["params"], "th_1", "tu_1", "/work")
+                .unwrap();
+        conn.answer(&request.request_id, request.accept()).unwrap();
+        assert_eq!(
+            line(&mut from_client),
+            json!({ "id": 7, "result": { "decision": "accept" } })
+        );
+        assert_eq!(
+            conn.answer(&request.request_id, request.accept()),
+            Err(CallError::Rpc),
+            "single use"
+        );
+        // Deny.
+        to_client
+            .write_all(approval(8, json!(["accept", "cancel"])).as_bytes())
+            .unwrap();
+        let ev = conn.next_event(Duration::from_secs(5)).unwrap();
+        let request =
+            crate::codex::approvals::command_approval(&ev["params"], "th_1", "tu_1", "/work")
+                .unwrap();
+        conn.answer(&request.request_id, request.refuse()).unwrap();
+        assert_eq!(
+            line(&mut from_client),
+            json!({ "id": 8, "result": { "decision": "cancel" } })
+        );
+        // Other approvals are refused at once, as before.
+        let other = json!({ "id": 9, "method": "item/fileChange/requestApproval", "params": {} });
+        to_client
+            .write_all(format!("{other}\n").as_bytes())
+            .unwrap();
+        assert_eq!(line(&mut from_client)["error"]["code"], -32601);
+        let ev = conn.next_event(Duration::from_secs(5)).unwrap();
+        assert_eq!(ev["method"], crate::codex::APPROVAL_DECLINED);
+        // An id never held cannot be answered.
+        assert_eq!(conn.answer(&json!(9), json!({})), Err(CallError::Rpc));
+        // Codex settles a held request itself: it cannot be answered after.
+        to_client
+            .write_all(approval(10, json!(["accept", "cancel"])).as_bytes())
+            .unwrap();
+        conn.next_event(Duration::from_secs(5)).unwrap();
+        let resolved = json!({ "method": "serverRequest/resolved",
+            "params": { "threadId": "th_1", "requestId": 10 } });
+        to_client
+            .write_all(format!("{resolved}\n").as_bytes())
+            .unwrap();
+        let ev = conn.next_event(Duration::from_secs(5)).unwrap();
+        assert_eq!(ev["method"], "serverRequest/resolved");
+        assert_eq!(conn.answer(&json!(10), json!({})), Err(CallError::Rpc));
+    }
+
+    #[test]
+    fn without_holding_every_approval_is_refused() {
+        let (conn, mut from_client, mut to_client) = fake(Events::Forward);
+        to_client
+            .write_all(approval(3, json!(["accept", "cancel"])).as_bytes())
+            .unwrap();
+        assert_eq!(line(&mut from_client)["error"]["code"], -32601);
+        let ev = conn.next_event(Duration::from_secs(5)).unwrap();
+        assert_eq!(ev["method"], crate::codex::APPROVAL_DECLINED);
+        assert_eq!(conn.answer(&json!(3), json!({})), Err(CallError::Rpc));
     }
 
     #[test]

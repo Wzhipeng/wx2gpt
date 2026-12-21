@@ -33,6 +33,7 @@ fn listing(count: usize) -> Snapshot {
 
 fn shop() -> GrantRef<'static> {
     GrantRef {
+        results: false,
         alias: "shop",
         id: Some(SHOP_PROJECT),
         replies: true,

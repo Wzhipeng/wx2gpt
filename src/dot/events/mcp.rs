@@ -103,6 +103,10 @@ fn call_tool(params: Option<&Value>, worker: &mut Worker<'_>) -> Value {
                     Some("confirmed") => {
                         tool_result("Reply delivered (confirmed by WeChat).", false)
                     }
+                    Some("test") => tool_result(
+                        "Connection test answered. Nothing was sent to WeChat.",
+                        false,
+                    ),
                     Some("uncertain") => tool_result(
                         "Reply sent, but delivery is uncertain. It will not be retried.",
                         false,

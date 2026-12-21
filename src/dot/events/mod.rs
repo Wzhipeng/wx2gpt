@@ -20,7 +20,7 @@ use std::io::{BufReader, ErrorKind, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -98,10 +98,19 @@ pub enum DotStatus {
     Waiting,
     Verified,
     Expired,
-    /// Dot accepted a request (2xx); no reply yet.
+    /// Dot's endpoint accepted a request (2xx). This alone does not show
+    /// that the agent works.
     Accepted,
-    /// A real wx_reply reached WeChat.
+    /// The agent answered a request with a correlated `wx_reply`.
+    CloudReplied,
+    /// WeChat confirmed a Dot reply.
     Replied,
+    /// A test request from the Mac was accepted (2xx).
+    ProbeSent,
+    /// The agent answered the test request; nothing went to WeChat.
+    ProbeOk,
+    /// The test request was refused, or no answer came in time.
+    ProbeFailed,
 }
 
 impl DotStatus {
@@ -111,13 +120,41 @@ impl DotStatus {
             DotStatus::Verified => "verified",
             DotStatus::Expired => "expired",
             DotStatus::Accepted => "accepted",
+            DotStatus::CloudReplied => "cloud-replied",
             DotStatus::Replied => "replied",
+            DotStatus::ProbeSent => "probe-sent",
+            DotStatus::ProbeOk => "probe-ok",
+            DotStatus::ProbeFailed => "probe-failed",
         }
     }
 }
 
 fn report(status: DotStatus) {
     println!("DOT {}", status.label());
+}
+
+/// A connection test asked for on the Mac (`DOT-PROBE` on the worker's
+/// stdin), picked up by the gateway's next sweep.
+static PROBE_ASKED: AtomicBool = AtomicBool::new(false);
+
+pub fn ask_probe() {
+    PROBE_ASKED.store(true, Ordering::SeqCst);
+}
+
+pub fn take_probe_request() -> bool {
+    PROBE_ASKED.swap(false, Ordering::SeqCst)
+}
+
+/// The fixed text of a connection test. No user data.
+pub const PROBE_TEXT: &str = "wx2gpt connection test from the Mac. Please answer with wx_reply for this request_id; any short text is fine. Nothing is sent to WeChat.";
+
+/// A request taken by its reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// The WeChat chat the request came from.
+    Chat(String),
+    /// The Mac's connection test.
+    Probe,
 }
 
 /// On disk: only the hashed ID, the owner tag and the expiry. The callback
@@ -156,6 +193,8 @@ struct Request {
     generation: u64,
     /// Set only after the event got a 2xx answer.
     accepted: bool,
+    /// The Mac's connection test, never answered into WeChat.
+    probe: bool,
 }
 
 /// State and pending requests change together under one lock, so a
@@ -354,8 +393,17 @@ impl Service {
     /// the Keychain. Pending requests die with it.
     fn drop_live(inner: &mut Inner) -> Option<String> {
         inner.generation += 1;
-        inner.pending.clear();
+        Self::drop_pending(inner);
         inner.live.take().map(|l| l.id)
+    }
+
+    /// Pending requests die with their subscription; a test among them is
+    /// reported as failed, so no "sent" state stays behind.
+    fn drop_pending(inner: &mut Inner) {
+        if inner.pending.iter().any(|r| r.probe) {
+            report(DotStatus::ProbeFailed);
+        }
+        inner.pending.clear();
     }
 
     /// Removes the subscription and its secret. Used on disable and forget too.
@@ -442,7 +490,7 @@ impl Service {
             let mut inner = lock(&self.inner);
             if existing.is_none() {
                 inner.generation += 1;
-                inner.pending.clear();
+                Self::drop_pending(&mut inner);
             }
             inner.live = Some(Live {
                 id: id.clone(),
@@ -485,6 +533,26 @@ impl Service {
     /// request becomes answerable only after a 2xx answer, and only while
     /// the same subscription is still live.
     pub fn submit(&self, text: &str, context: &str) -> Result<(), SubmitError> {
+        self.send_request(text, context, false)?;
+        report(DotStatus::Accepted);
+        Ok(())
+    }
+
+    /// The Mac's connection test: one fixed request through the same
+    /// signed event path. A correlated reply reports `probe-ok`; nothing
+    /// reaches WeChat.
+    pub fn probe(&self) {
+        // One test at a time: a second one never replaces the first's state.
+        if lock(&self.inner).pending.iter().any(|r| r.probe) {
+            return;
+        }
+        report(match self.send_request(PROBE_TEXT, "", true) {
+            Ok(()) => DotStatus::ProbeSent,
+            Err(_) => DotStatus::ProbeFailed,
+        });
+    }
+
+    fn send_request(&self, text: &str, context: &str, probe: bool) -> Result<(), SubmitError> {
         let random = || platform::random::<16>().map_err(|_| SubmitError::Local);
         let request_id = format!("req_{}", platform::hex(&random()?));
         let event_id = format!("evt_{}", platform::hex(&random()?));
@@ -508,6 +576,7 @@ impl Service {
                 created_ms: now_ms,
                 generation,
                 accepted: false,
+                probe,
             });
             (live, generation)
         };
@@ -526,8 +595,6 @@ impl Service {
         match (sent, current, pos) {
             (true, true, Some(i)) => {
                 inner.pending[i].accepted = true;
-                drop(inner);
-                report(DotStatus::Accepted);
                 Ok(())
             }
             (_, _, pos) => {
@@ -562,11 +629,16 @@ impl Service {
         Some(inner.pending[i].text.clone())
     }
 
-    /// Consumes a request once and returns its WeChat context.
-    pub fn take(&self, id: &str) -> Option<String> {
+    /// Consumes a request once: its WeChat context, or the probe.
+    pub fn take(&self, id: &str) -> Option<Taken> {
         let mut inner = lock(&self.inner);
         let i = Self::usable(&inner, id, platform::now_ms())?;
-        Some(inner.pending.remove(i).context)
+        let r = inner.pending.remove(i);
+        Some(if r.probe {
+            Taken::Probe
+        } else {
+            Taken::Chat(r.context)
+        })
     }
 
     /// True while a verified, unexpired subscription exists.
@@ -587,12 +659,19 @@ impl Service {
             .live
             .as_ref()
             .is_some_and(|l| now / 1000 >= l.refresh_before);
+        let mut probe_lapsed = false;
         let gone: Vec<String> = inner
             .pending
             .extract_if(.., |r| lapsed || expired(r, now))
-            .filter(|r| r.accepted)
+            .filter(|r| {
+                probe_lapsed |= r.probe;
+                r.accepted && !r.probe
+            })
             .map(|r| r.context)
             .collect();
+        if probe_lapsed {
+            report(DotStatus::ProbeFailed);
+        }
         if lapsed && inner.live.as_ref().is_some_and(|l| l.refresh_before > 0) {
             // Report once, then keep the record until a refresh or removal.
             if let Some(l) = inner.live.as_mut() {
@@ -685,7 +764,12 @@ pub fn handle(service: &Service, sink: &dyn Sink, line: &[u8]) -> Value {
                 )));
             }
             match service.take(id) {
-                Some(context) => {
+                Some(Taken::Probe) => {
+                    report(DotStatus::ProbeOk);
+                    rpc(Ok(json!({ "delivery": "test" })))
+                }
+                Some(Taken::Chat(context)) => {
+                    report(DotStatus::CloudReplied);
                     let delivery = sink.deliver(&context, text);
                     if delivery == crate::wechat::Delivery::Confirmed {
                         service.mark_replied();

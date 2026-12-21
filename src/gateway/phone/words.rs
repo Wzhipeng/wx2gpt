@@ -49,12 +49,26 @@ impl Gateway {
             Intent::Dot => self.dot_prompt(&context),
             Intent::DotInbox => self.show_inbox(&context),
             Intent::FollowUp => self.follow_up(&context, a),
+            Intent::Changes(n) => self.send_changes(n, context, a),
+            Intent::Deliver(text) => self.ask_for_delivery(text, context, a),
+            // Answered in dispatch, which still has the original text.
+            Intent::Approval { .. } => {}
             Intent::Literal(text) => self.plain(text, context, a),
             Intent::Malformed(m) => self.malformed(m, &context),
         }
     }
 
     pub(super) fn malformed(&self, m: Malformed, context: &str) {
+        if m == Malformed::ApprovalCode {
+            // Not navigation: where text goes stays as it is.
+            return self.say(
+                context,
+                &self.not_sent(self.t(
+                    "审批答复格式不对：请只发「同意 代码」或「拒绝 代码」（6 位）。没有转发。",
+                    "Approval answer not understood: send only approve CODE or deny CODE (6 characters). Nothing was forwarded.",
+                )),
+            );
+        }
         let literal = self.q(self.t("原文：", "literal:"));
         let msg = match m {
             Malformed::EmptyLiteral => self.not_sent(&match self.lang {
@@ -79,6 +93,18 @@ impl Gateway {
                     ),
                 })
             }
+            Malformed::ApprovalCode => return,
+            Malformed::EmptyDeliver => self.not_sent(&match self.lang {
+                PhoneLanguage::Chinese => format!(
+                    "{}后面写要交付什么，例如{}。",
+                    self.q("验收"),
+                    self.q("验收 截一张登录页的图")
+                ),
+                PhoneLanguage::English => format!(
+                    "Say what to deliver, for example {}.",
+                    self.q("deliver a screenshot of the login page")
+                ),
+            }),
         };
         self.refuse_navigation(msg, context);
     }

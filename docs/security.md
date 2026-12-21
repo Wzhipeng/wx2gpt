@@ -27,7 +27,10 @@ The following controls reduce risk. Review each grant before enabling it.
   `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. There is
   no shell and stderr is discarded. The environment is reduced to a small
   allowlist (`HOME`, `USER`, `LOGNAME`, `CODEX_HOME`, `TMPDIR`, locale) plus a
-  system `PATH`. Server tool and approval requests are always refused.
+  system `PATH`. Server tool requests are always refused, and so are
+  approval requests, except one command approval at a time for the default
+  chat in Follow Codex when **Approve on the phone** is on (see
+  [Changes, files and approvals](#changes-files-and-approvals)).
 - **Storage**: `DIR` must be 0700 and owned by you. Files are 0600 regular
   files with one link (symlinks and hard links are refused) and are written
   atomically with fsync. The checkpoint contains a schema version, a tag for
@@ -67,7 +70,8 @@ The following controls reduce risk. Review each grant before enabling it.
   refused before it is read as a command. The worker is pinned to the exact
   pairing and level it started with and stops when either changes. A tools
   level without a valid time counts as read only. wx2gpt refuses every
-  Codex server request, so nothing is approved from WeChat.
+  Codex server request, except the opt-in command approvals described in
+  [Changes, files and approvals](#changes-files-and-approvals).
 
 - The worker checks the binding and the grant, including its end date and
   reply mode, when a request is accepted, again right before each write to
@@ -164,8 +168,9 @@ checked before the first turn. If `thread/start` fails with a definite
 Codex error, nothing was created. If the connection fails or the reply
 cannot be read, a conversation may exist: the phone is told to check Codex
 first, the first message is not sent and nothing is retried. Existing
-conversations get one `thread/queue/add`. There is no remote approval,
-deletion, resume or retry.
+conversations get one `thread/queue/add`. Approvals in shared conversations
+are never answered from WeChat, and there is no remote deletion, resume or
+retry.
 
 Timing preferences never widen access. An idle-expired selection is final:
 later requests, results, status checks or clock changes do not revive it,
@@ -173,6 +178,48 @@ and the next plain message is refused rather than sent elsewhere. It is
 offered back only after a fresh grant check shows a turn that started no
 later than the idle deadline and was running then. Queue checks compare
 only our `clientUserMessageId`; submission payloads are not read.
+
+## Changes, files and approvals
+
+All three are off by default and turned on only on the Mac.
+
+- **Text + files** is a per-grant opt-in. It needs text replies and a
+  reviewed grant, never applies to status-only grants, and is dropped for
+  good when a grant becomes status only or needs review. A narrower grant
+  for the same conversation that has it off wins. Changing it reconnects
+  the worker.
+- `变更` / `diff` sends the file changes Codex reported for one task's own
+  turn (matched by its `clientUserMessageId`), never the working tree. Paths
+  are made relative to the project. A change outside the project, to a
+  credentials file (`.env`, private keys), with a personal path, that looks
+  like a credential, over 1 MB or over 200 files is refused whole, not cut
+  or redacted.
+- `验收` / `deliver` gives the task a fresh `0700` folder with a random name
+  under `<project>/.wx2gpt-deliver/`. The project path is opened one
+  component at a time without following links. Files are read only through
+  that folder's descriptor, without following links, and must be plain
+  files of this user with one link, created after the folder, with an
+  allowed name and matching content, within the size and count limits.
+  Text must pass the same checks as diffs. PDFs and images are not
+  inspected. Cleanup removes only files it verified, never recursively, and
+  leaves a shared folder it did not create.
+- Before each file goes out, wx2gpt rechecks the saved access (pairing,
+  grant, pause, revision) and the Codex account or project: before the
+  upload ticket, between the ticket and the CDN transfer, and before the
+  message that delivers it. Nothing is retried.
+- **Approve on the phone** applies only to the default chat in Follow
+  Codex. It is cleared on leaving Follow Codex, on a new pairing and on
+  Forget Pairing. Only `item/commandExecution/requestApproval` for the
+  running turn is held, and only if it is a local command in the chat's
+  folder with nothing more to grant (no network context, no additional
+  permissions) and offers a plain one-time `accept`. The command must be
+  short enough to show whole, with no control, bidi or invisible
+  characters, no likely credential and no personal path. It is shown
+  exactly, with a one-time code, and answered only by a later message with
+  that code within 5 minutes. The answer is `accept` or `cancel`/`decline`,
+  never a session-wide permission or an execpolicy amendment. A timeout, a
+  pause, changed access, an unconfirmed prompt, a closed session, the end of
+  the turn, `serverRequest/resolved` or a stop declines it.
 
 ## One-time sharing
 

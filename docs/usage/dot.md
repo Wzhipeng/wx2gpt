@@ -4,32 +4,35 @@
 
 The **Dot** page lets Dot answer text you send with `/dot TEXT` or **menu → Dot**. It uses [MCP Events](https://developers.openai.com/plugins/build/mcp-events) with webhook delivery and a [secure MCP tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) that **you** configure. You need a workspace that is eligible for these features. Turning this on does not connect an existing Dot conversation.
 
-**Experimental:** this has been tested offline against a local signed receiver, not end to end with the live service. It is off by default and never turned on by an update. wx2gpt never sets up anything in the cloud, does not log in to any other service and reuses no tokens.
+**Experimental:** this has been tested with the official `tunnel-client` (v0.0.23) dev proxy and a local signed receiver, not yet end to end with a live workspace tunnel. It is off by default and never turned on by an update. wx2gpt never sets up anything in the cloud, does not log in to any other service and reuses no tokens.
 
 ### Set up
 
 1. Pair WeChat. On the **Dot** page choose **Turn On Dot…** and confirm with **Turn On Local Access**. This only opens the event service on this Mac; the cloud side is yours to set up below. Choose **Start**.
-2. In your OpenAI Tunnel, add a stdio MCP server that runs
+2. In your own workspace tunnel, add a stdio MCP server that runs `wx2gpt dot-events` (**Copy Server Command** copies it). With the official `tunnel-client`, for a tunnel id in `$tid`:
 
    ```sh
-   /Applications/wx2gpt.app/Contents/MacOS/wx2gpt dot-events
+   tunnel-client init --profile wx2gpt --sample sample_mcp_stdio_local \
+     --tunnel-id "$tid" --health-listen-addr 127.0.0.1:0 \
+     --mcp-command "/Applications/wx2gpt.app/Contents/MacOS/wx2gpt dot-events"
    ```
 
-   (**Copy Server Command** copies it.) wx2gpt must be running with Dot on, on the same Mac and user.
-3. Choose **Show Activation Code…**. Subscribe to the event `wx.requested` with webhook delivery and `{"activation_code": "<code>"}` as arguments. The code works once, within 10 minutes. Any wrong attempt uses it up. Showing a new code cancels the old one.
-4. Send `/dot Reply with READY` in WeChat. Dot gets the event and answers with the tool `wx_reply`.
+   `tunnel-client doctor` and the running tunnel read `CONTROL_PLANE_API_KEY` from the environment at run time. Never put the key in the profile, a script or wx2gpt; wx2gpt neither needs nor stores it. wx2gpt must be running with Dot on, on the same Mac and user.
+3. Choose **Show Activation Code…**. Subscribe to the event `wx.requested` with webhook delivery and `{"activation_code": "<code>"}` as arguments. The code works once, within 10 minutes. Any wrong attempt uses it up. Showing a new code cancels the old one. The subscription must be refreshed with the same callback within 24 hours; after that it expires and needs a new code.
+4. Choose **Test Connection**. One fixed test request (no user data) goes through the subscription; when your agent answers it with `wx_reply`, the page shows **Agent reply** as done. Nothing is sent to WeChat. Then send `/dot Reply with READY` in WeChat.
 
-Once Dot is on, the page shows three separate indicators, each only from what this Mac observed:
+Once Dot is on, the page shows four separate stages, each only from what this Mac observed:
 
 - **Local event service**: the gateway runs with Dot on.
 - **Event subscription**: verified once the callback answered a signed challenge with the exact value. It expires after 24 hours unless refreshed.
-- **WeChat reply**: shows when the WeChat API accepted a `wx_reply` in this session. That is not proof that anyone read it. "The callback accepted a request" means a 2xx answer, not that a model processed it.
+- **Agent reply**: the agent answered the test, or a WeChat request, with a matching `wx_reply`. A 2xx answer from Dot's endpoint alone is shown as waiting, never as working. If the test is refused or no answer comes within 10 minutes, the page says so; check the tunnel with `tunnel-client doctor` and the subscription.
+- **WeChat reply**: shows when the WeChat API accepted a `wx_reply` in this session. That is not proof that anyone read it.
 
-None of these claims that your Tunnel or Dot account is configured correctly.
+None of these claims that your tunnel or Dot account is configured correctly.
 
 ### What Dot can see and do
 
-- Event `wx.requested` carries only `{request_id, text}`: the text after `/dot` or the text you send after choosing Dot in the menu, exactly as typed. Leave out secrets and private paths. Never your WeChat identity, contexts, other chats, paths or Codex conversations.
+- Event `wx.requested` carries only `{request_id, text}`: the text after `/dot` or the text you send after choosing Dot in the menu, exactly as typed. To ask about something, paste that text after `/dot` yourself. Leave out secrets and private paths. Never your WeChat identity, contexts, other chats, paths or Codex conversations. Only your own direct messages to the bot count; group and other chats are never read.
 - Tools: `wx_request {request_id}` re-reads one accepted request, and `wx_reply {request_id, text}` answers it once, only to the chat that sent it. There is no recipient parameter and no way to list or poll requests. Requests expire after 10 minutes; at most 4 are pending.
 - One subscription at a time, bound to the paired owner. A refresh must use the same callback before it expires. Another callback cannot replace or remove it. To change it, turn Dot off and on.
 - Events are sent once and never retried. A request that did not get a 2xx answer is dropped and you are told.

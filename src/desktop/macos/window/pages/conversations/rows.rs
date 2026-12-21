@@ -94,6 +94,8 @@ pub struct Row {
     pub project: Option<String>,
     pub label: Option<String>,
     pub text_replies: bool,
+    /// Changes and delivered files come back (opted in, with text replies).
+    pub results: bool,
     pub expires_ms: Option<u64>,
     /// Saved by an earlier version without its Codex account; it cannot be
     /// used until the owner reviews it on this Mac.
@@ -148,6 +150,7 @@ pub fn rows(profile: &Profile, titles: &HashMap<String, String>) -> Vec<Row> {
                 .map(|p| p.name.clone()),
             label: g.label.clone(),
             text_replies: g.allow_text_reply,
+            results: g.returns_results(),
             expires_ms: g.expires_ms,
             needs_review: g.needs_review(),
             command: phone_command(english, g.label.as_deref().unwrap_or(&g.alias)),
@@ -165,6 +168,7 @@ pub fn rows(profile: &Profile, titles: &HashMap<String, String>) -> Vec<Row> {
         project: None,
         label: g.label.clone(),
         text_replies: g.allow_text_reply,
+        results: g.returns_results(),
         expires_ms: g.expires_ms,
         needs_review: false,
         command: phone_command(english, g.label.as_deref().unwrap_or(&g.alias)),
@@ -234,6 +238,7 @@ mod tests {
         };
         let tag = owner_tag("bot-im-bot", "owner@fake");
         let chat = |alias: &str, label: Option<&str>, expires_ms: Option<u64>| Grant {
+            results: false,
             alias: alias.into(),
             thread_id: format!("thread-{alias}"),
             cwd: if alias == "notice" {
@@ -255,6 +260,7 @@ mod tests {
             chat("notice", None, Some(later)),
         ];
         p.project_grants = vec![ProjectGrant {
+            results: false,
             alias: "shop".into(),
             project_id: "p1".into(),
             root: "/work/shop".into(),

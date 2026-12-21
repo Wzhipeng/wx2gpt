@@ -37,6 +37,16 @@ pub(in crate::gateway) enum Intent {
     Dot,
     DotInbox,
     FollowUp,
+    /// "变更" / "diff", optionally with the task's number in `任务`.
+    Changes(Option<usize>),
+    /// "验收 …" / "deliver …": a request whose files come back when done.
+    Deliver(String),
+    /// "同意 K7Q2MX" / "拒绝 K7Q2MX": answers the waiting command approval.
+    /// The bare word has no code and is ordinary text unless one waits.
+    Approval {
+        approve: bool,
+        code: Option<String>,
+    },
     Number(usize),
     /// "原文：…": the rest is ordinary text, even if it is a word.
     Literal(String),
@@ -49,9 +59,27 @@ pub(in crate::gateway) enum Malformed {
     EmptyLiteral,
     SlashLiteral,
     EmptyFind,
+    EmptyDeliver,
+    /// "同意"/"拒绝" with something code-like that is not exactly one code.
+    ApprovalCode,
 }
 
 const LITERAL: [&str; 4] = ["原文：", "原文:", "literal:", "literal："];
+const APPROVE: [&str; 2] = ["同意", "approve"];
+const DENY: [&str; 2] = ["拒绝", "deny"];
+/// Approval codes are this many letters and digits.
+const CODE_LEN: usize = 6;
+
+/// Needs a separator, so "验收标准是什么" stays ordinary text.
+const DELIVER: [&str; 6] = [
+    "验收 ",
+    "验收：",
+    "验收:",
+    "deliver ",
+    "deliver:",
+    "deliver：",
+];
+const CHANGES: [&str; 4] = ["变更", "改动", "diff", "changes"];
 const FIND: [&str; 5] = ["切换到", "切到", "switch to ", "go to ", "find "];
 
 const WORDS: &[(&[&str], Intent)] = &[
@@ -132,6 +160,15 @@ fn number(text: &str) -> Option<usize> {
         .flatten()
 }
 
+/// Looks like an approval code: 4 to 8 ASCII letters and digits, with a
+/// digit or all in capitals ("K7Q2MX", "ABCDEF"), not an ordinary word.
+fn code_like(token: &str) -> bool {
+    (4..=8).contains(&token.len())
+        && token.bytes().all(|b| b.is_ascii_alphanumeric())
+        && (token.bytes().any(|b| b.is_ascii_digit())
+            || token.bytes().all(|b| b.is_ascii_uppercase()))
+}
+
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
@@ -151,13 +188,63 @@ pub(in crate::gateway) fn parse(text: &str) -> Option<Intent> {
             Intent::Literal(rest.to_owned())
         });
     }
+    if let Some(rest) = DELIVER.iter().find_map(|p| strip_prefix_ci(trimmed, p)) {
+        let rest = rest.trim_matches(space);
+        return Some(if rest.is_empty() {
+            Intent::Malformed(Malformed::EmptyDeliver)
+        } else {
+            Intent::Deliver(rest.to_owned())
+        });
+    }
     let word = bare(trimmed);
+    if ["验收", "deliver"]
+        .iter()
+        .any(|w| word.eq_ignore_ascii_case(w))
+    {
+        return Some(Intent::Malformed(Malformed::EmptyDeliver));
+    }
     let lower = word.to_ascii_lowercase();
     if let Some((_, intent)) = WORDS
         .iter()
         .find(|(names, _)| names.contains(&lower.as_str()))
     {
         return Some(intent.clone());
+    }
+    // "变更", "变更 2", "diff 3": a task's changes.
+    if let Some(rest) = CHANGES.iter().find_map(|p| strip_prefix_ci(word, p)) {
+        let rest = bare(rest);
+        if rest.is_empty() {
+            return Some(Intent::Changes(None));
+        }
+        if let Some(n) = number(rest).filter(|n| *n > 0) {
+            return Some(Intent::Changes(Some(n)));
+        }
+    }
+    // "同意", "同意 K7Q2MX", "deny k7q2mx": nothing else, so "同意你的看法"
+    // stays ordinary text.
+    for (words, approve) in [(APPROVE, true), (DENY, false)] {
+        if let Some(rest) = words.iter().find_map(|p| strip_prefix_ci(word, p)) {
+            let rest = rest.trim_matches(space);
+            if rest.is_empty() {
+                return Some(Intent::Approval {
+                    approve,
+                    code: None,
+                });
+            }
+            // A code-like word ("K7Q2M", "K7Q2MX now") that is not exactly
+            // one code is a mistyped answer: refused, never chat.
+            let first = rest.split(space).next().unwrap_or(rest);
+            if code_like(first) {
+                return Some(if first.len() == CODE_LEN && first == rest {
+                    Intent::Approval {
+                        approve,
+                        code: Some(first.to_owned()),
+                    }
+                } else {
+                    Intent::Malformed(Malformed::ApprovalCode)
+                });
+            }
+        }
     }
     if let Some(rest) = FIND.iter().find_map(|p| strip_prefix_ci(word, p)) {
         let query = bare(rest);
@@ -219,6 +306,85 @@ mod tests {
             "原文：返回默认聊天",
         ] {
             assert_ne!(parse(text), Some(Intent::Exit), "{text}");
+        }
+    }
+
+    #[test]
+    fn changes_take_an_optional_task_number_only() {
+        assert_eq!(parse("变更"), Some(Intent::Changes(None)));
+        assert_eq!(parse("diff。"), Some(Intent::Changes(None)));
+        assert_eq!(parse("变更 2"), Some(Intent::Changes(Some(2))));
+        assert_eq!(parse("Diff ３"), Some(Intent::Changes(Some(3))));
+        for text in ["变更一下配置", "diff the two files", "变更 0", "改动很大"] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn approvals_take_a_six_character_code_or_nothing() {
+        let yes = |code: Option<&str>| {
+            Some(Intent::Approval {
+                approve: true,
+                code: code.map(str::to_owned),
+            })
+        };
+        assert_eq!(parse("同意 K7Q2MX"), yes(Some("K7Q2MX")));
+        assert_eq!(parse("同意K7Q2MX。"), yes(Some("K7Q2MX")));
+        assert_eq!(parse("Approve k7q2mx"), yes(Some("k7q2mx")));
+        assert_eq!(parse("同意"), yes(None));
+        assert_eq!(
+            parse("拒绝 K7Q2MX"),
+            Some(Intent::Approval {
+                approve: false,
+                code: Some("K7Q2MX".into())
+            })
+        );
+        for text in [
+            "同意你的看法",
+            "approve the plan please",
+            "deny it",
+            "同意 好的",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+        // Mistyped answers are refused, never ordinary text.
+        for text in [
+            "拒绝 K7Q2M",
+            "approve K7Q2MX now",
+            "同意K7Q2MX1",
+            "deny ABCD",
+        ] {
+            assert_eq!(
+                parse(text),
+                Some(Intent::Malformed(Malformed::ApprovalCode)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn deliver_needs_a_separator_and_text() {
+        assert_eq!(
+            parse("验收 截一张登录页的图"),
+            Some(Intent::Deliver("截一张登录页的图".into()))
+        );
+        assert_eq!(
+            parse("验收：导出报告。"),
+            Some(Intent::Deliver("导出报告。".into()))
+        );
+        assert_eq!(
+            parse("Deliver: screenshot of the login page"),
+            Some(Intent::Deliver("screenshot of the login page".into()))
+        );
+        for text in ["验收", "验收：", "deliver  "] {
+            assert_eq!(
+                parse(text),
+                Some(Intent::Malformed(Malformed::EmptyDeliver)),
+                "{text}"
+            );
+        }
+        for text in ["验收标准是什么", "delivery date?", "原文：验收 x"] {
+            assert!(!matches!(parse(text), Some(Intent::Deliver(_))), "{text}");
         }
     }
 

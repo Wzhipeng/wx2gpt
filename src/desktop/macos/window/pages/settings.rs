@@ -348,6 +348,16 @@ fn groups(profile: &Profile, login: bool) -> Vec<Group> {
                 },
             },
             Row {
+                icon: "checkmark.shield",
+                title: "Approve on the phone",
+                hint: tr("Follow Codex only. Review commands that need approval.").to_owned(),
+                control: Control::Switch {
+                    action: sel!(togglePhoneApprovals:),
+                    on: profile.approvals_on_phone(),
+                    enabled: paired && chat_mode == ChatMode::FollowCodex,
+                },
+            },
+            Row {
                 icon: "laptopcomputer",
                 title: "Name on the phone",
                 hint: tr("Shown when you send 检查 (check).").to_owned(),

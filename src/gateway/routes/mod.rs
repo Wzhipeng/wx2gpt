@@ -2,6 +2,7 @@
 //! the managed read-only chat, and conversations in granted projects.
 
 mod existing;
+pub(in crate::gateway) use existing::same_account;
 mod managed;
 mod project;
 mod search;
@@ -36,5 +37,9 @@ impl Runner for CodexRunner {
             // Dot follow-ups never reach Codex.
             Target::Topic(_) => Outcome::NotSent(NotSent::LocalError),
         }
+    }
+
+    fn same_codex_side(&self, gateway: &Gateway, target: &Target) -> bool {
+        gateway.live_codex_side_same(target)
     }
 }

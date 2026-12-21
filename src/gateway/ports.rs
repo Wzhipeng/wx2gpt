@@ -4,20 +4,58 @@
 
 use std::sync::Arc;
 
-use crate::wechat::{Client, Delivery};
+use crate::wechat::{Attachment, Client, Delivery, UploadError};
 
 use super::copy::Outcome;
 use super::phone::Target;
 use super::{Gateway, WorkGuard};
 
-/// One text to the conversation behind `context`. Never retried.
+/// What happened to one file sent to WeChat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDelivery {
+    /// Uploaded and sent once; WeChat's answer.
+    Sent(Delivery),
+    /// Uploaded, but the check right before sending failed; not sent.
+    Withheld,
+    /// The upload failed; nothing was sent.
+    UploadFailed,
+}
+
+/// One text, or one file, to the conversation behind `context`. Never
+/// retried.
 pub trait Outbox: Send + Sync {
     fn send(&self, context: &str, text: &str) -> Delivery;
+    /// Uploads `file`, runs `still_allowed` (access is checked again after
+    /// the slow upload), and only then sends it.
+    fn send_file(
+        &self,
+        context: &str,
+        file: &Attachment,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> FileDelivery;
 }
 
 impl Outbox for Client {
     fn send(&self, context: &str, text: &str) -> Delivery {
         Client::send(self, context, text)
+    }
+
+    fn send_file(
+        &self,
+        context: &str,
+        file: &Attachment,
+        still_allowed: &dyn Fn() -> bool,
+    ) -> FileDelivery {
+        let uploaded = match self.upload_media(file, still_allowed) {
+            Ok(uploaded) => uploaded,
+            Err(UploadError::Withheld) => return FileDelivery::Withheld,
+            Err(UploadError::Failed(_)) => return FileDelivery::UploadFailed,
+        };
+        // And once more right before the message that delivers it.
+        if !still_allowed() {
+            return FileDelivery::Withheld;
+        }
+        FileDelivery::Sent(self.send_uploaded(context, file, uploaded))
     }
 }
 
@@ -29,6 +67,20 @@ pub struct GrantRef<'a> {
     pub alias: &'a str,
     pub id: Option<&'a str>,
     pub replies: bool,
+    /// File changes or delivered files are about to come back, which needs
+    /// that opt-in (and text replies) on the saved grant.
+    pub results: bool,
+}
+
+impl<'a> GrantRef<'a> {
+    /// The same grant, for sending a task's changes or delivered files.
+    pub fn for_results(self) -> GrantRef<'a> {
+        GrantRef {
+            replies: true,
+            results: true,
+            ..self
+        }
+    }
 }
 
 /// Fresh access checks against the saved settings, at dispatch and before
@@ -106,4 +158,8 @@ pub(super) struct Job {
 /// go through the gateway; the final result is sent by the caller.
 pub(super) trait Runner: Send + Sync {
     fn run(&self, gateway: &Arc<Gateway>, job: &Job, work: &WorkGuard) -> Outcome;
+
+    /// Whether Codex still has the account, workspace or project `target`
+    /// was verified with, asked fresh right before a task's results go out.
+    fn same_codex_side(&self, gateway: &Gateway, target: &Target) -> bool;
 }

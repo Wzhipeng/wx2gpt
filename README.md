@@ -15,7 +15,7 @@ Pick up a shared Codex conversation on your phone. Your Mac runs the task and re
 
 ## Install
 
-**v0.9.5 · Apple silicon · macOS 13+**
+**v0.9.6 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
@@ -56,6 +56,17 @@ For replies in English, turn on **Settings → WeChat replies in English**.
 | Start a read-only chat in the open project | `new` |
 | Return to the default chat | `exit` |
 
+### Get changes and files back
+
+On your Mac, click the **Filtered text ›** chip on a chat's row (or the file button in a narrow window) and turn on **Text + files**. It is off for every chat until you turn it on, and it needs **Filtered text**.
+
+| Action | Send in WeChat |
+| --- | --- |
+| The code changes of the chat's last finished task, as a `.diff` | `diff` (or `diff 2` from the `tasks` list) |
+| Ask for screenshots, notes or a report, sent when the task finishes | `deliver Take a screenshot of the login page` |
+
+The diff comes only from changes Codex reported for that task. Edits made by shell commands and binary files are not included. `deliver` sends up to 5 PNG, JPEG, text, Markdown or PDF files that the task saved in its own new folder. Only text is checked for likely secrets. Images and PDFs can expose private data, so use this only with trusted projects. Anything that looks risky is withheld, not trimmed.
+
 ## Send Mac alerts to WeChat
 
 Turn on **Settings → Notifications → Local notifications** and keep wx2gpt connected. Run this command when your build fails. You don’t have to message the bot first.
@@ -73,6 +84,7 @@ Any app running under your Mac account can send a short message to your paired W
 
 - **What can the bot see?** Only the direct text messages you send it. It has no access to your other WeChat conversations.
 - **Can I lock my Mac?** Yes. Keep it awake and online with wx2gpt connected. Closing the window leaves it running in the menu bar. Press ⌘Q to quit.
+- **Can I approve commands from WeChat?** Only for the default chat in **Follow Codex**, after you turn on **Settings → Approve on the phone**. Commands that need approval arrive with a one-time code. Reply `approve CODE` to run one once, or `deny CODE`. Anything unclear, late or interrupted is declined. Commands in shared desktop conversations still need the Mac.
 - **No reply?** Check that wx2gpt is **Online** and no other app is using the same bot. Send `menu` as a new, unquoted message.
 - **How do I update?** Quit wx2gpt, then run `git pull --ff-only && ./install.sh` in the project folder. Run `./install.sh --check` to check prerequisites.
 

@@ -492,3 +492,125 @@ fn no_message_older_than_the_level_acts_whatever_it_names() {
         assert!(rig.codex.jobs().is_empty());
     }
 }
+
+#[test]
+fn changes_need_a_finished_task_and_the_mac_opt_in() {
+    let rig = Rig::new();
+    // Nothing selected, no task list: never a guess.
+    rig.send("变更");
+    assert!(rig.last().contains("先切到一个共享会话"), "{}", rig.last());
+    rig.send("变更 1");
+    assert!(rig.last().contains("先发「任务」"), "{}", rig.last());
+    // A task in the selected conversation.
+    rig.send("切换");
+    let n = rig.number_of("支付");
+    rig.send(&n);
+    let mark = rig.mark();
+    rig.send("修一下支付");
+    assert!(rig.reply_after(mark).contains("支付测试全部通过"));
+    // Off unless the grant opted in on the Mac: never fetched, never sent.
+    rig.send("变更");
+    assert!(rig.last().contains("没有开启回传"), "{}", rig.last());
+    // A number only from the delivered task list.
+    rig.send("任务");
+    let list = rig.last();
+    let n = list
+        .lines()
+        .find_map(|l| {
+            let n: String = l.chars().take_while(char::is_ascii_digit).collect();
+            (!n.is_empty()).then_some(n)
+        })
+        .unwrap_or_else(|| panic!("no number in:\n{list}"));
+    rig.send(&format!("变更 {n}"));
+    assert!(rig.last().contains("没有开启回传"), "{}", rig.last());
+    rig.send("变更 99");
+    assert!(rig.last().contains("没有这个编号"), "{}", rig.last());
+    // After leaving the conversation, its task is not sent by default.
+    rig.send("退出");
+    rig.send("变更");
+    assert!(rig.last().contains("先切到一个共享会话"), "{}", rig.last());
+    assert!(crate::platform::lock(&rig.phone.files).is_empty());
+}
+
+/// Waits until `check` holds, for up to five seconds.
+fn eventually(check: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !check() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    check()
+}
+
+#[test]
+fn deliver_sends_only_the_files_the_task_saved_in_its_own_folder() {
+    use std::os::unix::fs::DirBuilderExt;
+    let project = std::env::temp_dir().join(format!(
+        "wx2gpt-deliver-flow-{}",
+        platform::hex(&platform::random::<8>().unwrap())
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&project)
+        .unwrap();
+    let project = project.canonicalize().unwrap();
+    let rig = Rig::with_results(project.to_str().unwrap());
+    let files = || platform::lock(&rig.phone.files).clone();
+    // Not in a shared conversation: refused, and the text goes nowhere.
+    rig.send("验收 截一张登录页的图");
+    assert!(rig.last().contains("验收只用于共享会话"), "{}", rig.last());
+    rig.send("验收");
+    assert!(rig.last().contains("后面写要交付什么"), "{}", rig.last());
+    assert!(rig.codex.jobs().is_empty());
+    rig.send("取消");
+
+    select_web(&rig);
+    *platform::lock(&rig.codex.saves) = vec![
+        ("login.png".into(), b"\x89PNG\r\n\x1a\nsynthetic".to_vec()),
+        ("notes.txt".into(), b"All checks pass.\n".to_vec()),
+        (
+            "leak.txt".into(),
+            b"PASSWORD=internal-test-value\n".to_vec(),
+        ),
+    ];
+    let mark = rig.mark();
+    rig.send("验收 截一张登录页的图");
+    assert!(rig.reply_after(mark).contains("支付测试全部通过"));
+    let summary = rig.reply_after(mark + 1);
+    assert!(summary.contains("2 个文件"), "{summary}");
+    assert!(summary.contains("未发送 1 个：可能含凭据"), "{summary}");
+    assert!(eventually(|| files().len() == 2), "{:?}", files());
+    assert_eq!(files()[0].0, "image");
+    assert_eq!(files()[1], ("file".to_owned(), 17));
+    let (target, text) = rig.codex.jobs().pop().unwrap();
+    assert_eq!(target, web());
+    assert!(text.starts_with("截一张登录页的图\n\n[wx2gpt delivery]"));
+    // Everything the task saved is removed, then the empty folders.
+    let root = project.join(".wx2gpt-deliver");
+    assert!(eventually(|| !root.exists()));
+
+    // Codex now reports another account: the files are not sent.
+    rig.codex
+        .account_changed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mark = rig.mark();
+    rig.send("验收 再截一张");
+    assert!(
+        rig.reply_after(mark + 1).contains("回传已不被允许"),
+        "{:?}",
+        rig.sent()
+    );
+    assert_eq!(files().len(), 2);
+    assert!(eventually(|| !root.exists()));
+
+    // Access changes while Codex is checked just before the first upload
+    // (the check after the one that starts delivery): nothing is sent.
+    rig.codex
+        .account_changed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    *platform::lock(&rig.codex.change_on_check) = Some((2, rig.access.clone()));
+    rig.send("验收 第三次");
+    assert!(eventually(|| !root.exists()));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(files().len(), 2);
+    std::fs::remove_dir(&project).unwrap();
+}

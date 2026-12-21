@@ -64,6 +64,14 @@ impl State {
     }
 }
 
+/// The Codex message a queued task sent, so its own turn (and only that
+/// turn) can be found again for its changes. Not a body or an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Sent {
+    pub thread_id: String,
+    pub client_id: String,
+}
+
 /// A turn code and its route, shown only in the task's detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Control {
@@ -84,6 +92,8 @@ pub(super) struct Task {
     pub submitted: u64,
     pub updated: u64,
     pub control: Option<Control>,
+    /// Set once the request was queued with its client message ID.
+    pub sent: Option<Sent>,
 }
 
 /// Finished tasks per state for one local day.
@@ -168,6 +178,7 @@ impl TaskBook {
             submitted: now,
             updated: now,
             control: None,
+            sent: None,
         });
         id
     }
@@ -198,6 +209,12 @@ impl TaskBook {
             if !task.state.finished() {
                 task.control = control;
             }
+        }
+    }
+
+    pub fn set_sent(&mut self, id: u64, sent: Sent) {
+        if let Some(task) = self.task(id) {
+            task.sent = Some(sent);
         }
     }
 

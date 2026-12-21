@@ -7,7 +7,7 @@ pub mod hosts;
 mod http;
 mod inbound;
 mod media;
-pub use media::{Attachment, MAX_BYTES as MAX_MEDIA_BYTES};
+pub use media::{Attachment, MediaKind, UploadError, Uploaded, MAX_BYTES as MAX_MEDIA_BYTES};
 pub mod pairing;
 #[cfg(test)]
 mod tests;

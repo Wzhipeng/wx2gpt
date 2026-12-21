@@ -1,5 +1,7 @@
 //! Local Codex app-server client, thread discovery and turn verification.
 
+pub mod approvals;
+pub mod changes;
 mod connection;
 mod inventory;
 mod policy;
@@ -9,7 +11,7 @@ mod protocol;
 mod tests;
 mod turns;
 
-pub use connection::{CallError, Connection, CALL_TIMEOUT, CODEX_BIN};
+pub use connection::{CallError, Connection, Events, CALL_TIMEOUT, CODEX_BIN};
 pub use inventory::{
     inventory, is_archived, list_index, list_index_where, thread_in_index, LIST_WAIT,
 };

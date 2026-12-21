@@ -66,6 +66,8 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let config = config::load(dir)?;
     let account = wechat::load_account().map_err(str::to_owned)?;
     run_setup(GatewaySetup {
+        phone_approvals: false,
+        results_off: Vec::new(),
         routes: config.routes,
         projects: Vec::new(),
         status_only: Vec::new(),

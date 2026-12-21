@@ -204,6 +204,16 @@ define_class!(
             self.revoke(sender.tag());
         }
 
+        #[unsafe(method(editResults:))]
+        fn edit_results_action(&self, sender: &NSButton) {
+            self.edit_results(sender.tag());
+        }
+
+        #[unsafe(method(togglePhoneApprovals:))]
+        fn toggle_phone_approvals_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_phone_approvals();
+        }
+
         #[unsafe(method(reviewGrant:))]
         fn review_grant_action(&self, sender: &NSButton) {
             self.review(sender.tag());
@@ -232,6 +242,11 @@ define_class!(
         #[unsafe(method(showDotCode:))]
         fn show_dot_code_action(&self, _sender: Option<&AnyObject>) {
             self.show_dot_code();
+        }
+
+        #[unsafe(method(testDot:))]
+        fn test_dot_action(&self, _sender: Option<&AnyObject>) {
+            self.test_dot();
         }
 
         #[unsafe(method(copyDotCommand:))]

@@ -5,6 +5,7 @@
 //! Delivery is at-most-once: each inbound message is durably claimed (with the
 //! advanced cursor) before any side effect, and nothing is replayed or retried.
 
+mod approvals;
 mod commands;
 pub mod config;
 pub(crate) mod copy;
@@ -17,6 +18,7 @@ mod labels;
 mod phone;
 mod polling;
 mod ports;
+mod results;
 mod routes;
 mod runtime;
 mod tasks;
@@ -59,11 +61,14 @@ pub struct ProjectRoute {
     pub label: Option<String>,
     pub allow_text_reply: bool,
     pub codex_account: String,
+    /// The owner opted in to getting changes and delivered files back.
+    pub deliver_results: bool,
 }
 
 impl ProjectRoute {
     fn grant(&self) -> GrantRef<'_> {
         GrantRef {
+            results: false,
             alias: &self.alias,
             id: Some(&self.project_id),
             replies: self.allow_text_reply,
@@ -101,6 +106,11 @@ pub struct GatewaySetup {
     pub mac_label: Option<String>,
     /// Forwarding was paused from the phone and not yet resumed on the Mac.
     pub dispatch_paused: bool,
+    /// The default chat (Follow Codex) asks command approvals on the phone.
+    pub phone_approvals: bool,
+    /// Conversation IDs with a direct grant that does not return results,
+    /// so a project grant never returns them either.
+    pub results_off: Vec<String>,
     pub account: Arc<wechat::Account>,
     /// Private directory holding state.json (and dot.sock if enabled).
     pub state_dir: PathBuf,
@@ -152,6 +162,8 @@ struct Gateway {
     routes: Vec<Arc<RouteSlot>>,
     projects: Vec<ProjectRoute>,
     status_only: HashSet<String>,
+    /// Conversations with a direct grant that does not return results.
+    results_off: HashSet<String>,
     /// Unambiguous phone names for routes and projects, by alias.
     names: labels::Names,
     lang: PhoneLanguage,
@@ -177,6 +189,13 @@ struct Gateway {
     busy_threads: Mutex<HashSet<String>>,
     /// One background menu load at a time.
     loading: AtomicBool,
+    /// One results request (changes or delivered files) at a time.
+    results_busy: AtomicBool,
+    /// Command approvals of the default chat in Follow Codex may be
+    /// answered from the phone (opted in on the Mac).
+    phone_approvals: bool,
+    /// The approval waiting for 同意/拒绝 CODE, at most one.
+    approval: Mutex<Option<approvals::Pending>>,
     /// Access as saved when this run started. Any later change to the
     /// binding, grants or Dot consent stops all sends until a reconnect.
     access_revision: u64,
@@ -261,6 +280,17 @@ impl WorkGuard {
     /// Controls for a running managed turn, shown in the task's detail.
     fn control(&self, control: Option<tasks::Control>) {
         lock(&self.gateway.tasks).set_control(self.task, control);
+    }
+
+    /// The request was queued as this Codex message.
+    fn sent(&self, thread_id: &str, client_id: &str) {
+        lock(&self.gateway.tasks).set_sent(
+            self.task,
+            tasks::Sent {
+                thread_id: thread_id.to_owned(),
+                client_id: client_id.to_owned(),
+            },
+        );
     }
 
     fn finish(&self, outcome: &Outcome) {
