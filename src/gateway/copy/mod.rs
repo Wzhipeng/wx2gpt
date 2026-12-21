@@ -10,7 +10,7 @@ mod outcome;
 mod tests;
 
 pub(super) use answer::{answer_body, excerpt, Source};
-pub(super) use outcome::{NotSent, Outcome, Unknown};
+pub(super) use outcome::{NotSent, Outcome, Reply, StatusOnly, Unknown};
 
 /// Interface language for phone replies. Independent of the Mac app's
 /// language.

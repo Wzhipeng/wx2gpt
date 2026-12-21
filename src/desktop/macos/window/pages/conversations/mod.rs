@@ -10,16 +10,17 @@ use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{NSAccessibility, NSView};
 use objc2_foundation::NSString;
 
-use super::super::controls::{card, rect, rule, tile, Action};
+use super::super::controls::{button_width, card, rect, rule, tile, Action};
 use super::super::layout::{self, Frame, Layout, ROW};
 use super::super::style::{self, Type};
 use super::super::widgets::{self, surface, Button, Fill, Kind, Role};
 use crate::desktop::macos::access::grant_options::ends_note;
+use crate::desktop::macos::access::replies::level_name;
 use crate::desktop::macos::app::readiness::Status;
 use crate::desktop::macos::localization::{hits, say};
 use crate::desktop::macos::settings::chat;
 use crate::desktop::macos::{ns, tr, Controller};
-use crate::desktop::{ChatMode, Profile};
+use crate::desktop::{ChatMode, Profile, ReplyLevel};
 use rows::{Counts, Row, Scope};
 
 /// Height of a group heading inside the list.
@@ -71,11 +72,7 @@ fn troubled(status: &str) -> bool {
 }
 
 fn reply_mode(text_replies: bool, results: bool) -> &'static str {
-    match (text_replies, results) {
-        (true, true) => "Text + files",
-        (true, false) => "Filtered text",
-        (false, _) => "Status only",
-    }
+    level_name(ReplyLevel::of(text_replies, results))
 }
 
 /// One group of the list: its title, the rows shown and how many rows of
@@ -308,10 +305,12 @@ impl Controller {
             (Fill::Tint, "lock.shield.fill", p.accent)
         };
         surface(view, banner, fill, style::SURFACE_RADIUS);
+        // Icon, name, level and button share the banner's middle line.
+        let middle = top - BANNER / 2.;
         crate::desktop::macos::window::controls::symbol(
             view,
             icon,
-            rect(list.x + 18., top - 37., 20., 20.),
+            rect(list.x + 18., middle - 10., 20., 20.),
             15.,
             &style::color(tint),
         );
@@ -319,21 +318,24 @@ impl Controller {
         widgets::label(
             view,
             tr("Default chat"),
-            rect(list.x + 48., top - 36., name_w, 20.),
+            widgets::line_centered_on(list.x + 48., middle, name_w, Type::Name),
             Type::Name,
             p.text,
         );
         let back = return_command(phone_english);
         let copy_title = say("Copy Return Command", "复制返回指令");
-        let copy_w = 52. + copy_title.chars().count() as f64 * 8.;
+        let copy_w = button_width(copy_title, true);
+        // Clear of the banner's right edge in both languages.
+        let copy_x = list.right() - copy_w - 16.;
+        let caption_x = list.x + 48. + name_w;
         widgets::label(
             view,
             &chat::mode_caption(mode),
-            rect(
-                list.x + 48. + name_w,
-                top - 35.,
-                (list.w - name_w - copy_w - 90.).max(40.),
-                18.,
+            widgets::line_centered_on(
+                caption_x,
+                middle,
+                (copy_x - 12. - caption_x).max(40.),
+                Type::Caption,
             ),
             Type::Caption,
             p.body,
@@ -342,7 +344,7 @@ impl Controller {
             view,
             back,
             copy_title,
-            rect(list.right() - copy_w - 12., top - 45., copy_w, 36.),
+            rect(copy_x, middle - 17., copy_w, 34.),
         );
         copy.setToolTip(Some(&NSString::from_str(&format!(
             "{} {back}",
@@ -403,7 +405,7 @@ impl Controller {
         }
         meta.extend(ends_note(row.expires_ms));
         if c.compact {
-            meta.push(tr(reply_mode(row.text_replies, row.results)).to_owned());
+            meta.push(reply_mode(row.text_replies, row.results).to_owned());
         }
         meta.push(match row.key.kind {
             rows::Kind::Chat => row.context.clone(),
@@ -427,11 +429,14 @@ impl Controller {
             ui.grants.push(row.key.clone());
             ui.grants.len() as isize - 1
         };
-        // Changes and files: the reply chip when there is room, a small
-        // button by the command when narrow. Same action, same purpose.
+        // WeChat replies: the chip when there is room, a small button by the
+        // command when narrow. Same action, same purpose.
+        // Spoken and shown with the current level, so it is clear in a
+        // compact row too.
         let purpose = format!(
-            "{} {}",
-            tr("Changes and files from WeChat tasks:"),
+            "{} {} · {}",
+            tr("WeChat replies:"),
+            reply_mode(row.text_replies, row.results),
             row.title
         );
         let edit = if c.compact {
@@ -439,18 +444,18 @@ impl Controller {
                 self.mtm(),
                 Kind::Link,
                 "",
-                Some(if row.results {
-                    "doc.badge.arrow.up.fill"
-                } else {
-                    "doc.badge.arrow.up"
+                Some(match ReplyLevel::of(row.text_replies, row.results) {
+                    ReplyLevel::Status => "eye.slash",
+                    ReplyLevel::Answer => "text.bubble",
+                    ReplyLevel::AnswerAndFiles => "doc.badge.arrow.up.fill",
                 }),
                 rect(c.files_x, y + 14., c.files_w, 36.),
                 self.target(),
-                sel!(editResults:),
+                sel!(editReplies:),
             )
         } else {
             // "›" says the chip opens a choice.
-            let mode = format!("{} ›", tr(reply_mode(row.text_replies, row.results)));
+            let mode = format!("{} ›", reply_mode(row.text_replies, row.results));
             let chip_w = (mode
                 .chars()
                 .map(|ch| if ch.is_ascii() { 6.6 } else { 12.2 })
@@ -475,7 +480,7 @@ impl Controller {
                 None,
                 chip,
                 self.target(),
-                sel!(editResults:),
+                sel!(editReplies:),
             )
         };
         edit.setTag(index);

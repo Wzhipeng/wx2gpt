@@ -117,6 +117,18 @@ fn a_status_only_grant_waiting_for_review_still_narrows_its_project() {
     let p = rig.gateway.project("shop").unwrap().clone();
     assert!(!rig.gateway.thread_text_allowed(&p, &hidden.thread_id));
     assert!(rig.gateway.thread_text_allowed(&p, &thread(8).thread_id));
+    // The phone is told it is the chat's own setting, not the project's.
+    assert_eq!(
+        rig.gateway.thread_status_only(&p, &hidden.thread_id),
+        Some(crate::gateway::copy::StatusOnly::ChatInProject)
+    );
+    let mut narrow = p.clone();
+    narrow.allow_text_reply = false;
+    assert_eq!(
+        rig.gateway
+            .thread_status_only(&narrow, &thread(8).thread_id),
+        Some(crate::gateway::copy::StatusOnly::Project)
+    );
 
     rig.gateway.switch_to(Target::Thread(hidden), CONTEXT);
     assert!(rig.last().contains("此会话只回传状态。"), "{}", rig.last());

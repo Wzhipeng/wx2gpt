@@ -388,9 +388,9 @@ impl Gateway {
                 None => self.t("原会话权限", "own permissions"),
             };
             let reply = if text {
-                self.t("回传文字", "text replies")
+                self.t("状态和回答", "status + answer")
             } else {
-                self.t("只回传状态", "status only")
+                self.t("仅状态", "status only")
             };
             format!("{kind} · {reply}")
         };

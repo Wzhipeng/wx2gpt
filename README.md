@@ -21,7 +21,7 @@ You can also [send photos, audio, and video from your Mac](docs/usage/share.md) 
 
 ## Install
 
-**v0.9.8 · Apple silicon · macOS 13+**
+**v0.9.9 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
@@ -48,7 +48,7 @@ For replies in English, turn on **Settings → WeChat replies in English**.
 
 **On your Mac**, open **Conversations**. Choose **Add chat** for one conversation or **Share project** to include current and future chats in a project.
 
-- To see answers on your phone, set **WeChat receives** to **Filtered text**. With **Status only** (the default), tasks still run with the chat’s existing permissions.
+- **WeChat replies** is **Status + answer** by default. Choose **Status only** to see just the state; tasks still run with the chat’s existing permissions.
 - Click **Review**, check the folder and duration, then confirm. Access never expires by default.
 
 **In WeChat**, send `switch` and choose a chat by number. If you choose a project, pick a chat from the next list. Once you see its name, ask a question like “Which tests failed in the last run?”
@@ -64,7 +64,7 @@ For replies in English, turn on **Settings → WeChat replies in English**.
 
 ### Get changes and files back
 
-On your Mac, click the **Filtered text ›** chip on a chat's row (or the file button in a narrow window) and turn on **Text + files**. It is off for every chat until you turn it on, and it needs **Filtered text**.
+On your Mac, click the reply chip on a chat's row (such as **Status + answer ›**, or its icon in a narrow window) and choose **Answer + files**. The same chip changes the reply level in place without a new grant. Files are off for every chat until you choose them.
 
 | Action | Send in WeChat |
 | --- | --- |

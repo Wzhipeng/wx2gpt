@@ -2,8 +2,9 @@
 //! like the phone screen: what was sent, and what came back.
 
 use super::fakes::{Rig, INTERNAL_DEFAULT};
-use crate::gateway::copy::Outcome;
+use crate::gateway::copy::{Outcome, StatusOnly};
 use crate::gateway::phone::Target;
+use crate::gateway::PhoneLanguage;
 use crate::platform;
 use crate::wechat::Delivery;
 
@@ -107,7 +108,7 @@ fn ask_once_sends_exactly_one_message_then_returns() {
     rig.send("一次性的问题");
     assert_eq!(
         rig.reply_after(mark),
-        "支付　已完成\n\n支付测试全部通过。\n\n当前消息发往「安全聊天」。"
+        "支付　已完成\n\n支付测试全部通过。\n\n下一条消息将发往「安全聊天」。"
     );
     // A short reply right after that result is ambiguous, so it is held.
     rig.send("继续");
@@ -270,7 +271,7 @@ fn a_late_result_says_where_text_goes_and_holds_a_short_follow_up() {
     rig.codex.release();
     assert_eq!(
         rig.reply_after(mark),
-        "支付　已完成\n\n支付测试全部通过。\n\n当前消息发往「安全聊天」。"
+        "支付　已完成\n\n支付测试全部通过。\n\n下一条消息将发往「安全聊天」。"
     );
     rig.send("继续");
     assert!(rig.last().starts_with("这条没有发送\n"), "{}", rig.last());
@@ -333,10 +334,16 @@ fn slash_commands_recheck_access_and_bad_ones_pause() {
 fn status_only_conversations_still_say_the_task_finished() {
     let rig = Rig::new();
     select_web(&rig);
-    rig.answer(Outcome::Done);
+    rig.answer(Outcome::Done(StatusOnly::Chat));
     let mark = rig.mark();
     rig.send("跑测试");
-    assert_eq!(rig.reply_after(mark), "支付　已完成\n此会话只回传状态。");
+    assert_eq!(
+        rig.reply_after(mark),
+        format!(
+            "支付　已完成\n{}",
+            StatusOnly::Chat.line(PhoneLanguage::Chinese)
+        )
+    );
 }
 
 #[test]

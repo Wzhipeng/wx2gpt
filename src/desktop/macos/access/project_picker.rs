@@ -265,7 +265,7 @@ impl Controller {
             title: "Share a project",
             intro,
             search: "Search by project or folder name",
-            note: "Includes future chats, each with its own permissions. Status only still runs tasks.",
+            note: "Includes future chats, each with its own permissions.",
             choices: project_choices(&catalog.projects, before),
         };
         let projects = &catalog.projects;
@@ -279,6 +279,7 @@ impl Controller {
             match self.review_sheet(sheets::share_project(
                 &project_review(&projects[i], before),
                 &terms,
+                before.phone_english,
             )) {
                 Answer::Primary => Reviewed::Accept(terms),
                 _ => Reviewed::Back,

@@ -139,7 +139,8 @@ impl Controller {
                     rule(&doc, rect(16., row_y + ROW, inner - 32., 1.));
                 }
                 self.command(&doc, send, rect(12., row_y + 8., command_w, 34.));
-                widgets::wrapping(
+                // Centred on the command beside it, one line or two.
+                widgets::wrapping_centered(
                     &doc,
                     tr(meaning),
                     rect(text_x, row_y + 7., inner - text_x - 14., 36.),

@@ -34,21 +34,43 @@ fn folder_fact(sheet: Sheet, root: &str) -> Sheet {
     sheet.exact(say("Folder", "文件夹"), full_path(root))
 }
 
-/// A grant runs with the chat's own permissions; status only limits what
-/// WeChat receives, never what the task may do.
-fn permissions(sheet: Sheet) -> Sheet {
+/// What the reply level adds to the permissions warning: answers may carry
+/// private data; status only still runs the task.
+fn reply_risk(text_replies: bool) -> &'static str {
+    if text_replies {
+        say(
+            "Answers go to WeChat and may contain private data.",
+            "回答将发到微信，可能含有隐私。",
+        )
+    } else {
+        say("Status only still runs tasks.", "仅状态也会执行任务。")
+    }
+}
+
+/// Two sentences, spaced as the language expects.
+fn sentences(first: &str, second: &str) -> String {
+    let gap = if english() { " " } else { "" };
+    format!("{first}{gap}{second}")
+}
+
+/// A grant runs with the chat's own permissions; the reply level limits
+/// what WeChat receives, never what the task may do.
+fn permissions(sheet: Sheet, text_replies: bool) -> Sheet {
     sheet.callout(
         Tone::Warning,
         say("Uses this chat’s permissions", "沿用会话权限"),
-        say(
-            "It can use tools and write files. Status only still runs tasks.",
-            "可使用工具、写入文件。仅返回状态也会执行任务。",
+        sentences(
+            say(
+                "It can use tools and write files.",
+                "可使用工具、写入文件。",
+            ),
+            reply_risk(text_replies),
         ),
     )
 }
 
-fn with_terms(mut sheet: Sheet, terms: &Terms) -> Sheet {
-    for (label, value, exact) in terms.facts() {
+fn with_terms(mut sheet: Sheet, terms: &Terms, phone_english: bool) -> Sheet {
+    for (label, value, exact) in terms.facts(phone_english) {
         sheet = if exact {
             sheet.exact(label, value)
         } else {
@@ -59,12 +81,19 @@ fn with_terms(mut sheet: Sheet, terms: &Terms) -> Sheet {
 }
 
 /// Reviewing one chat from the Add chat picker.
-pub(super) fn grant_chat(name: &str, id: &str, cwd: &str, terms: &Terms) -> Sheet {
+pub(super) fn grant_chat(
+    name: &str,
+    id: &str,
+    cwd: &str,
+    terms: &Terms,
+    phone_english: bool,
+) -> Sheet {
     let sheet = permissions(
         Sheet::new(fill(say("Give WeChat “{}”?", "授权「{}」给微信？"), name))
             .subtitle(subtitle(id)),
+        terms.text_replies,
     );
-    with_terms(folder_fact(sheet, cwd), terms)
+    with_terms(folder_fact(sheet, cwd), terms, phone_english)
         .safe(say("Back to Edit", "返回修改"))
         .primary(say("Grant Access", "授权会话"), Intent::Grant)
 }
@@ -80,7 +109,7 @@ pub(super) struct ProjectReview<'a> {
     pub overlapping: Vec<Line>,
 }
 
-pub(super) fn share_project(p: &ProjectReview, terms: &Terms) -> Sheet {
+pub(super) fn share_project(p: &ProjectReview, terms: &Terms, phone_english: bool) -> Sheet {
     let sheet = Sheet::new(fill(
         say("Share “{}” with WeChat?", "共享「{}」给微信？"),
         p.name,
@@ -92,14 +121,18 @@ pub(super) fn share_project(p: &ProjectReview, terms: &Terms) -> Sheet {
             "Includes current and future chats",
             "包含现有和以后新增的会话",
         ),
-        say(
-            "Each uses its own permissions: tools and file writes. Status only still runs tasks.",
-            "沿用会话权限，可使用工具、写入文件。仅返回状态也会执行任务。",
+        sentences(
+            say(
+                "Each uses its own permissions: tools and file writes.",
+                "沿用会话权限，可使用工具、写入文件。",
+            ),
+            reply_risk(terms.text_replies),
         ),
     );
     let mut sheet = with_terms(
         folder_fact(sheet, p.root).fact(say("Chats now", "现有会话"), p.count.clone()),
         terms,
+        phone_english,
     );
     if !p.overlapping.is_empty() {
         sheet = sheet
@@ -130,6 +163,7 @@ pub(super) fn review_grant(name: &str, grant: &Grant, lasts: &str) -> Sheet {
         permissions(
             Sheet::new(fill(say("Use “{}” again?", "重新启用「{}」？"), name))
                 .subtitle(subtitle(&grant.thread_id)),
+            grant.allow_text_reply,
         ),
         &grant.cwd,
     )
@@ -274,11 +308,11 @@ pub(super) fn revoke_chat(grant: &Grant, impact: &ChatRevoke, left: &Remaining) 
             sheet
                 .callout(
                     Tone::Danger,
-                    say("Replies may become text", "回复可能变为文字"),
+                    say("Answers may reach WeChat", "回答可能发到微信"),
                     fill(
                         say(
-                            "If it belongs to “{}”, WeChat gets filtered text instead of status only. To avoid this, stop sharing the project first.",
-                            "若属于「{}」，微信将从仅收状态改为接收过滤后的文字。如需避免，请先停止共享该项目。",
+                            "If it belongs to “{}”, WeChat gets the status and answer instead of status only. To avoid this, stop sharing the project first.",
+                            "若属于「{}」，微信将从仅收状态改为收到状态和回答。如需避免，请先停止共享该项目。",
                         ),
                         &project_names(reach),
                     ),
@@ -286,9 +320,9 @@ pub(super) fn revoke_chat(grant: &Grant, impact: &ChatRevoke, left: &Remaining) 
                 .fact(say("Replies now", "当前回复"), now)
                 .fact(
                     say("After removal", "移除后"),
-                    say("Filtered text, if it belongs", "若属于项目，过滤后的文字"),
+                    say("Status + answer, if it belongs", "若属于项目，状态和回答"),
                 ),
-            say("Remove and Allow Text", "移除并允许文字回复"),
+            say("Remove and Allow Answers", "移除并允许回答"),
             Intent::Widen,
         ),
     };
@@ -409,6 +443,17 @@ mod tests {
     }
 
     #[test]
+    fn the_review_warning_matches_the_reply_level() {
+        let text = |g: &Grant| review_grant("Site", g, "Never").callout.unwrap().body;
+        let answers = text(&grant("a", true));
+        assert!(answers.ends_with(reply_risk(true)), "{answers}");
+        assert!(!answers.contains(reply_risk(false)), "{answers}");
+        let status = text(&grant("a", false));
+        assert!(status.ends_with(reply_risk(false)), "{status}");
+        assert_ne!(reply_risk(true), reply_risk(false));
+    }
+
+    #[test]
     fn revoke_details_list_each_remaining_alias_once() {
         let sheet = revoke_chat(&grant("a", false), &ChatRevoke::Lost, &left());
         let details = sheet.details.expect("details");
@@ -499,8 +544,8 @@ mod tests {
             pending: 1,
         };
         let sheets = [
-            grant_chat("Chat", "33333333-abcdef", "/w/site", &terms),
-            share_project(&project, &terms),
+            grant_chat("Chat", "33333333-abcdef", "/w/site", &terms, false),
+            share_project(&project, &terms, false),
             review_grant("Chat", &grant("a", false), "Never"),
             revoke_chat(&grant("a", false), &ChatRevoke::Unused, &left()),
             revoke_chat(&grant("a", false), &ChatRevoke::Lost, &left()),

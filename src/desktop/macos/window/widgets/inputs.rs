@@ -7,8 +7,9 @@
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAccessibility, NSControlSize, NSPopUpButton, NSSearchField, NSSecureTextField,
+    NSAccessibility, NSColor, NSControlSize, NSPopUpButton, NSSearchField, NSSecureTextField,
     NSSegmentDistribution, NSSegmentSwitchTracking, NSSegmentedControl, NSSwitch, NSTextField,
+    NSView,
 };
 use objc2_foundation::{NSArray, NSRect, NSString};
 
@@ -57,6 +58,36 @@ pub fn segments(
     control
 }
 
+/// Sets new titles and returns the width they need with every segment as
+/// wide as the widest. Widths from an earlier layout are cleared first, so
+/// a language switch or a new count is measured afresh.
+pub fn retitle_segments(control: &NSSegmentedControl, titles: &[String]) -> f64 {
+    for (i, title) in (0..).zip(titles) {
+        control.setLabel_forSegment(&ns(title), i);
+        control.setWidth_forSegment(0., i);
+    }
+    control.intrinsicContentSize().width
+}
+
+/// Gives every segment the same explicit width so the segments fill at
+/// most `width`, measured against the control's own borders; returns the
+/// width the control then paints. Titles never outgrow its background.
+pub fn fill_segments(control: &NSSegmentedControl, width: f64) -> f64 {
+    let n = control.segmentCount();
+    if n <= 0 {
+        return width;
+    }
+    for i in 0..n {
+        control.setWidth_forSegment(1., i);
+    }
+    let borders = control.intrinsicContentSize().width - n as f64;
+    let each = ((width - borders) / n as f64).floor();
+    for i in 0..n {
+        control.setWidth_forSegment(each, i);
+    }
+    each * n as f64 + borders
+}
+
 /// Marks the chosen segment with the current palette's jade; called again
 /// after a light or dark switch.
 pub fn tint(control: &NSSegmentedControl) {
@@ -76,12 +107,14 @@ pub fn text(
     } else {
         NSTextField::new(mtm)
     };
+    // Text centred in a field as tall as the other large controls.
+    let cell = super::field_cell::new(mtm, secure);
+    cell.setFont(field.font().as_deref());
+    cell.setTextColor(Some(&NSColor::controlTextColor()));
+    cell.setBackgroundColor(Some(&NSColor::textBackgroundColor()));
+    field.setCell(Some(&cell));
     field.setControlSize(NSControlSize::Large);
     field.setUsesSingleLineMode(true);
-    if let Some(cell) = field.cell() {
-        cell.setScrollable(true);
-        cell.setWraps(false);
-    }
     field.setStringValue(&ns(value));
     field.setPlaceholderString(Some(&ns(placeholder)));
     field.setAccessibilityLabel(Some(&ns(label)));
@@ -104,6 +137,17 @@ pub fn dropdown(
     pop.selectItemAtIndex(chosen.min(titles.len().saturating_sub(1)) as isize);
     pop.setAccessibilityLabel(Some(&ns(label)));
     pop
+}
+
+/// Tab moves through `views` in this order, and Shift-Tab back, wrapping
+/// around. Views that can't take focus are skipped by AppKit.
+pub fn key_loop(views: &[&NSView]) {
+    for (i, view) in views.iter().enumerate() {
+        let next = views[(i + 1) % views.len()];
+        // SAFETY: the key view link isn't retained; every view here stays
+        // in the same window, held by its superview, as long as the link.
+        unsafe { view.setNextKeyView(Some(next)) };
+    }
 }
 
 /// An on/off switch named after the setting it changes.

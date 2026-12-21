@@ -176,10 +176,13 @@ impl Gateway {
                 (Some(d), Target::Route(alias)) if d == alias => return None,
                 (Some(d), _) => match self.lang {
                     super::PhoneLanguage::Chinese => {
-                        format!("当前消息发往{}。", self.q(&self.route_label(d)))
+                        format!("下一条消息将发往{}。", self.q(&self.route_label(d)))
                     }
                     super::PhoneLanguage::English => {
-                        format!("Plain text goes to {}.", self.q(&self.route_label(d)))
+                        format!(
+                            "Your next message goes to {}.",
+                            self.q(&self.route_label(d))
+                        )
                     }
                 },
                 (None, _) => self
@@ -197,21 +200,12 @@ impl Gateway {
         Some(line)
     }
 
-    /// "商城 · 支付异常 / 已排队，完成后会通知你。" A status-only
-    /// conversation also says that the task still runs.
-    pub(super) fn accepted(&self, label: &str, allow_text_reply: bool) -> Message {
-        let msg = Message::head(label).line(self.t(
-            "已排队，完成后会通知你。",
-            "Queued. You will hear when it is done.",
-        ));
-        if allow_text_reply {
-            msg
-        } else {
-            msg.line(self.t(
-                "此会话只回传状态，任务仍会执行。",
-                "This conversation sends status only; the task still runs.",
-            ))
-        }
+    /// "商城 · 支付异常　已排队 / 完成后会通知你。", the same first line as
+    /// the progress notice and the result. Whether the answer comes back is
+    /// said once, with the result.
+    pub(super) fn accepted(&self, label: &str) -> Message {
+        Message::status(self.lang, label, self.t("已排队", "queued"))
+            .line(self.t("完成后会通知你。", "You will hear when it is done."))
     }
 
     /// The single optional still-working notice for one request.

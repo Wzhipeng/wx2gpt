@@ -51,7 +51,8 @@ impl State {
     pub fn of(outcome: &Outcome) -> State {
         match outcome {
             Outcome::Answer(_)
-            | Outcome::Done
+            | Outcome::Done(_)
+            | Outcome::Unverified
             | Outcome::Withheld
             | Outcome::NoAnswer
             | Outcome::Ambiguous

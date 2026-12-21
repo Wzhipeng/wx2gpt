@@ -8,6 +8,7 @@
 //! separate toolbar view that is never rebuilt, so typing, input methods and
 //! focus survive status refreshes.
 mod controls;
+pub(super) mod form_grid;
 pub(super) mod layout;
 mod pages;
 mod sidebar;
@@ -645,10 +646,12 @@ impl Controller {
 
 /// One line of help at the bottom of a page, after an info glyph.
 fn footnote(view: &NSView, value: &str, area: NSRect) {
+    // The glyph centred on the text's capitals, not on the label's frame.
+    let middle = area.origin.y + 20. - widgets::cap_middle(Type::Caption);
     symbol(
         view,
         "info.circle",
-        rect(area.origin.x, area.origin.y + 1., 16., 18.),
+        rect(area.origin.x, middle - 8., 16., 16.),
         12.,
         &style::color(style::current().body),
     );

@@ -1,10 +1,12 @@
 //! The grant options in the picker: a phone nickname, how long access
-//! lasts and what WeChat receives. Permanent and status-only are the
+//! lasts and how WeChat replies. Permanent and status + answer are the
 //! defaults; a selection that cannot be read grants nothing.
 
+use crate::desktop::macos::access::grant_options::phone_command;
+use crate::desktop::macos::access::replies::level_name;
 use crate::desktop::macos::localization::say;
 use crate::desktop::macos::tr;
-use crate::desktop::{self, Expiry, GrantOptions};
+use crate::desktop::{self, Expiry, GrantOptions, ReplyLevel};
 use crate::gateway::config;
 use crate::platform;
 
@@ -28,8 +30,12 @@ pub fn duration_title(expiry: Expiry) -> &'static str {
     }
 }
 
-/// The reply choices in control order: status only first.
-pub const REPLY_TITLES: [&str; 2] = ["Status only", "Filtered text"];
+/// The reply choices in control order: status + answer first, the
+/// default. Changes and files are opted into later, per row.
+pub const REPLY_LEVELS: [ReplyLevel; 2] = [ReplyLevel::Answer, ReplyLevel::Status];
+
+/// The segment selected when a picker opens.
+pub const DEFAULT_REPLY: usize = 0;
 
 /// What the user filled in, read from the controls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,14 +68,13 @@ impl Draft {
             .ok_or("Choose how long access lasts.")
     }
 
-    /// Whether WeChat receives filtered text. Fails closed to an error, never
-    /// to the wider choice.
+    /// Whether WeChat gets the answer. Fails closed to an error, never to
+    /// either choice.
     pub fn text_replies(&self) -> Result<bool, &'static str> {
-        match self.reply {
-            Some(0) => Ok(false),
-            Some(1) => Ok(true),
-            _ => Err("Choose what WeChat receives."),
-        }
+        self.reply
+            .and_then(|i| REPLY_LEVELS.get(i))
+            .map(|l| l.text_replies())
+            .ok_or("Choose how WeChat replies.")
     }
 
     pub fn typed_alias(&self) -> Option<&str> {
@@ -107,13 +112,15 @@ impl Terms {
         })
     }
 
-    /// The review facts, labeled: the WeChat command, the nickname if one
-    /// was given, what WeChat receives and the duration (always, permanent
-    /// included). The command is exact, so it can be checked and copied.
-    pub fn facts(&self) -> Vec<(String, String, bool)> {
+    /// The review facts, labeled: what to send on the phone, in its
+    /// language, the nickname if one was given, how WeChat replies and the
+    /// duration (always, permanent included). The command is exact, so it
+    /// can be checked and copied.
+    pub fn facts(&self, phone_english: bool) -> Vec<(String, String, bool)> {
+        let name = self.options.label.as_deref().unwrap_or(&self.alias);
         let mut out = vec![(
             say("Command", "指令").to_owned(),
-            format!("/use {}", self.alias),
+            phone_command(phone_english, name),
             true,
         )];
         if let Some(label) = &self.options.label {
@@ -133,13 +140,9 @@ impl Terms {
     }
 }
 
-/// What WeChat receives, in words.
+/// How WeChat replies, in words.
 pub fn reply_mode(text_replies: bool) -> &'static str {
-    if text_replies {
-        say("Filtered text", "过滤后的文字")
-    } else {
-        say("Status only", "仅状态")
-    }
+    level_name(ReplyLevel::of(text_replies, false))
 }
 
 #[cfg(test)]
@@ -156,13 +159,23 @@ mod tests {
     }
 
     #[test]
-    fn a_new_picker_grants_permanent_status_only_access() {
-        let d = draft(Some(default_duration()), Some(0));
+    fn a_new_picker_grants_permanent_access_with_answers() {
+        let d = draft(Some(default_duration()), Some(DEFAULT_REPLY));
         assert_eq!(DURATIONS[default_duration()], Expiry::Never);
         let options = d.options().unwrap();
         assert_eq!(options.expires_ms, None, "permanent saves no end");
         assert_eq!(options.label.as_deref(), Some("支付"));
-        assert_eq!(d.text_replies(), Ok(false));
+        assert_eq!(d.text_replies(), Ok(true));
+        assert_eq!(REPLY_LEVELS[DEFAULT_REPLY], ReplyLevel::Answer);
+        assert!(
+            !REPLY_LEVELS.contains(&ReplyLevel::AnswerAndFiles),
+            "files stay a later opt-in"
+        );
+        assert_eq!(
+            draft(Some(0), Some(1)).text_replies(),
+            Ok(false),
+            "status only"
+        );
         assert_eq!(d.typed_alias(), None);
         assert_eq!(duration_title(Expiry::Never), "Never expires");
     }
@@ -183,11 +196,11 @@ mod tests {
 
     #[test]
     fn the_review_names_the_duration_even_when_permanent() {
-        let terms = Terms::read(&draft(Some(0), Some(0)), "shop", &[]).unwrap();
+        let terms = Terms::read(&draft(Some(0), Some(1)), "shop", &[]).unwrap();
         assert_eq!(terms.alias, "shop", "no alias typed: the automatic one");
         assert_eq!(terms.expiry, Expiry::Never);
         assert!(!terms.text_replies);
-        let facts = terms.facts();
+        let facts = terms.facts(false);
         let values: Vec<&str> = facts.iter().map(|(_, v, _)| v.as_str()).collect();
         assert!(
             values.contains(&tr(duration_title(Expiry::Never))),
@@ -195,12 +208,16 @@ mod tests {
         );
         assert!(facts.contains(&(
             say("Command", "指令").to_owned(),
-            "/use shop".to_owned(),
+            "切到 支付".to_owned(),
             true
         )));
         assert!(values.contains(&"支付"), "the nickname is shown");
-        let week = Terms::read(&draft(Some(2), Some(1)), "shop", &[]).unwrap();
-        let values: Vec<String> = week.facts().into_iter().map(|(_, v, _)| v).collect();
+        let week = Terms::read(&draft(Some(2), Some(0)), "shop", &[]).unwrap();
+        let values: Vec<String> = week.facts(true).into_iter().map(|(_, v, _)| v).collect();
+        assert!(
+            values.contains(&"switch to 支付".to_owned()),
+            "the phone's language"
+        );
         assert!(values.contains(&tr(duration_title(Expiry::Week)).to_owned()));
         assert!(values.contains(&reply_mode(true).to_owned()));
         assert!(week.text_replies);

@@ -277,8 +277,7 @@ impl Controller {
             title: "Add a chat",
             intro,
             search: "Search by chat, project or folder",
-            note:
-                "Keeps the chat’s own tools and write permissions. Status only still runs the task.",
+            note: "Uses the chat’s own tools and write permissions.",
             choices,
         };
         let taken = before.taken_aliases();
@@ -300,7 +299,13 @@ impl Controller {
                 Err(why) => return Reviewed::Refuse(why),
             };
             let c = &list[i];
-            match self.review_sheet(sheets::grant_chat(&c.name, &c.id, &c.cwd, &terms)) {
+            match self.review_sheet(sheets::grant_chat(
+                &c.name,
+                &c.id,
+                &c.cwd,
+                &terms,
+                before.phone_english,
+            )) {
                 Answer::Primary => Reviewed::Accept(Some(terms)),
                 _ => Reviewed::Back,
             }

@@ -20,7 +20,7 @@ use crate::gateway::config;
 use crate::platform::{self, lock};
 
 use super::existing::{lost_tracking, Queued};
-use crate::gateway::copy::{Message, NotSent, Outcome, Unknown};
+use crate::gateway::copy::{Message, NotSent, Outcome, Reply, StatusOnly, Unknown};
 use crate::gateway::phone::{Stamp, Target, ThreadRef, MAX_SNAPSHOT};
 use crate::gateway::runtime::stopping;
 use crate::gateway::tasks::{State, Via};
@@ -110,13 +110,27 @@ impl Gateway {
         p: &ProjectRoute,
         thread_id: &str,
     ) -> bool {
-        p.allow_text_reply
-            && !self.status_only.contains(thread_id)
-            && self
+        self.thread_status_only(p, thread_id).is_none()
+    }
+
+    /// Whose setting keeps answers for this conversation off the phone:
+    /// the project's, or the chat's own narrower grant. `None` if answers
+    /// may come back.
+    pub(in crate::gateway) fn thread_status_only(
+        &self,
+        p: &ProjectRoute,
+        thread_id: &str,
+    ) -> Option<StatusOnly> {
+        if !p.allow_text_reply {
+            return Some(StatusOnly::Project);
+        }
+        let narrower = self.status_only.contains(thread_id)
+            || self
                 .routes
                 .iter()
                 .filter(|s| s.config.thread_id.as_deref() == Some(thread_id))
-                .all(|s| s.config.allow_text_reply)
+                .any(|s| !s.config.allow_text_reply);
+        narrower.then_some(StatusOnly::ChatInProject)
     }
 
     /// The thread itself: thread/read plus the local index, asked for this
@@ -198,7 +212,7 @@ impl Gateway {
                 label: &label,
                 grant: p.grant(),
                 recheck: &|conn| self.verify_project(conn, &p),
-                allow_text_reply: self.thread_text_allowed(&p, &t.thread_id),
+                status_only: self.thread_status_only(&p, &t.thread_id),
                 context,
             },
             work,
@@ -359,8 +373,14 @@ impl Gateway {
             if let Some(ev) = conn.next_event(EVENT_WAIT) {
                 tracker.observe(&ev);
                 if let Some(end) = tracker.outcome() {
-                    let shown = p.allow_text_reply && self.verify_project(conn, p).is_ok();
-                    return self.turn_outcome(end, shown);
+                    let reply = if !p.allow_text_reply {
+                        Reply::StatusOnly(StatusOnly::Project)
+                    } else if self.verify_project(conn, p).is_ok() {
+                        Reply::Text
+                    } else {
+                        Reply::Unverified
+                    };
+                    return self.turn_outcome(end, reply);
                 }
             }
             if conn.is_closed() {

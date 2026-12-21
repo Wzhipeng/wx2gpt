@@ -32,6 +32,20 @@ impl Source {
         }
     }
 
+    /// Nothing readable was left once decoration was removed.
+    fn empty(self, lang: PhoneLanguage) -> &'static str {
+        match self {
+            Source::Codex => lang.pick(
+                "回答里没有文字。请到 Codex 查看。",
+                "The answer had no text. Check it in Codex.",
+            ),
+            Source::Dot => lang.pick(
+                "回复里没有文字。请在 Dot 里查看。",
+                "The reply had no text. Check it in Dot.",
+            ),
+        }
+    }
+
     fn shortened(self, lang: PhoneLanguage) -> &'static str {
         match self {
             Source::Codex => lang.pick(
@@ -51,6 +65,9 @@ pub(in crate::gateway) fn answer_body(lang: PhoneLanguage, raw: &str, source: So
     let Some(plain) = phone_text(raw) else {
         return source.withheld(lang).to_owned();
     };
+    if plain.trim().is_empty() {
+        return source.empty(lang).to_owned();
+    }
     let (short, cut) = shorten(&plain, MAX_ANSWER_CHARS);
     if cut {
         format!("{short}\n\n{}", source.shortened(lang))

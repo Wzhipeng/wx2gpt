@@ -13,10 +13,12 @@ mod chat;
 mod dot_cloud;
 mod gates;
 mod grants;
+mod replies;
 pub use chat::{ChatMode, DEFAULT_ALIAS};
 pub use dot_cloud::DotCloud;
 pub use gates::{DesktopAccess, NotifyGate};
 pub use grants::{valid_label, Expiry, GrantOptions, NewProject, MAX_GRANTS, MAX_PROJECT_GRANTS};
+pub use replies::ReplyLevel;
 
 use std::fs;
 use std::io::ErrorKind;

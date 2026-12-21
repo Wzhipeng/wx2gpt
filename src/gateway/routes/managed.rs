@@ -12,7 +12,7 @@ use crate::gateway::config::{self, RouteMode};
 use crate::platform::{self, lock};
 
 use super::existing::lost_tracking;
-use crate::gateway::copy::{Message, NotSent, Outcome, Unknown};
+use crate::gateway::copy::{Message, NotSent, Outcome, Reply, StatusOnly, Unknown};
 use crate::gateway::runtime::stopping;
 use crate::gateway::tasks::{Control, State};
 use crate::gateway::timing::{Follow, Seen, Step};
@@ -225,7 +225,12 @@ impl Gateway {
                 }
                 tracker.observe(&ev);
                 if let Some(end) = tracker.outcome() {
-                    return self.turn_outcome(end, slot.config.allow_text_reply);
+                    let reply = if slot.config.allow_text_reply {
+                        Reply::Text
+                    } else {
+                        Reply::StatusOnly(StatusOnly::Chat)
+                    };
+                    return self.turn_outcome(end, reply);
                 }
             }
             if session.connection.is_closed() {
@@ -303,9 +308,9 @@ impl Gateway {
     }
 
     /// How a followed turn ended.
-    pub(in crate::gateway) fn turn_outcome(&self, end: TurnEnd, allow_text_reply: bool) -> Outcome {
+    pub(in crate::gateway) fn turn_outcome(&self, end: TurnEnd, reply: Reply) -> Outcome {
         match end {
-            TurnEnd::Completed(Some(answer)) => self.finished(allow_text_reply, answer),
+            TurnEnd::Completed(Some(answer)) => self.finished(reply, answer),
             TurnEnd::Completed(None) => Outcome::NoAnswer,
             TurnEnd::Ambiguous => Outcome::Ambiguous,
             TurnEnd::Interrupted => Outcome::Stopped,

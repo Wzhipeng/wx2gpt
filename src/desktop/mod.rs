@@ -16,5 +16,6 @@ pub use macos::run;
 pub use profile::BindingMeta;
 pub use profile::{
     valid_label, ChatMode, DotCloud, Expiry, Grant, GrantOptions, NewProject, NotifyGate,
-    NotifyPolicy, Profile, ProfileStore, ProjectGrant, MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS,
+    NotifyPolicy, Profile, ProfileStore, ProjectGrant, ReplyLevel, MAX_GRANTS, MAX_PROJECT_GRANTS,
+    SAFE_ALIAS,
 };

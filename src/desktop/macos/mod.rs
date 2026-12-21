@@ -215,9 +215,9 @@ define_class!(
             self.revoke(sender.tag());
         }
 
-        #[unsafe(method(editResults:))]
-        fn edit_results_action(&self, sender: &NSButton) {
-            self.edit_results(sender.tag());
+        #[unsafe(method(editReplies:))]
+        fn edit_replies_action(&self, sender: &NSButton) {
+            self.edit_replies(sender.tag());
         }
 
         #[unsafe(method(togglePhoneApprovals:))]

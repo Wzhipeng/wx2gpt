@@ -25,6 +25,8 @@ use super::model::{
 use super::panel::{Body, SheetPanel};
 use crate::desktop::macos::localization::say;
 use crate::desktop::macos::placement;
+use crate::desktop::macos::window::form_grid;
+use crate::desktop::macos::window::layout::Frame;
 use crate::desktop::macos::window::rect;
 use crate::desktop::macos::window::style::{self, Palette, Rgb, Type};
 use crate::desktop::macos::window::widgets::{inputs, surface, Button, Fill, Kind, Surface};
@@ -35,7 +37,8 @@ const TOP: f64 = 28.;
 /// Space between the body and the actions.
 const BAR_GAP: f64 = 16.;
 const BAR: f64 = BAR_GAP + BUTTON_HEIGHT + INSET;
-const FIELD_HEIGHT: f64 = 30.;
+/// Every field's visible height, as on the shared form grid.
+const FIELD_HEIGHT: f64 = form_grid::CONTROL_H;
 const LABEL_COLUMN: f64 = 120.;
 /// The tag of Reset, which edits the form and never closes it.
 const RESET: isize = 10;
@@ -319,6 +322,14 @@ impl SheetView {
         if let Some(f) = fields.first() {
             focus = Some(Retained::into_super(f.control.clone()));
         }
+        // Tab and Shift-Tab go through the fields, then the buttons, in
+        // reading order.
+        let order: Vec<&NSView> = fields
+            .iter()
+            .map(|f| &**f.control)
+            .chain(leading.iter().chain(&trailing).map(|b| -> &NSView { b }))
+            .collect();
+        inputs::key_loop(&order);
         let parts = Parts {
             panel,
             root,
@@ -604,14 +615,19 @@ fn place_field(f: &FieldParts, x: f64, mut y: f64) -> f64 {
     let ch = measure(&f.caption, WIDTH);
     f.caption.setFrame(rect(x, y, WIDTH, ch));
     y += ch + 6.;
-    let (width, inset) = match &f.kind {
-        FieldKind::Number(_) => (96., 0.),
-        // Pop-up buttons draw inside their frame; line them up with fields.
-        FieldKind::Choice(_) => (300., 3.),
-        _ => (WIDTH, 0.),
+    let width = match &f.kind {
+        FieldKind::Number(_) => 96.,
+        FieldKind::Choice(_) => 300.,
+        _ => WIDTH,
     };
-    f.control
-        .setFrame(rect(x - inset, y, width + inset * 2., FIELD_HEIGHT));
+    // Pop-ups paint exactly their frame; text fields paint their bezel
+    // 1 pt outside it. Both show the same visible rect, under the caption.
+    let visible = Frame::new(x, y, width, FIELD_HEIGHT);
+    let frame = match &f.kind {
+        FieldKind::Choice(_) => visible,
+        _ => form_grid::text_field(visible),
+    };
+    f.control.setFrame(rect(frame.x, frame.y, frame.w, frame.h));
     if let Some(unit) = &f.unit {
         let uw = WIDTH - width - 10.;
         let uh = measure(unit, uw);

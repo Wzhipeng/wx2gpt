@@ -25,8 +25,8 @@ fn approved_result_samples() {
         "商城 · 支付异常　已完成\n\n支付测试全部通过。\n\n当前仍在聊「数据平台 · 昨日报表」。"
     );
     assert_eq!(
-        Outcome::Done.message(ZH, SOURCE).render(),
-        "商城 · 支付异常　已完成\n此会话只回传状态。"
+        Outcome::Done(StatusOnly::Chat).message(ZH, SOURCE).render(),
+        "商城 · 支付异常　已完成\n仅发送状态。要看回答，在 Mac 的「会话」中点「仅状态」，改为「状态和回答」。"
     );
     assert_eq!(
         Outcome::NotSent(NotSent::Busy).message(ZH, SOURCE).render(),
@@ -43,6 +43,51 @@ fn approved_result_samples() {
         unknown.ends_with("\n\n请先到 Codex 查看，避免重复提交。"),
         "{unknown}"
     );
+}
+
+#[test]
+fn a_hidden_answer_says_whose_setting_or_that_it_was_unverified() {
+    for lang in [ZH, PhoneLanguage::English] {
+        let lines: Vec<String> = [
+            Outcome::Done(StatusOnly::Chat),
+            Outcome::Done(StatusOnly::Project),
+            Outcome::Done(StatusOnly::ChatInProject),
+            Outcome::Unverified,
+        ]
+        .iter()
+        .map(|o| {
+            let text = o.message(lang, SOURCE).render();
+            assert!(
+                text.starts_with(&format!("{SOURCE}{}", lang.state_gap())),
+                "{text}"
+            );
+            assert_eq!(text.lines().count(), 2, "one head, one reason: {text}");
+            text
+        })
+        .collect();
+        // Each reason is different; a status-only choice names Conversations
+        // on the Mac, an unverified answer never claims to be a choice.
+        for (i, a) in lines.iter().enumerate() {
+            assert!(lines[i + 1..].iter().all(|b| a != b));
+        }
+        for text in &lines[..3] {
+            assert!(
+                text.contains(lang.pick("「会话」", "Conversations")),
+                "{text}"
+            );
+        }
+        assert!(
+            !lines[3].contains(lang.pick("仅状态", "Status only")),
+            "{}",
+            lines[3]
+        );
+        assert!(
+            lines[1].contains(lang.pick("项目", "project")),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[2].contains(lang.pick("单独", "own")), "{}", lines[2]);
+    }
 }
 
 #[test]
@@ -153,6 +198,27 @@ fn long_answers_are_cut_at_a_boundary_with_a_note() {
     assert_eq!(cut, "alpha beta");
     let (whole, shortened) = shorten("短", 5);
     assert_eq!((whole.as_str(), shortened), ("短", false));
+}
+
+#[test]
+fn an_answer_with_no_text_says_so_instead_of_a_bare_state() {
+    for raw in ["", "  \n  ", "```\n```", "---\n\n***", "|---|---|"] {
+        assert_eq!(
+            answer_body(ZH, raw, Source::Codex),
+            "回答里没有文字。请到 Codex 查看。",
+            "{raw:?}"
+        );
+        assert_eq!(
+            answer_body(EN, raw, Source::Dot),
+            "The reply had no text. Check it in Dot.",
+            "{raw:?}"
+        );
+    }
+    // A credential is still screened before formatting.
+    assert_eq!(
+        answer_body(ZH, "```\n密码：CASE77777\n```", Source::Codex),
+        "回答里可能有密钥，没有发回。请到 Codex 查看。"
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@ use crate::gateway::config;
 use crate::platform;
 use crate::wechat::checkpoint;
 
-use super::{ChatMode, Grant, Profile, ProfileStore, ProjectGrant, SAFE_ALIAS};
+use super::{ChatMode, Grant, Profile, ProfileStore, ProjectGrant, ReplyLevel, SAFE_ALIAS};
 
 pub const MAX_GRANTS: usize = 16;
 pub const MAX_PROJECT_GRANTS: usize = 8;
@@ -332,53 +332,53 @@ impl ProfileStore {
         })
     }
 
-    /// Turns returning changes and delivered files on or off for one
-    /// conversation: the live grant `alias` for exactly `thread_id` under
-    /// the current pairing, never a later grant reusing the alias. On needs
-    /// text replies and a reviewed grant.
-    pub fn set_grant_results(
+    /// Sets what WeChat gets back from one conversation. Only the exact
+    /// record that was reviewed changes: every field equal to `reviewed`,
+    /// still live, under the current pairing, checked under the settings
+    /// lock. A revoke, a new grant reusing the alias or any other change in
+    /// between refuses. A grant waiting for a review keeps its terms.
+    pub fn set_grant_replies(
         &self,
-        alias: &str,
-        thread_id: &str,
-        on: bool,
+        reviewed: &Grant,
+        level: ReplyLevel,
     ) -> Result<(), &'static str> {
+        if reviewed.needs_review() {
+            return Err("review this chat first");
+        }
         self.update(|meta| {
-            let is = |g: &Grant| g.alias == alias && g.thread_id == thread_id;
-            let live = meta.active_grants().into_iter().any(is);
+            let live = meta.active_grants().into_iter().any(|g| g == reviewed);
             let grant = meta
                 .grants
                 .iter_mut()
-                .find(|g| is(g))
+                .find(|g| *g == reviewed)
                 .filter(|_| live)
-                .ok_or("no such grant")?;
-            if on && (!grant.allow_text_reply || grant.needs_review()) {
-                return Err("only for a reviewed chat with text replies");
-            }
-            grant.results = on;
+                .ok_or("access changed")?;
+            grant.allow_text_reply = level.text_replies();
+            grant.results = level.results();
             Ok(())
         })
     }
 
-    /// The same for a shared project, exactly `project_id`.
-    pub fn set_project_results(
+    /// The same for a shared project: exactly the reviewed record. Chats
+    /// with their own narrower grant stay as narrow.
+    pub fn set_project_replies(
         &self,
-        alias: &str,
-        project_id: &str,
-        on: bool,
+        reviewed: &ProjectGrant,
+        level: ReplyLevel,
     ) -> Result<(), &'static str> {
         self.update(|meta| {
-            let is = |g: &ProjectGrant| g.alias == alias && g.project_id == project_id;
-            let live = meta.active_project_grants().into_iter().any(is);
+            let live = meta
+                .active_project_grants()
+                .into_iter()
+                .any(|g| g == reviewed);
             let grant = meta
                 .project_grants
                 .iter_mut()
-                .find(|g| is(g))
+                .find(|g| *g == reviewed)
                 .filter(|_| live)
-                .ok_or("no such grant")?;
-            if on && !grant.allow_text_reply {
-                return Err("only for a project with text replies");
-            }
-            grant.results = on;
+                .ok_or("access changed")?;
+            grant.allow_text_reply = level.text_replies();
+            grant.results = level.results();
             Ok(())
         })
     }

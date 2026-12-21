@@ -10,7 +10,7 @@ use crate::codex::{self, CallError, Connection, Correlation, CALL_TIMEOUT};
 use crate::gateway::config::Route;
 use crate::platform;
 
-use crate::gateway::copy::{NotSent, Outcome, Unknown};
+use crate::gateway::copy::{NotSent, Outcome, Reply, StatusOnly, Unknown};
 use crate::gateway::runtime::stopping;
 use crate::gateway::tasks::State;
 use crate::gateway::timing::{Follow, Lost, Seen, Step};
@@ -25,8 +25,9 @@ pub(in crate::gateway) struct Queued<'a> {
     /// saved settings are checked and the request is queued, and again
     /// before a late answer is shown.
     pub recheck: &'a dyn Fn(&Connection) -> Result<(), NotSent>,
-    /// Effective reply policy, possibly narrower than the grant's.
-    pub allow_text_reply: bool,
+    /// Whose setting keeps the answer off the phone, if any: the effective
+    /// policy, possibly narrower than the grant's.
+    pub status_only: Option<StatusOnly>,
     pub context: &'a str,
 }
 
@@ -68,7 +69,7 @@ impl Gateway {
                 label: &label,
                 grant: slot.config.grant(),
                 recheck: &|conn| same_account(conn, &slot.config),
-                allow_text_reply: slot.config.allow_text_reply,
+                status_only: (!slot.config.allow_text_reply).then_some(StatusOnly::Chat),
                 context,
             },
             work,
@@ -104,7 +105,7 @@ impl Gateway {
         println!("EXISTING_QUEUED");
         work.sent(thread, &client_id);
         work.progress(State::Queued);
-        self.say(to.context, &self.accepted(to.label, to.allow_text_reply));
+        self.say(to.context, &self.accepted(to.label));
         // Follow by activity, not by a fixed deadline. Only positive evidence
         // for our own request keeps it alive: its turn running, or its
         // submission still listed in the queue. Other turns never count.
@@ -135,9 +136,14 @@ impl Gateway {
                         }
                     }
                     Correlation::Completed(answer) => {
-                        // A changed account by now keeps the text back.
-                        let shown = to.allow_text_reply && (to.recheck)(connection).is_ok();
-                        return self.finished(shown, answer);
+                        // A changed account by now keeps the text back,
+                        // and says so: that isn't the user's choice.
+                        let reply = match to.status_only {
+                            Some(why) => Reply::StatusOnly(why),
+                            None if (to.recheck)(connection).is_ok() => Reply::Text,
+                            None => Reply::Unverified,
+                        };
+                        return self.finished(reply, answer);
                     }
                     Correlation::Failed => return Outcome::Failed,
                     Correlation::Ambiguous => return Outcome::Unknown(Unknown::Uncorrelated),

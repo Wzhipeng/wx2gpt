@@ -76,15 +76,15 @@ impl Controller {
         }
         let bar = l.toolbar;
         t.view.setFrame(frame(bar));
-        let scope_w = (bar.w * 0.42).clamp(228., 330.).round();
-        let search_w = bar.w - scope_w - 12.;
+        let titles: Vec<String> = Scope::ALL
+            .iter()
+            .map(|s| format!("{} {}", tr(scope_title(*s)), ui.counts.get(*s)))
+            .collect();
+        let needed = inputs::retitle_segments(&t.scope, &titles);
+        let scope_w = inputs::fill_segments(&t.scope, scope_width(bar.w, needed));
+        let search_w = bar.w - scope_w - GAP;
         t.search.setFrame(rect(0., 3., search_w, 30.));
         t.scope.setFrame(rect(bar.w - scope_w, 2., scope_w, 32.));
-        for scope in Scope::ALL {
-            let title = format!("{} {}", tr(scope_title(scope)), ui.counts.get(scope));
-            t.scope
-                .setLabel_forSegment(&NSString::from_str(&title), scope.index());
-        }
         t.scope.setSelectedSegment(ui.scope.index());
         // Jade in light and dark alike, after an appearance change too.
         inputs::tint(&t.scope);
@@ -167,6 +167,22 @@ impl Controller {
 
 const FULL_HINT: &str = "Search chats, projects or nicknames";
 
+/// Between the search field and the scope.
+const GAP: f64 = 12.;
+/// The search field never gets narrower than this.
+const SEARCH_MIN: f64 = 150.;
+
+/// The scope's share of a toolbar `bar_w` wide: grows to fit titles that
+/// `need` more room (longer English words, larger counts), never at the
+/// cost of a usable search field.
+fn scope_width(bar_w: f64, need: f64) -> f64 {
+    (bar_w * 0.42)
+        .clamp(228., 330.)
+        .max(need)
+        .min(bar_w - GAP - SEARCH_MIN)
+        .round()
+}
+
 /// The search placeholder that fits a field `width` points wide, in
 /// either language.
 fn search_hint(width: f64) -> &'static str {
@@ -185,8 +201,19 @@ mod tests {
     #[test]
     fn the_narrowest_window_uses_the_short_search_hint() {
         let l = layout(MIN_SIZE.0, MIN_SIZE.1);
-        let scope_w = (l.toolbar.w * 0.42).clamp(228., 330.).round();
-        assert_eq!(search_hint(l.toolbar.w - scope_w - 12.), "Search");
+        let scope_w = scope_width(l.toolbar.w, 189.);
+        assert_eq!(search_hint(l.toolbar.w - scope_w - GAP), "Search");
         assert_eq!(search_hint(420.), FULL_HINT);
+    }
+
+    #[test]
+    fn long_scope_titles_widen_the_scope_but_keep_the_search_usable() {
+        let narrow = layout(MIN_SIZE.0, MIN_SIZE.1).toolbar.w;
+        // Measured natural widths: Chinese and English at 24 grants.
+        assert_eq!(scope_width(narrow, 189.), 228.);
+        assert_eq!(scope_width(narrow, 279.), 279., "fits at {narrow} pt");
+        assert!(narrow - scope_width(narrow, 400.) - GAP >= SEARCH_MIN);
+        let wide = layout(1120., 644.).toolbar.w;
+        assert_eq!(scope_width(wide, 279.), 330.);
     }
 }

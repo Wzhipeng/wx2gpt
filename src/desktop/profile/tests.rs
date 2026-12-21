@@ -1084,12 +1084,15 @@ fn returning_results_is_an_explicit_opt_in_per_grant_with_text_replies() {
     assert!(access.granted(web.grant()));
     assert!(!access.granted(web.grant().for_results()));
     // Only the exact grant: the alias with another conversation is not it.
-    assert!(d.set_grant_results("web", OTHER, true).is_err());
-    // Never for a status-only grant.
-    assert!(d.set_grant_results("ops", OTHER, true).is_err());
     let before = d.load().unwrap();
+    let mut other = before.grants[0].clone();
+    other.thread_id = OTHER.into();
+    assert!(d
+        .set_grant_replies(&other, ReplyLevel::AnswerAndFiles)
+        .is_err());
     let started = access.revision();
-    d.set_grant_results("web", WEB, true).unwrap();
+    d.set_grant_replies(&before.grants[0], ReplyLevel::AnswerAndFiles)
+        .unwrap();
     let after = d.load().unwrap();
     assert!(!before.same_access(&after), "a running worker restarts");
     assert_ne!(access.revision(), started, "the old worker stops sending");
@@ -1149,16 +1152,22 @@ fn project_results_and_phone_approvals_follow_their_preconditions() {
         codex_account: ACCOUNT,
     };
     d.add_project_grant("shop", &project, false, &none).unwrap();
-    assert!(
-        d.set_project_results("shop", SHOP, true).is_err(),
-        "status only"
-    );
-    d.revoke_project_grant("shop").unwrap();
-    d.add_project_grant("shop", &project, true, &none).unwrap();
-    d.set_project_results("shop", SHOP, true).unwrap();
-    assert!(d.worker_setup(&s).unwrap().projects[0].deliver_results);
-    d.set_project_results("shop", SHOP, false).unwrap();
-    assert!(!d.worker_setup(&s).unwrap().projects[0].deliver_results);
+    let projects = |d: &ProfileStore| d.worker_setup(&s).unwrap().projects;
+    let saved = |d: &ProfileStore| d.load().unwrap().project_grants[0].clone();
+    // A status-only project changes in place, to answers and then files.
+    d.set_project_replies(&saved(&d), ReplyLevel::Answer)
+        .unwrap();
+    assert!(projects(&d)[0].allow_text_reply && !projects(&d)[0].deliver_results);
+    d.set_project_replies(&saved(&d), ReplyLevel::AnswerAndFiles)
+        .unwrap();
+    assert!(projects(&d)[0].deliver_results);
+    // Back to status only ends files too; answers again don't bring them back.
+    d.set_project_replies(&saved(&d), ReplyLevel::Status)
+        .unwrap();
+    assert!(!projects(&d)[0].allow_text_reply && !projects(&d)[0].deliver_results);
+    d.set_project_replies(&saved(&d), ReplyLevel::Answer)
+        .unwrap();
+    assert!(!projects(&d)[0].deliver_results);
 
     // Phone approvals only in Follow Codex; switching away turns them off
     // in effect, and unpairing clears them.
@@ -1227,4 +1236,121 @@ fn dot_cloud_needs_dot_and_ends_with_it() {
     d.set_dot_cloud(Some(helper)).unwrap();
     d.forget(&s).unwrap();
     assert_eq!(d.load().unwrap().dot_cloud, None);
+}
+
+#[test]
+fn reply_levels_change_in_place_and_never_widen_anything_else() {
+    let (_t, d, s, cwd) = paired();
+    let none = GrantOptions {
+        label: Some("支付".into()),
+        expires_ms: Some(platform::now_ms() + 3_600_000),
+    };
+    d.add_grant("web", WEB, &cwd, false, &none, ACCOUNT)
+        .unwrap();
+    d.add_grant("ops", OTHER, &cwd, false, &none, ACCOUNT)
+        .unwrap();
+    let grant = |d: &ProfileStore, alias: &str| {
+        d.load()
+            .unwrap()
+            .grants
+            .into_iter()
+            .find(|g| g.alias == alias)
+            .unwrap()
+    };
+    // Status only → answers: only that grant, every other term kept.
+    let was = grant(&d, "web");
+    d.set_grant_replies(&was, ReplyLevel::Answer).unwrap();
+    let web = grant(&d, "web");
+    assert!(web.allow_text_reply && !web.results);
+    assert_eq!(
+        Grant {
+            allow_text_reply: false,
+            ..web.clone()
+        },
+        was,
+        "nothing else changed"
+    );
+    assert!(
+        !grant(&d, "ops").allow_text_reply,
+        "others stay as they were"
+    );
+    // Files, then back to status only: files go too and don't come back.
+    d.set_grant_replies(&web, ReplyLevel::AnswerAndFiles)
+        .unwrap();
+    assert!(grant(&d, "web").returns_results());
+    d.set_grant_replies(&grant(&d, "web"), ReplyLevel::Status)
+        .unwrap();
+    let web = grant(&d, "web");
+    assert!(!web.allow_text_reply && !web.results);
+    d.set_grant_replies(&web, ReplyLevel::Answer).unwrap();
+    assert!(!grant(&d, "web").results);
+    let route = d
+        .worker_setup(&s)
+        .unwrap()
+        .routes
+        .into_iter()
+        .find(|r| r.alias == "web")
+        .unwrap();
+    assert!(!route.deliver_results);
+    // A grant waiting for a review keeps its terms.
+    d.update(|m| {
+        m.grants
+            .iter_mut()
+            .find(|g| g.alias == "ops")
+            .unwrap()
+            .codex_account = None;
+        Ok(())
+    })
+    .unwrap();
+    assert!(d
+        .set_grant_replies(&grant(&d, "ops"), ReplyLevel::Answer)
+        .is_err());
+    assert!(!grant(&d, "ops").allow_text_reply);
+}
+
+#[test]
+fn a_stale_review_of_the_same_alias_changes_nothing() {
+    let (_t, d, _s, cwd) = paired();
+    let none = GrantOptions::default();
+    d.add_grant("web", WEB, &cwd, false, &none, ACCOUNT)
+        .unwrap();
+    let reviewed = d.load().unwrap().grants[0].clone();
+    // Changed meanwhile: another level was saved under the same key.
+    d.set_grant_replies(&reviewed, ReplyLevel::Answer).unwrap();
+    assert_eq!(
+        d.set_grant_replies(&reviewed, ReplyLevel::AnswerAndFiles),
+        Err("access changed")
+    );
+    // Revoked and granted again with the same alias and chat but another
+    // Codex account: the old review doesn't reach the new grant.
+    d.update(|m| {
+        m.grants.clear();
+        Ok(())
+    })
+    .unwrap();
+    let other_account = format!("{}0", &ACCOUNT[..ACCOUNT.len() - 1]);
+    d.add_grant("web", WEB, &cwd, false, &none, &other_account)
+        .unwrap();
+    let fresh = d.load().unwrap().grants[0].clone();
+    assert_eq!(
+        d.set_grant_replies(&reviewed, ReplyLevel::Answer),
+        Err("access changed")
+    );
+    assert_eq!(d.load().unwrap().grants[0], fresh);
+    // Projects the same way.
+    let project = NewProject {
+        id: SHOP,
+        root: &cwd,
+        name: "商城",
+        codex_account: ACCOUNT,
+    };
+    d.add_project_grant("shop", &project, false, &none).unwrap();
+    let reviewed = d.load().unwrap().project_grants[0].clone();
+    d.set_project_replies(&reviewed, ReplyLevel::Answer)
+        .unwrap();
+    assert_eq!(
+        d.set_project_replies(&reviewed, ReplyLevel::AnswerAndFiles),
+        Err("access changed")
+    );
+    assert!(!d.load().unwrap().project_grants[0].results);
 }

@@ -34,8 +34,8 @@ WeChat replies in English** for English. Both sets of words always work.
 返回默认聊天 | back to default chat   the same (also 退出项目 exit project, 普通聊天 normal chat)
 帮助 | help                  this list, short
 原文：TEXT | literal: TEXT   send TEXT as ordinary text, even a word or a number
-变更 | diff [N]              the code changes of a finished task, as a .diff (needs Text + files)
-验收 TEXT | deliver TEXT     a request whose saved files come back when it finishes (needs Text + files)
+变更 | diff [N]              the code changes of a finished task, as a .diff (needs Answer + files)
+验收 TEXT | deliver TEXT     a request whose saved files come back when it finishes (needs Answer + files)
 同意 CODE | approve CODE     run a command that is waiting for approval, once (Follow Codex, opted in)
 拒绝 CODE | deny CODE        decline it
 ```
@@ -46,8 +46,8 @@ on; a number previews one; `追问` (`follow up`) then asks about it.
 
 ### Changes and delivered files
 
-Both need **Text + files** turned on for that chat or project on the Mac
-(click the **Filtered text ›** chip on its row). It is off for every grant, impossible
+Both need **Answer + files** for that chat or project on the Mac
+(click the reply chip on its row). It is off for every grant, impossible
 for status-only grants, and a narrower grant for the same conversation that
 has it off wins. Settings are rechecked before every send: the pairing, the
 saved grant, pause, the selected conversation and the signed-in Codex

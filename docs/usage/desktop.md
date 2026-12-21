@@ -150,8 +150,9 @@ Forgetting a pairing does not remove those original files.
   how to clear the search. Click a result or use ↑/↓; **Review…** is enabled
   only for a result chosen under the current search. Fill in an optional
   nickname, keep the automatic alias or type one, and choose **Access lasts**
-  (**Never expires** by default; 1, 7 or 30 days) and **WeChat receives**
-  (**Status only** by default). **Review…** opens a review over the picker:
+  (**Never expires** by default; 1, 7 or 30 days) and **WeChat replies**
+  (**Status + answer** by default; **Status only** returns just the state
+  and still runs tasks). **Review…** opens a review over the picker:
   the title and subtitle name the chat or project with its folder and the
   end of its ID, the full folder path is shown uncut, and the permissions,
   WeChat command, reply mode and duration are listed. **Back to Edit** (or
@@ -161,8 +162,8 @@ Forgetting a pairing does not remove those original files.
   picker, Esc clears the search first, then cancels; while searching, the
   count reads "Found N of M". **A granted
   conversation keeps its ORIGINAL Codex
-  permissions, including tool use and file writes.** Grants are status-only
-  unless you choose filtered text. The app lists up to
+  permissions, including tool use and file writes.** Answers are filtered
+  for likely secrets before they reach WeChat. The app lists up to
   2,000 indexed conversations and allows 16 grants at a time. Listing waits
   at most 20 seconds in total; if Codex is slower, the picker says the list
   is incomplete. Confirming a
@@ -213,14 +214,16 @@ Forgetting a pairing does not remove those original files.
   the same name also show their folder name and an ID suffix, in the list and
   in the review.
 
-- **Changes and files** (opt-in per chat or project): click the **Filtered
-  text ›** chip on a row, or the file button next to its command in a narrow
-  window. The sheet shows the scope, what comes back and how to turn it off.
-  Turning it on needs **Filtered text** and a reviewed grant. It is never
-  available for status-only grants, and a narrower grant for the same
-  conversation that has it off wins. Turning it on or off reconnects a
-  running worker. The opt-in is dropped for good if a grant becomes status
-  only or needs review. The phone then gets `变更` / `diff` and
+- **WeChat replies** (per chat or project): click the reply chip on a row
+  (**Status only**, **Status + answer** or **Answer + files**; an icon in a
+  narrow window) to change the level in place. Identity, nickname, expiry,
+  binding and scope stay as they are. A wider level asks you to confirm and
+  a grant that needs review must be reviewed first. The change is checked
+  again on save and refused if the access changed meanwhile; it reconnects a
+  running worker. **Answer + files** is the opt-in for changes and files: it
+  is never on by default, a narrower grant for the same conversation that
+  has it off wins, and choosing **Status only** turns files off too; they
+  are never turned back on automatically. The phone then gets `变更` / `diff` and
   `验收` / `deliver` (see [WeChat commands](commands.md#changes-and-delivered-files)).
   Only text is checked for likely secrets. Images and PDFs can expose
   private data, so turn it on only for trusted projects.

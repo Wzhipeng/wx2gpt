@@ -23,10 +23,16 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSIndexSet, NSNotification, NSSize, NSString};
 
-use super::form::{default_duration, duration_title, Draft, DURATIONS, REPLY_TITLES};
+use super::form::{
+    default_duration, duration_title, Draft, DEFAULT_REPLY, DURATIONS, REPLY_LEVELS,
+};
 use super::model::{Choice, Model};
+use crate::desktop::macos::access::replies::{level_name, level_note};
+use crate::desktop::macos::localization::say;
 use crate::desktop::macos::placement;
 use crate::desktop::macos::sheet::run_modal;
+use crate::desktop::macos::window::form_grid::{self, Field};
+use crate::desktop::macos::window::layout::Frame;
 use crate::desktop::macos::window::style::{self, Type};
 use crate::desktop::macos::window::widgets::{
     inputs, label, surface, wrapping, Button, Fill, Kind, Surface,
@@ -34,11 +40,16 @@ use crate::desktop::macos::window::widgets::{
 use crate::desktop::macos::{localization, ns, tr, window::rect, Controller};
 
 const WIDTH: f64 = 620.;
-const HEIGHT: f64 = 680.;
+const HEIGHT: f64 = 690.;
 const MARGIN: f64 = 24.;
 const ROW: f64 = 50.;
-/// The most the result list gives up on a short screen; about two rows stay.
-const MAX_SHRINK: f64 = 144.;
+/// From the top of the panel to the top of the result list.
+const LIST_GAP: f64 = 164.;
+/// The most the result list gives up on a short screen; two rows stay.
+const MAX_SHRINK: f64 = 136.;
+/// The action buttons along the bottom.
+const BUTTON_H: f64 = 32.;
+const BOTTOM: f64 = 18.;
 const REVIEW: isize = 1;
 const CELL: &str = "choice";
 
@@ -60,6 +71,8 @@ struct Parts {
     alias: Retained<NSTextField>,
     duration: Retained<NSPopUpButton>,
     reply: Retained<NSSegmentedControl>,
+    note: Retained<NSTextField>,
+    scope: String,
     error: Retained<NSTextField>,
     review: Retained<Button>,
     cancel: Retained<Button>,
@@ -156,6 +169,11 @@ define_class!(
         fn cancel_action(&self, _sender: Option<&NSObject>) {
             stop(self.mtm(), 0);
         }
+
+        #[unsafe(method(replyChanged:))]
+        fn reply_changed(&self, _sender: Option<&NSObject>) {
+            self.explain_reply();
+        }
     }
 );
 
@@ -186,9 +204,10 @@ impl Picker {
         let mtm = self.mtm();
         let p = style::current();
         let inner = WIDTH - MARGIN * 2.;
-        let half = (inner - 16.) / 2.;
         let top = HEIGHT - shrink;
-        let list_h = 254. - shrink;
+        let list_y = Lower::new().list_bottom;
+        // The list fills what the search above and the options below leave.
+        let list_h = top - LIST_GAP - list_y;
         label(
             root,
             tr(request.title),
@@ -207,7 +226,7 @@ impl Picker {
 
         let search = inputs::search(
             mtm,
-            rect(MARGIN, top - 152., inner, 30.),
+            rect(MARGIN, top - 150., inner, form_grid::CONTROL_H),
             tr(request.search),
         );
         unsafe { search.setDelegate(Some(ProtocolObject::from_ref(self))) };
@@ -215,7 +234,7 @@ impl Picker {
 
         let card = surface(
             root,
-            rect(MARGIN, 262., inner, list_h),
+            rect(MARGIN, list_y, inner, list_h),
             Fill::Surface,
             style::SURFACE_RADIUS,
         );
@@ -236,52 +255,33 @@ impl Picker {
             2,
         );
         empty.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-        let count = label(
-            root,
-            "",
-            rect(MARGIN, 238., inner, 16.),
-            Type::Caption,
-            p.body,
-        );
-
-        label(
-            root,
-            tr("Nickname on the phone (optional)"),
-            rect(MARGIN, 210., half, 16.),
-            Type::Caption,
-            p.body,
-        );
-        label(
-            root,
-            tr("WeChat alias"),
-            rect(MARGIN + half + 16., 210., half, 16.),
-            Type::Caption,
-            p.body,
-        );
+        // The options below the list, top to bottom on one grid: the count,
+        // nickname and alias, duration and replies with what the choice
+        // means, the safety note, any error, then the actions.
+        let layout = Lower::new();
+        let count = label(root, "", frame(layout.count), Type::Caption, p.body);
+        let [nick_col, alias_col] = [layout.names.0, layout.names.1];
+        caption(root, "Nickname on the phone (optional)", nick_col.caption);
+        caption(root, "WeChat alias", alias_col.caption);
         let nickname = field(
             root,
-            rect(MARGIN, 180., half, 26.),
+            frame(form_grid::text_field(nick_col.control)),
             "e.g. Design",
             "Nickname on the phone (optional)",
         );
         let alias = field(
             root,
-            rect(MARGIN + half + 16., 180., half, 26.),
+            frame(form_grid::text_field(alias_col.control)),
             "Automatic",
             "WeChat alias",
         );
 
+        let [lasts, replies] = [layout.terms.0, layout.terms.1];
+        caption(root, "Access lasts", lasts.caption);
         label(
             root,
-            tr("Access lasts"),
-            rect(MARGIN, 152., half, 16.),
-            Type::Caption,
-            p.body,
-        );
-        label(
-            root,
-            tr("WeChat receives"),
-            rect(MARGIN + half + 16., 152., half, 16.),
+            say("WeChat replies", "微信回复"),
+            frame(replies.caption),
             Type::Caption,
             p.body,
         );
@@ -291,33 +291,26 @@ impl Picker {
             .collect();
         let duration = inputs::dropdown(
             mtm,
-            rect(MARGIN - 3., 120., half + 6., 28.),
+            frame(lasts.control),
             &durations,
             default_duration(),
             tr("Access lasts"),
         );
         root.addSubview(&duration);
-        let titles: Vec<&str> = REPLY_TITLES.iter().map(|t| tr(t)).collect();
-        let reply = inputs::segments(mtm, &titles, tr("WeChat receives"));
-        reply.setFrame(rect(MARGIN + half + 16., 121., half, 26.));
-        reply.setSelectedSegment(0);
+        let titles: Vec<&str> = REPLY_LEVELS.iter().map(|l| level_name(*l)).collect();
+        let reply = inputs::segments(mtm, &titles, say("WeChat replies", "微信回复"));
+        reply.setFrame(frame(replies.control));
+        reply.setSelectedSegment(DEFAULT_REPLY as isize);
+        unsafe {
+            reply.setTarget(Some(self));
+            reply.setAction(Some(sel!(replyChanged:)));
+        }
         root.addSubview(&reply);
 
-        wrapping(
-            root,
-            tr(request.note),
-            rect(MARGIN, 68., inner, 48.),
-            Type::Caption,
-            p.body,
-            3,
-        );
-        let error = label(
-            root,
-            "",
-            rect(MARGIN, 50., inner, 16.),
-            Type::Caption,
-            p.danger,
-        );
+        // One note under both: what the access keeps, then what the reply
+        // choice means. It follows the choice.
+        let note = wrapping(root, "", frame(layout.note), Type::Caption, p.body, 2);
+        let error = wrapping(root, "", frame(layout.error), Type::Caption, p.danger, 2);
 
         let target: &NSObject = self;
         let review_w = 120.;
@@ -326,7 +319,7 @@ impl Picker {
             Kind::Primary,
             tr("Review…"),
             None,
-            rect(WIDTH - MARGIN - review_w, 10., review_w, 34.),
+            rect(WIDTH - MARGIN - review_w, BOTTOM, review_w, BUTTON_H),
             target,
             sel!(review:),
         );
@@ -336,7 +329,12 @@ impl Picker {
             Kind::Secondary,
             tr("Cancel"),
             None,
-            rect(WIDTH - MARGIN - review_w - 12. - 100., 10., 100., 34.),
+            rect(
+                WIDTH - MARGIN - review_w - 12. - 100.,
+                BOTTOM,
+                100.,
+                BUTTON_H,
+            ),
             target,
             sel!(cancel:),
         );
@@ -351,13 +349,41 @@ impl Picker {
             alias,
             duration,
             reply,
+            note,
+            scope: tr(request.note).to_owned(),
             error,
             review,
             cancel,
         };
+        // Tab and Shift-Tab in reading order: search, results, names,
+        // terms, then the actions.
+        inputs::key_loop(&[
+            &parts.search,
+            &parts.table,
+            &parts.nickname,
+            &parts.alias,
+            &parts.duration,
+            &parts.reply,
+            &parts.cancel,
+            &parts.review,
+        ]);
         if self.ivars().parts.set(parts).is_err() {
             unreachable!("a picker is built once");
         }
+        self.explain_reply();
+    }
+
+    /// The note says what the access keeps and what the reply choice means.
+    fn explain_reply(&self) {
+        let parts = self.parts();
+        let level = usize::try_from(parts.reply.selectedSegment())
+            .ok()
+            .and_then(|i| REPLY_LEVELS.get(i));
+        let note = match level {
+            Some(l) => format!("{} {}", parts.scope, level_note(*l)),
+            None => parts.scope.clone(),
+        };
+        parts.note.setStringValue(&NSString::from_str(&note));
     }
 
     fn table(&self, frame: objc2_foundation::NSRect) -> Retained<NSTableView> {
@@ -586,6 +612,60 @@ fn field(
     field
 }
 
+fn frame(f: Frame) -> objc2_foundation::NSRect {
+    rect(f.x, f.y, f.w, f.h)
+}
+
+/// A caption over a field, in the user's language.
+fn caption(view: &NSView, text: &str, at: Frame) {
+    let p = style::current();
+    label(view, tr(text), frame(at), Type::Caption, p.body);
+}
+
+/// Where the options under the result list go, on the shared form grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lower {
+    list_bottom: f64,
+    count: Frame,
+    names: (Field, Field),
+    terms: (Field, Field),
+    note: Frame,
+    error: Frame,
+}
+
+impl Lower {
+    fn new() -> Lower {
+        let inner = WIDTH - MARGIN * 2.;
+        let [left, right] = form_grid::columns(MARGIN, inner, 2)[..] else {
+            unreachable!("two columns")
+        };
+        let field_h = form_grid::CAPTION_H + form_grid::CAPTION_GAP + form_grid::CONTROL_H;
+        // From the actions upward: an error (two lines, empty until there
+        // is one), the note, then the two rows of fields and the count.
+        let error = Frame::new(MARGIN, BOTTOM + BUTTON_H + 6., inner, form_grid::NOTE_H);
+        let note = Frame::new(MARGIN, error.y + error.h + 2., inner, form_grid::NOTE_H);
+        let terms_top = note.y + note.h + 10. + field_h;
+        let terms = (
+            form_grid::field(left, terms_top),
+            form_grid::field(right, terms_top),
+        );
+        let names_top = terms_top + form_grid::ROW_GAP + field_h;
+        let names = (
+            form_grid::field(left, names_top),
+            form_grid::field(right, names_top),
+        );
+        let count = Frame::new(MARGIN, names_top + 10., inner, form_grid::CAPTION_H);
+        Lower {
+            list_bottom: count.y + count.h + 8.,
+            count,
+            names,
+            terms,
+            note,
+            error,
+        }
+    }
+}
+
 /// What the review of a picked entry decided.
 pub(in crate::desktop::macos) enum Reviewed<T> {
     /// Confirmed: the picker closes with this value.
@@ -659,5 +739,53 @@ impl Controller {
         picker.detach();
         self.ivars().in_modal.set(false);
         accepted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn above(upper: Frame, lower: Frame) -> bool {
+        upper.y >= lower.y + lower.h
+    }
+
+    #[test]
+    fn the_options_stack_without_overlap_on_one_grid() {
+        let l = Lower::new();
+        let (nick, alias) = l.names;
+        let (lasts, replies) = l.terms;
+        // Same left edges as the captions, equal widths, same centre line.
+        for f in [nick, alias, lasts, replies] {
+            assert_eq!(f.caption.x, f.control.x);
+            assert_eq!(f.control.h, form_grid::CONTROL_H);
+        }
+        assert_eq!(nick.control.w, alias.control.w);
+        assert_eq!(
+            lasts.control,
+            Frame {
+                x: nick.control.x,
+                ..lasts.control
+            }
+        );
+        assert_eq!(lasts.control.w, replies.control.w);
+        assert_eq!(lasts.control.y, replies.control.y);
+        assert_eq!(nick.control.x, MARGIN);
+        assert_eq!(alias.control.x + alias.control.w, WIDTH - MARGIN);
+        // Top to bottom: count, names, terms, the reply's note, the safety
+        // note, the error, then the actions.
+        assert!(l.list_bottom >= l.count.y + l.count.h);
+        assert!(above(l.count, nick.caption));
+        assert!(above(nick.control, lasts.caption));
+        assert!(above(replies.control, l.note));
+        assert_eq!(l.note.x, MARGIN);
+        assert!(above(l.note, l.error));
+        assert!(l.error.y >= BOTTOM + BUTTON_H);
+    }
+
+    #[test]
+    fn a_short_screen_keeps_two_result_rows() {
+        let list_h = HEIGHT - MAX_SHRINK - LIST_GAP - Lower::new().list_bottom;
+        assert!(list_h >= 2. * ROW, "{list_h}");
     }
 }

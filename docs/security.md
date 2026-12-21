@@ -89,7 +89,8 @@ The following controls reduce risk. Review each grant before enabling it.
   chat; the account, the project and its folder for a project), then the
   saved settings (revision, binding, pause and this grant). Late answers
   are shown only if the Codex side still checks out; otherwise the result
-  is reported as status only. This narrows the window to one call; it is
+  is held back with a note that it could not be verified, never shown as
+  status only. This narrows the window to one call; it is
   not an atomic guarantee on the Codex side.
 - Lists and menus read the saved settings once per message for display;
   anything that writes still reads them fresh.
@@ -185,9 +186,10 @@ only our `clientUserMessageId`; submission payloads are not read.
 
 All three are off by default and turned on only on the Mac.
 
-- **Text + files** is a per-grant opt-in. It needs text replies and a
-  reviewed grant, never applies to status-only grants, and is dropped for
-  good when a grant becomes status only or needs review. A narrower grant
+- **Answer + files** is a per-grant reply level and the only opt-in for
+  files. It needs a reviewed grant. New grants from the Mac default to
+  **Status + answer**; existing grants, reshares and CLI defaults are never
+  changed silently. Choosing **Status only** turns files off for good. A narrower grant
   for the same conversation that has it off wins. Changing it reconnects
   the worker.
 - `变更` / `diff` sends the file changes Codex reported for one task's own

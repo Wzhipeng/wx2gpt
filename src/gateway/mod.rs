@@ -515,12 +515,12 @@ impl Gateway {
         self.dispatch_paused.load(Ordering::SeqCst)
     }
 
-    /// Answer text if this conversation may send it, otherwise status only.
-    fn finished(&self, allow_text_reply: bool, answer: String) -> Outcome {
-        if allow_text_reply {
-            Outcome::Answer(answer)
-        } else {
-            Outcome::Done
+    /// Answer text if it may be shown; otherwise why not.
+    fn finished(&self, reply: copy::Reply, answer: String) -> Outcome {
+        match reply {
+            copy::Reply::Text => Outcome::Answer(answer),
+            copy::Reply::StatusOnly(why) => Outcome::Done(why),
+            copy::Reply::Unverified => Outcome::Unverified,
         }
     }
 }

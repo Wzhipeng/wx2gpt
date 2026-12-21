@@ -44,12 +44,36 @@ pub(in crate::gateway) enum Unknown {
     Stopping,
 }
 
+/// Whose setting keeps an answer off the phone, so the message can say
+/// where to change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gateway) enum StatusOnly {
+    /// The conversation's own grant (or a route set up that way).
+    Chat,
+    /// The shared project it was asked through.
+    Project,
+    /// The project allows answers, but the chat's own grant is narrower.
+    ChatInProject,
+}
+
+/// How a finished answer may come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gateway) enum Reply {
+    Text,
+    StatusOnly(StatusOnly),
+    /// Allowed, but the last check before showing it didn't pass.
+    Unverified,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::gateway) enum Outcome {
     /// Finished with an answer that may be shown.
     Answer(String),
-    /// Finished; this conversation sends status only.
-    Done,
+    /// Finished; the user chose status only for it.
+    Done(StatusOnly),
+    /// Finished, but the account or conversation couldn't be checked again,
+    /// so the answer is held back. Never described as the user's choice.
+    Unverified,
     /// Finished while forwarding was paused: the answer is held back.
     Withheld,
     NoAnswer,
@@ -79,7 +103,8 @@ impl Outcome {
     pub fn state(&self, lang: PhoneLanguage) -> &'static str {
         match self {
             Outcome::Answer(_)
-            | Outcome::Done
+            | Outcome::Done(_)
+            | Outcome::Unverified
             | Outcome::Withheld
             | Outcome::NoAnswer
             | Outcome::Ambiguous => lang.pick("已完成", "done"),
@@ -97,9 +122,11 @@ impl Outcome {
         let msg = Message::status(lang, source, self.state(lang));
         match self {
             Outcome::Answer(text) => msg.section(answer_body(lang, text, Source::Codex)),
-            Outcome::Done => {
-                msg.line(lang.pick("此会话只回传状态。", "This conversation sends status only."))
-            }
+            Outcome::Done(why) => msg.line(why.line(lang)),
+            Outcome::Unverified => msg.line(lang.pick(
+                "无法再次核对 Codex 账号或会话，回答没有发回。请到 Codex 查看。",
+                "The Codex account or conversation couldn't be checked again, so the answer was held back. Read it in Codex.",
+            )),
             Outcome::Withheld => msg.line(lang.pick(
                 "转发已暂停，回答没有发回。请到 Codex 查看。",
                 "Forwarding is paused, so the answer was not sent. Check Codex.",
@@ -124,6 +151,26 @@ impl Outcome {
                 "This message was not sent. Send it again after the previous one finishes.",
             )),
             Outcome::NotSent(why) => msg.line(why.line(lang)),
+        }
+    }
+}
+
+impl StatusOnly {
+    /// Why the answer stayed on the Mac, and which setting to change.
+    pub fn line(self, lang: PhoneLanguage) -> &'static str {
+        match self {
+            StatusOnly::Chat => lang.pick(
+                "仅发送状态。要看回答，在 Mac 的「会话」中点「仅状态」，改为「状态和回答」。",
+                "Status only. To get answers, click Status only under Conversations on the Mac and choose Status + answer.",
+            ),
+            StatusOnly::Project => lang.pick(
+                "该项目设了「仅状态」。在 Mac 的「会话」中修改该项目即可。",
+                "This project is set to Status only. Change the project under Conversations on the Mac.",
+            ),
+            StatusOnly::ChatInProject => lang.pick(
+                "该会话单独设了「仅状态」。在 Mac 的「会话」中修改该会话即可。",
+                "This chat has its own Status only setting. Change this chat under Conversations on the Mac.",
+            ),
         }
     }
 }
