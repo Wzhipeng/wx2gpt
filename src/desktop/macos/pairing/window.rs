@@ -9,8 +9,8 @@ use objc2::AnyThread;
 use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSImage, NSImageScaling,
-    NSImageSymbolConfiguration, NSImageView, NSSecureTextField, NSTextField, NSWindow,
-    NSWindowStyleMask,
+    NSImageSymbolConfiguration, NSImageView, NSSecureTextField, NSTextAlignment, NSWindow,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
 
@@ -19,7 +19,9 @@ use crate::desktop::Keychain;
 use crate::platform::{self, lock};
 use crate::wechat::pairing::{self, Confirmed, Pairing, Status};
 
-use crate::desktop::macos::{ns, pairing::qr_image, window::rect, Controller, FIRST_BUTTON};
+use crate::desktop::macos::window::style::{self, Type};
+use crate::desktop::macos::window::widgets::{label, surface, wrapping, Fill, Kind, Surface};
+use crate::desktop::macos::{ns, pairing::qr_image, tr, window::rect, Controller, FIRST_BUTTON};
 
 pub(in crate::desktop::macos) const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
 By default it can only talk to a new read-only \"safe\" assistant that has no tools. \
@@ -189,42 +191,71 @@ impl Controller {
 
     fn show_pair_window(&self) {
         let mtm = self.mtm();
-        let bounds = rect(0., 0., 384., 454.);
+        let (w, h) = (400., 520.);
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
-                bounds,
-                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                rect(0., 0., w, h),
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&ns("wx2gpt · Pair WeChat"));
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        let app = NSApplication::sharedApplication(mtm);
+        let p = style::palette_for(&app.effectiveAppearance());
+        style::set_current(p);
+        let root = Surface::new(mtm, rect(0., 0., w, h), Fill::Canvas, 0.);
+        window.setContentView(Some(&root));
+        label(
+            &root,
+            tr("Pair WeChat"),
+            rect(28., h - 68., w - 56., 30.),
+            Type::Title,
+            p.text,
+        );
+        // The code keeps its own white margin, so it scans in dark mode too.
+        let card = surface(
+            &root,
+            rect(50., 150., 300., 300.),
+            Fill::Surface,
+            style::SURFACE_RADIUS,
+        );
         let image = NSImageView::new(mtm);
-        image.setFrame(rect(52., 152., 280., 280.));
-        placeholder(&image, "qrcode.viewfinder", &NSColor::systemTealColor());
-        let label = NSTextField::wrappingLabelWithString(&ns("Contacting WeChat..."), mtm);
-        label.setFrame(rect(28., 67., 328., 67.));
-        if let Some(view) = window.contentView() {
-            view.addSubview(&image);
-            view.addSubview(&label);
-            self.button(
-                &view,
-                "Cancel",
-                sel!(cancelPairing:),
-                rect(21., 19., 133., 34.),
-                true,
-            );
-            let retry = self.button(
-                &view,
-                "New QR code",
-                sel!(retryPairing:),
-                rect(164., 19., 198., 34.),
-                false,
-            );
-            *self.ivars().retry.borrow_mut() = Some(retry);
-        }
+        image.setFrame(rect(10., 10., 280., 280.));
+        placeholder(&image, "qrcode.viewfinder", &style::color(p.accent));
+        card.addSubview(&image);
+        let label = wrapping(
+            &root,
+            tr("Contacting WeChat..."),
+            rect(28., 70., w - 56., 66.),
+            Type::Body,
+            p.text,
+            3,
+        );
+        label.setAlignment(NSTextAlignment::Center);
+        self.button(
+            &root,
+            "Cancel",
+            sel!(cancelPairing:),
+            rect(28., 20., 130., 36.),
+            true,
+        );
+        let retry = self.styled_button(
+            &root,
+            Kind::Primary,
+            "New QR code",
+            Some("arrow.clockwise"),
+            sel!(retryPairing:),
+            rect(170., 20., w - 198., 36.),
+            false,
+        );
+        *self.ivars().retry.borrow_mut() = Some(objc2::rc::Retained::into_super(retry));
         window.center();
         window.makeKeyAndOrderFront(None);
         #[allow(deprecated)]

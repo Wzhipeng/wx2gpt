@@ -4,31 +4,28 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSAccessibility, NSAlert, NSButton, NSTextField, NSView};
+use objc2::DefinedClass;
 use serde_json::Value;
 
+use crate::codex::projects::single_chat_ok;
 use crate::codex::{self, Connection};
 use crate::desktop;
 use crate::gateway::config;
 use crate::platform::{self, lock};
 use crate::redaction;
 
-use super::grant_options::{self, OptionFields};
-use super::search::Entry;
+use super::grant_options::id_tail;
+use super::picker::{Choice, Request, Terms};
 
-use crate::desktop::macos::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
+use crate::desktop::macos::{tr, Controller};
 
 const MAX_CONVERSATIONS: usize = 2000;
-/// Revoke buttons and menu items for project grants use tags from here.
-pub(in crate::desktop::macos) const PROJECT_TAG: isize = 1000;
 
 #[derive(Clone)]
 pub(in crate::desktop::macos) struct Conversation {
     id: String,
     cwd: String,
-    label: String,
+    name: String,
     project: String,
 }
 
@@ -39,6 +36,7 @@ pub(in crate::desktop::macos) struct InventorySlot {
     result: Arc<Mutex<Option<InventoryResult>>>,
 }
 
+/// Local single chats that accept input, newest first as Codex lists them.
 fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
     let conn = Connection::spawn(false).map_err(|_| "Codex is unavailable")?;
     let mut out = Vec::new();
@@ -47,7 +45,7 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
         let cwd = t.get("cwd").and_then(Value::as_str);
         if let (Some(id), Some(cwd)) = (id, cwd) {
             if platform::canonical_uuid(id)
-                && !codex::is_archived(t)
+                && single_chat_ok(t)
                 && config::real_canon(cwd).as_deref() == Some(cwd)
             {
                 let name = ["name", "title"]
@@ -67,12 +65,7 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
                 out.push(Conversation {
                     id: id.to_owned(),
                     cwd: cwd.to_owned(),
-                    // NSPopUpButton coalesces identical titles. Keep every index unique.
-                    label: format!(
-                        "{} · {project} · {name}  ({})",
-                        out.len() + 1,
-                        &id[id.len() - 6..]
-                    ),
+                    name,
                     project,
                 });
             }
@@ -81,6 +74,29 @@ fn load_conversations() -> Result<Vec<Conversation>, &'static str> {
     })
     .map_err(|_| "could not list Codex conversations")?;
     Ok(out)
+}
+
+/// The picker entries. The second line shows the folder and the end of
+/// the ID, so equal titles stay apart. A chat inside a shared project can
+/// also be found by that project's name.
+fn chat_choices(list: &[Conversation], profile: &desktop::Profile) -> Vec<Choice> {
+    let shared = profile.active_project_grants();
+    list.iter()
+        .map(|c| {
+            let mut context = format!("{}  ·  {}", c.project, id_tail(&c.id));
+            let mut haystack = format!("{} {} {}", c.name, c.project, c.cwd);
+            for p in shared.iter().filter(|p| p.root == c.cwd) {
+                context.push_str(&format!("  ·  {} {}", tr("In project"), p.name));
+                haystack.push_str(&format!(" {}", p.name));
+            }
+            Choice {
+                title: c.name.clone(),
+                context,
+                haystack,
+                alias: profile.available_alias(&c.project),
+            }
+        })
+        .collect()
 }
 
 impl Controller {
@@ -146,107 +162,63 @@ impl Controller {
     }
 
     fn grant_dialog(&self, list: Vec<Conversation>, before: &desktop::Profile) {
-        let mtm = self.mtm();
-        let height = 166. + super::grant_options::ROW_HEIGHT;
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., height));
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&ns("Add a Codex conversation"));
-        alert.setInformativeText(&ns(
-            "Choose one conversation. An alias starts with a lowercase letter and uses up to 16 lowercase letters, numbers, hyphens or underscores. By default WeChat receives status only."
-        ));
-        let review = alert.addButtonWithTitle(&ns("Review"));
-        alert
-            .addButtonWithTitle(&ns("Cancel"))
-            .setKeyEquivalent(&ns("\u{1b}"));
-        // Search the project and title. The full path is never shown here.
-        let entries = list
-            .iter()
-            .map(|c| Entry {
-                label: c.label.clone(),
-                haystack: format!("{} {}", c.label, c.cwd),
-            })
-            .collect();
-        let below = self.install_picker(
-            &view,
-            height,
-            entries,
-            "Search by project, conversation or folder",
-            review,
-        );
-        let alias = alias_field(mtm, below - 26.);
-        let text_replies = replies_checkbox(mtm, below - 58.);
-        let options = OptionFields::new(mtm, below - 90.);
-        view.addSubview(&alias);
-        view.addSubview(&text_replies);
-        options.add_to(&view);
-        alert.setAccessoryView(Some(&view));
-        let action = self.run_modal(&alert);
-        let choice = self.take_picker_choice();
-        if action != FIRST_BUTTON {
-            return;
-        }
-        let Some(conv) = choice.and_then(|i| list.get(i)) else {
+        let choices = chat_choices(&list, before);
+        let request = Request {
+            title: "Add a chat",
+            intro: tr("Choose one Codex chat. In WeChat, send 切到 and its nickname or alias.")
+                .to_owned(),
+            search: "Search by chat, project or folder",
+            note:
+                "Keeps the chat’s own tools and write permissions. Status only still runs the task.",
+            choices,
+        };
+        let taken = before.taken_aliases();
+        let picked = self.pick(request, |i, draft| {
+            Terms::read(draft, &before.available_alias(&list[i].project), &taken)
+        });
+        let Some((index, terms)) = picked else {
             return;
         };
-        let typed = alias.stringValue().to_string().trim().to_owned();
-        let name = if typed.is_empty() {
-            before.available_alias(&conv.project)
-        } else {
-            typed
-        };
-        if !config::valid_alias(&name)
-            || name == desktop::SAFE_ALIAS
-            || before.active_grants().iter().any(|g| g.alias == name)
-        {
-            self.alert("Choose another alias", "Use a unique alias starting with a lowercase letter. Leave it empty for an automatic suggestion.", false);
-            return;
-        }
-        let options = match options.read() {
-            Ok(options) => options,
-            Err(why) => {
-                self.alert("Choose another nickname", why, false);
-                return;
-            }
-        };
-        let text = text_replies.state() == STATE_ON;
-        let mode = if text {
-            "Filtered text replies"
-        } else {
-            "Status only"
-        };
-        let folder = redaction::terminal_safe(&conv.cwd, 260);
-        let mut description = format!("{}\n{}\n\n/use {name}  ·  {}", conv.label, folder, tr(mode));
-        if let Some(summary) =
-            grant_options::grant_note(options.label.as_deref(), options.expires_ms)
-        {
-            description.push_str(&format!("\n{summary}"));
-        }
-        description.push_str(&format!(
-            "\n\n{}",
+        let conv = &list[index];
+        let description = format!(
+            "{}  ({})\n{}\n\n{}\n\n{}",
+            conv.name,
+            id_tail(&conv.id),
+            redaction::terminal_safe(&conv.cwd, 260),
+            terms.summary(),
             tr("Messages from your WeChat account will run with this conversation’s full Codex permissions, including any tools and file writes. Status-only mode still runs the task.")
-        ));
+        );
         self.change_access(before, "Grant this conversation?", &description, |store| {
-            store.add_grant(&name, &conv.id, &conv.cwd, text, &options)
+            store.add_grant(
+                &terms.alias,
+                &conv.id,
+                &conv.cwd,
+                terms.text_replies,
+                &terms.options,
+            )
         });
     }
 
-    /// Tags from `PROJECT_TAG` up address project grants. Tags are resolved
-    /// through the aliases of the view the user clicked, never through the
-    /// current list, so a stale view cannot revoke a different grant.
-    pub(in crate::desktop::macos) fn revoke(&self, index: isize) {
-        let rendered = self.ivars().rendered.borrow().clone();
-        let alias = match index.checked_sub(PROJECT_TAG) {
-            Some(i) => usize::try_from(i)
-                .ok()
-                .and_then(|i| rendered.1.get(i).cloned()),
-            None => usize::try_from(index)
-                .ok()
-                .and_then(|i| rendered.0.get(i).cloned()),
-        };
-        let Some(alias) = alias else {
+    /// Revokes the grant behind a revoke button. The tag indexes the grants
+    /// the last render showed, so a filtered or stale view can only ever
+    /// name the grant its row displayed; one that is gone is reported.
+    pub(in crate::desktop::macos) fn revoke(&self, tag: isize) {
+        use crate::desktop::macos::window::{key_at, still_current};
+        let key = key_at(&self.ivars().ui.borrow().grants, tag).cloned();
+        let Some(key) = key else {
             return;
         };
-        if index >= PROJECT_TAG {
+        if !still_current(&self.meta(), &key) {
+            self.refresh_menu(true);
+            self.alert(
+                "Access changed",
+                "Review the current settings and try again.",
+                false,
+            );
+            return;
+        }
+        let alias = key.alias;
+        if key.kind == crate::desktop::macos::window::GrantKind::Project {
             self.revoke_project(&alias);
             return;
         }
@@ -403,33 +375,4 @@ pub(in crate::desktop::macos) fn remaining_access(
         }
     }
     out
-}
-
-/// The optional alias field shared by both grant dialogs.
-pub(in crate::desktop::macos) fn alias_field(
-    mtm: objc2::MainThreadMarker,
-    y: f64,
-) -> Retained<NSTextField> {
-    let alias = NSTextField::new(mtm);
-    alias.setFrame(rect(0., y, 460., 24.));
-    alias.setPlaceholderString(Some(&ns("WeChat alias, e.g. web (optional)")));
-    alias.setAccessibilityLabel(Some(&ns("WeChat alias, e.g. web (optional)")));
-    alias
-}
-
-/// Off by default: WeChat receives status only.
-pub(in crate::desktop::macos) fn replies_checkbox(
-    mtm: objc2::MainThreadMarker,
-    y: f64,
-) -> Retained<NSButton> {
-    let check = unsafe {
-        NSButton::checkboxWithTitle_target_action(
-            &ns("Send filtered text replies to WeChat"),
-            None,
-            None,
-            mtm,
-        )
-    };
-    check.setFrame(rect(0., y, 460., 22.));
-    check
 }

@@ -172,14 +172,18 @@ fn is_plain_local(t: &Value) -> bool {
         .get("source")
         .and_then(Value::as_str)
         .is_some_and(|s| LOCAL_SOURCES.contains(&s));
+    source_ok && is_standalone(t)
+}
+
+/// A top-level chat someone can type into: not a sub-agent or attached
+/// child, not temporary, not remote and not closed to direct input.
+fn is_standalone(t: &Value) -> bool {
     let environments_ok = match t.get("environments") {
         None | Some(Value::Null) => true,
         Some(Value::Array(a)) => a.is_empty(),
         Some(_) => false,
     };
-    source_ok
-        && environments_ok
-        && !matches!(t.get("canAcceptDirectInput"), Some(Value::Bool(false)))
+    environments_ok
         && matches!(
             t.get("canAcceptDirectInput"),
             None | Some(Value::Null) | Some(Value::Bool(true))
@@ -190,6 +194,17 @@ fn is_plain_local(t: &Value) -> bool {
         )
         && null_or_absent(t, "attachedToThreadId")
         && null_or_absent(t, "parentThreadId")
+}
+
+/// A single chat that may be offered for an individual grant. Same rules as
+/// project chats, except that older entries without a plain source still
+/// qualify; a structured source (a spawned agent) does not.
+pub fn single_chat_ok(t: &Value) -> bool {
+    let source_ok = matches!(
+        t.get("source"),
+        None | Some(Value::Null) | Some(Value::String(_))
+    );
+    source_ok && !is_archived(t) && is_standalone(t)
 }
 
 /// A thread that may be addressed under a project grant.
@@ -476,5 +491,27 @@ mod tests {
         let mut titles = vec!["A".to_owned(), "B".to_owned(), "A".to_owned()];
         disambiguate(&mut titles);
         assert_eq!(titles, ["A", "B", "A (2)"]);
+    }
+
+    #[test]
+    fn single_chats_skip_children_and_temporary_threads() {
+        let base = json!({"id": "x", "cwd": "/w/app"});
+        assert!(
+            single_chat_ok(&base),
+            "older entries without flags still qualify"
+        );
+        assert!(single_chat_ok(&json!({"source": "vscode"})));
+        assert!(single_chat_ok(&json!({"source": "unknown-host"})));
+        for bad in [
+            json!({"parentThreadId": "p"}),
+            json!({"attachedToThreadId": "p"}),
+            json!({"ephemeral": true}),
+            json!({"canAcceptDirectInput": false}),
+            json!({"environments": [{"id": "remote"}]}),
+            json!({"source": {"subAgent": {"parent": "p"}}}),
+            json!({"archived": true}),
+        ] {
+            assert!(!single_chat_ok(&bad), "{bad}");
+        }
     }
 }

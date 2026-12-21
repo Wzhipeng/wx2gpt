@@ -6,7 +6,7 @@ Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or
 
 ## Install
 
-**v0.8.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.9.0 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -31,10 +31,12 @@ Phone replies are in Simplified Chinese by default. Turn on **Settings → WeCha
 
 Nothing is shared by default. On the Mac, open **Conversations** and choose one of these.
 
-- **Add Chat…** shares one local conversation under an alias such as `web`. Type in the search field to find it by title or project.
-- **Share Project…** shares a Codex project. The review shows its name, exact folder and current conversation count. **It also covers conversations you create in that project later.** Only projects with one local folder, that do not overlap other projects, are offered.
+- **Add chat** shares one local conversation. Type to filter the list, then click a result (or use ↑/↓). Sub-agent, temporary and remote chats are not offered.
+- **Share project** shares a Codex project. The review shows its name, exact folder and current conversation count. **It also covers conversations you create in that project later.** Only projects with one local folder, that do not overlap other projects, are offered.
 
-Replies are status only unless you enable **Send filtered text replies to WeChat**. Review, then **Continue**, and wait for reconnection.
+Both pickers take an optional phone nickname. The alias such as `web` is filled in for you. **Access lasts** starts at **Never expires**; pick 1, 7 or 30 days for temporary access. **WeChat receives** starts at **Status only**; choose **Filtered text** to see answers. Choose **Review…**, check the summary (it always names the duration), then **Continue**, and wait for reconnection.
+
+The page lists the read-only chat first, then your grants. Search (⌘F) and **All / Chats / Projects** only filter the list; they never change access. Click a command to copy what to send in WeChat.
 
 **Existing conversations keep their original tools and write permissions.** Status-only mode still runs tasks. Share only what you trust. Revoke under **Conversations**. The dialog lists any access that remains. Tasks already submitted can continue.
 

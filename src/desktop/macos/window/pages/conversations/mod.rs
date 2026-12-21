@@ -1,0 +1,469 @@
+//! Conversations: the read-only safe chat, then every shared chat and
+//! project in one bounded, searchable list. Each row names its kind and
+//! reply mode in text, offers the phone command to copy, and a quiet revoke
+//! that always reaches the grant the row shows.
+
+pub(in crate::desktop::macos) mod rows;
+
+use objc2::rc::Retained;
+use objc2::{sel, DefinedClass, MainThreadOnly};
+use objc2_app_kit::{NSAccessibility, NSView};
+use objc2_foundation::NSString;
+
+use super::super::controls::{card, rect, rule, tile, Action};
+use super::super::layout::{self, Frame, Layout, ROW};
+use super::super::style::{self, Type};
+use super::super::widgets::{self, surface, Button, Fill, Kind, Role};
+use crate::desktop::macos::access::grant_options::ends_note;
+use crate::desktop::macos::app::readiness::Status;
+use crate::desktop::macos::{ns, tr, Controller};
+use crate::desktop::Profile;
+use rows::{Counts, Row, Scope};
+
+/// Height of a group heading inside the list.
+const GROUP: f64 = 32.;
+/// The column titles above the list.
+const COLUMNS: f64 = 34.;
+/// The safe chat banner.
+const BANNER: f64 = 54.;
+
+fn status_hint(status: &str, ready: bool, check: Status, shared: bool) -> &'static str {
+    match status {
+        "Offline (retrying)" => "Check the network. wx2gpt will reconnect automatically.",
+        "WeChat binding revoked" => "Your binding expired. Forget it in Settings, then pair again.",
+        "Waiting for Keychain" => {
+            "Check for a macOS prompt for wx2gpt. Enter your password only in the system dialog."
+        }
+        "Keychain unavailable" => {
+            "Unlock your login keychain and retry. If the token was removed, pair again in Settings."
+        }
+        "Connection locked" => {
+            "Quit any other gateway using this bot and check the desktop folder permissions."
+        }
+        "Folder unavailable" => {
+            "Restore the original project folder, or revoke its conversation here before restarting."
+        }
+        "Settings changed elsewhere" => {
+            "Access changed while connected, so wx2gpt stopped sending. Choose Start to reconnect with the saved settings."
+        }
+        "Stopped after an error" => {
+            "Check Keychain, project folders and other bot connections. Then start again."
+        }
+        "Starting..." => "Waiting for WeChat. The first connection may take up to 45 seconds.",
+        "Stopped" => "Start, then send /menu in WeChat.",
+        _ if !ready => check.guidance(),
+        _ if !shared => "Send menu to ClawBot for the numbered menu, or /ask safe Reply OK to test.",
+        _ => "Send menu in WeChat to choose a chat. Click a command to copy a shortcut.",
+    }
+}
+
+fn reply_mode(text_replies: bool) -> &'static str {
+    if text_replies {
+        "Filtered text"
+    } else {
+        "Status only"
+    }
+}
+
+/// What the list shows: grouped rows, or why it is empty.
+enum Content<'a> {
+    Groups(Vec<(&'static str, Vec<&'a Row>)>),
+    NothingShared,
+    NoMatches,
+}
+
+fn content<'a>(all: &'a [Row], query: &str, scope: Scope) -> Content<'a> {
+    if all.is_empty() {
+        return Content::NothingShared;
+    }
+    let shown = rows::visible(all, query, scope);
+    if shown.is_empty() {
+        return Content::NoMatches;
+    }
+    let (chats, projects): (Vec<&Row>, Vec<&Row>) = shown
+        .into_iter()
+        .partition(|r| r.key.kind == rows::Kind::Chat);
+    Content::Groups(
+        [("Chats", chats), ("Projects", projects)]
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect(),
+    )
+}
+
+impl Controller {
+    pub(in crate::desktop::macos) fn conversations_page(
+        &self,
+        view: &NSView,
+        l: &Layout,
+        meta: &Profile,
+        status: &str,
+    ) {
+        let core = self.core();
+        let check = core.check.status;
+        let ready = check == Status::Ready;
+        let loading = core.inventory.is_some() || core.project_catalog.is_some();
+        let all = rows::rows(meta, &core.check.titles);
+        drop(core);
+        let counts = Counts::of(&all);
+        let (query, scope) = {
+            let mut ui = self.ivars().ui.borrow_mut();
+            ui.counts = counts;
+            (ui.query.clone(), ui.scope)
+        };
+        let subtitle = if meta.dispatch_paused {
+            tr("Paused from WeChat with 暂停. Nothing is forwarded until you resume here.")
+        } else if status == "Online" {
+            tr("Choose which chats and projects WeChat can reach.")
+        } else {
+            tr(status_hint(status, ready, check, counts.all > 0))
+        };
+        let can_add = ready && !loading;
+        let add = Action {
+            title: if loading { "Loading…" } else { "Add chat" },
+            symbol: Some("plus"),
+            kind: if meta.dispatch_paused {
+                Kind::Secondary
+            } else {
+                Kind::Primary
+            },
+            action: sel!(grant:),
+            enabled: can_add,
+        };
+        let actions = if meta.dispatch_paused {
+            vec![
+                Action {
+                    title: "Resume forwarding",
+                    symbol: Some("play.fill"),
+                    kind: Kind::Primary,
+                    action: sel!(resumeForwarding:),
+                    enabled: true,
+                },
+                add,
+            ]
+        } else {
+            vec![
+                add,
+                Action {
+                    title: "Share project",
+                    symbol: Some("folder.badge.plus"),
+                    kind: Kind::Secondary,
+                    action: sel!(grantProject:),
+                    enabled: can_add,
+                },
+            ]
+        };
+        let buttons = self.header(view, l, tr("Conversations"), subtitle, &actions);
+        if can_add && !meta.dispatch_paused && status == "Online" {
+            buttons[0].setKeyEquivalent(&ns("\r"));
+        }
+
+        let list = l.list;
+        self.safe_chat_banner(view, list, meta.phone_english);
+        let area = Frame::new(list.x, list.y, list.w, list.h - BANNER - 12.);
+        card(view, super::super::frame(area));
+        let p = style::current();
+        match content(&all, &query, scope) {
+            Content::Groups(groups) => {
+                let width = area.w - 2.;
+                let c = layout::columns(width - 16.);
+                let heads: [(&str, f64, bool); 3] = [
+                    ("Name", c.text_x, true),
+                    ("Reply", c.chip_x, !c.compact),
+                    ("WeChat command", c.command_x + 10., true),
+                ];
+                for (title, x, shown) in heads {
+                    if shown {
+                        widgets::label(
+                            view,
+                            tr(title),
+                            rect(area.x + x, area.top() - 26., 160., 16.),
+                            Type::Caption,
+                            p.body,
+                        );
+                    }
+                }
+                rule(view, rect(area.x + 1., area.top() - COLUMNS, area.w - 2., 1.));
+                let rows_h: f64 = groups
+                    .iter()
+                    .map(|(_, rows)| GROUP + ROW * rows.len() as f64)
+                    .sum::<f64>()
+                    + 6.;
+                let scroll = Frame::new(area.x + 1., area.y + 4., area.w - 2., area.h - COLUMNS - 5.);
+                let (doc, width) = self.scroll_area(view, scroll, rows_h);
+                let c = layout::columns(width);
+                let mut y = doc.frame().size.height;
+                for (title, rows) in &groups {
+                    y -= GROUP;
+                    widgets::label(
+                        &doc,
+                        &format!("{}  {}", tr(title), rows.len()),
+                        rect(16., y + 7., width - 32., 18.),
+                        Type::Heading,
+                        p.text,
+                    );
+                    for (i, row) in rows.iter().enumerate() {
+                        y -= ROW;
+                        if i > 0 {
+                            rule(&doc, rect(c.text_x, y + ROW, width - c.text_x - 16., 1.));
+                        }
+                        self.grant_row(&doc, row, y, &c, !loading);
+                    }
+                }
+            }
+            Content::NothingShared => self.list_message(
+                view,
+                area,
+                "tray",
+                tr("No shared chats yet"),
+                tr("Use Add chat to share one Codex chat, or Share project for a whole project. Everything else stays private."),
+                None,
+            ),
+            Content::NoMatches => {
+                let title = match crate::desktop::macos::localization::english() {
+                    true => format!("No matches for “{query}”"),
+                    false => format!("没有匹配「{query}」的会话"),
+                };
+                let title = if query.trim().is_empty() {
+                    tr("Nothing of this kind is shared").to_owned()
+                } else {
+                    title
+                };
+                self.list_message(
+                    view,
+                    area,
+                    "magnifyingglass",
+                    &title,
+                    tr("Search looks at titles, folders, projects, aliases and nicknames."),
+                    Some(("Show all", sel!(clearSearch:))),
+                );
+            }
+        }
+    }
+
+    /// The default read-only chat, apart from the grants.
+    fn safe_chat_banner(&self, view: &NSView, list: Frame, phone_english: bool) {
+        let p = style::current();
+        let top = list.top();
+        let banner = rect(list.x, top - BANNER, list.w, BANNER);
+        surface(view, banner, Fill::Tint, style::SURFACE_RADIUS);
+        crate::desktop::macos::window::controls::symbol(
+            view,
+            "lock.shield.fill",
+            rect(list.x + 18., top - 37., 20., 20.),
+            15.,
+            &style::color(p.accent),
+        );
+        let name_w = 150.;
+        widgets::label(
+            view,
+            tr("Read-only chat"),
+            rect(list.x + 48., top - 36., name_w, 20.),
+            Type::Name,
+            p.text,
+        );
+        let exit = if phone_english { "exit" } else { "退出" };
+        let copy_title = format!("{} {exit}", tr("Copy"));
+        let copy_w = 40. + copy_title.chars().count() as f64 * 9.;
+        widgets::label(
+            view,
+            tr("Default, no tools"),
+            rect(
+                list.x + 48. + name_w,
+                top - 35.,
+                (list.w - name_w - copy_w - 90.).max(40.),
+                18.,
+            ),
+            Type::Caption,
+            p.body,
+        );
+        let copy = self.copy_button(
+            view,
+            exit,
+            &copy_title,
+            rect(list.right() - copy_w - 12., top - 45., copy_w, 36.),
+        );
+        copy.setToolTip(Some(&NSString::from_str(tr(
+            "Copy the phone word that returns to this chat. Nothing changes on this Mac.",
+        ))));
+    }
+
+    /// A light button that copies `value`; it reads "Copied" for a moment.
+    fn copy_button(
+        &self,
+        view: &NSView,
+        value: &str,
+        title: &str,
+        frame: objc2_foundation::NSRect,
+    ) -> Retained<Button> {
+        let button = Button::new(
+            self.mtm(),
+            Kind::Link,
+            title,
+            Some("doc.on.doc"),
+            frame,
+            self.target(),
+            sel!(copyCommand:),
+        );
+        button.setTag(self.copy_tag(value));
+        button.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+            "{} {value}",
+            tr("Copy phone command")
+        ))));
+        view.addSubview(&button);
+        button
+    }
+
+    fn grant_row(&self, doc: &NSView, row: &Row, y: f64, c: &layout::Columns, enabled: bool) {
+        let p = style::current();
+        let icon = match row.key.kind {
+            rows::Kind::Chat => "bubble.left",
+            rows::Kind::Project => "folder",
+        };
+        let role = if row.text_replies {
+            Role::Accent
+        } else {
+            Role::Blue
+        };
+        tile(doc, icon, c.icon_x, y + 14., role);
+        widgets::label(
+            doc,
+            &row.title,
+            rect(c.text_x, y + 32., c.text_w, 20.),
+            Type::Name,
+            p.text,
+        );
+        // Temporary access leads, so it is never the part cut off; the label
+        // keeps the whole line as its tooltip.
+        let mut meta: Vec<String> = ends_note(row.expires_ms).into_iter().collect();
+        if c.compact {
+            meta.push(tr(reply_mode(row.text_replies)).to_owned());
+        }
+        meta.push(match row.key.kind {
+            rows::Kind::Chat => row.context.clone(),
+            rows::Kind::Project => tr("Project, incl. future chats").to_owned(),
+        });
+        if let Some(project) = &row.project {
+            meta.push(format!("{} {project}", tr("In project")));
+        }
+        if let Some(label) = &row.label {
+            meta.push(format!("{} {label}", tr("Nickname")));
+        }
+        widgets::label(
+            doc,
+            &meta.join("  ·  "),
+            rect(c.text_x, y + 12., c.text_w, 18.),
+            Type::Caption,
+            p.body,
+        );
+        if !c.compact {
+            let mode = tr(reply_mode(row.text_replies));
+            let chip_w = (mode
+                .chars()
+                .map(|ch| if ch.is_ascii() { 6.6 } else { 12.2 })
+                .sum::<f64>()
+                + 20.)
+                .min(c.chip_w);
+            let chip = rect(c.chip_x, y + 20., chip_w, 24.);
+            surface(
+                doc,
+                chip,
+                if row.text_replies {
+                    Fill::Tint
+                } else {
+                    Fill::Chip
+                },
+                7.,
+            );
+            let tag = widgets::label(
+                doc,
+                mode,
+                rect(c.chip_x, y + 24., chip_w, 16.),
+                Type::Caption,
+                if row.text_replies { p.accent } else { p.body },
+            );
+            tag.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            tag.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
+                12., 0.3,
+            )));
+        }
+        let copy = self.copy_button(
+            doc,
+            &row.command,
+            &row.command,
+            rect(c.command_x, y + 14., c.command_w, 36.),
+        );
+        copy.setToolTip(Some(&NSString::from_str(&format!(
+            "{} {}",
+            tr("Copy it, then send it in WeChat to switch there. Nothing changes on this Mac:"),
+            row.command
+        ))));
+        let index = {
+            let mut ui = self.ivars().ui.borrow_mut();
+            ui.grants.push(row.key.clone());
+            ui.grants.len() as isize - 1
+        };
+        let revoke = Button::new(
+            self.mtm(),
+            Kind::Remove,
+            "",
+            Some("minus.circle"),
+            rect(c.action_x, y + 14., c.action_w, 36.),
+            self.target(),
+            sel!(removeGrant:),
+        );
+        revoke.setTag(index);
+        revoke.setEnabled(enabled);
+        let purpose = format!("{} {}…", tr("Revoke access for"), row.title);
+        revoke.setToolTip(Some(&NSString::from_str(&purpose)));
+        revoke.setAccessibilityLabel(Some(&NSString::from_str(&purpose)));
+        doc.addSubview(&revoke);
+    }
+
+    /// An empty or no-results message centered in the list, with an
+    /// optional recovery action.
+    fn list_message(
+        &self,
+        view: &NSView,
+        area: Frame,
+        icon: &str,
+        title: &str,
+        body: &str,
+        action: Option<(&'static str, objc2::runtime::Sel)>,
+    ) {
+        let p = style::current();
+        let mid = area.y + area.h / 2.;
+        let w = (area.w - 60.).min(420.);
+        let x = area.x + (area.w - w) / 2.;
+        tile(
+            view,
+            icon,
+            area.x + area.w / 2. - 18.,
+            mid + 34.,
+            Role::Body,
+        );
+        let heading = widgets::label(view, title, rect(x, mid + 4., w, 22.), Type::Name, p.text);
+        heading.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        let text = widgets::wrapping(
+            view,
+            body,
+            rect(x, mid - 40., w, 40.),
+            Type::Body,
+            p.body,
+            2,
+        );
+        text.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        if let Some((label, selector)) = action {
+            let bw = super::super::controls::button_width(label, true);
+            self.styled_button(
+                view,
+                Kind::Link,
+                label,
+                Some("xmark.circle"),
+                selector,
+                rect(area.x + (area.w - bw) / 2., mid - 84., bw, 34.),
+                true,
+            );
+        }
+    }
+}

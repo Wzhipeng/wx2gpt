@@ -4,9 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use objc2::{DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSAlert, NSView};
-use objc2_foundation::NSString;
+use objc2::DefinedClass;
 
 use crate::codex::projects::{
     list_projects, list_threads_in, project_thread_ok, read_account_tag, root_is_unique,
@@ -16,10 +14,9 @@ use crate::desktop::{self, NewProject, Profile};
 use crate::gateway::config;
 use crate::redaction;
 
-use super::grant_options::{self, OptionFields};
-use super::projects::{alias_field, replies_checkbox};
-use super::search::Entry;
-use crate::desktop::macos::{ns, tr, window::rect, Controller, FIRST_BUTTON, STATE_ON};
+use super::grant_options::id_tail;
+use super::picker::{Choice, Request, Terms};
+use crate::desktop::macos::{tr, Controller};
 
 /// Projects with more conversations are shown as "200+".
 const COUNT_CAP: usize = 200;
@@ -102,33 +99,27 @@ fn folder_name(root: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Unique, numbered labels. Projects sharing a display name also show their
-/// folder name and an ID suffix, so the choice and the review stay unambiguous.
-fn choice_labels(projects: &[ProjectChoice]) -> Vec<String> {
+/// The picker entries. The second line gives the folder and the number of
+/// chats; projects sharing a name also show the end of their ID.
+fn project_choices(projects: &[ProjectChoice], profile: &Profile) -> Vec<Choice> {
     projects
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let twins = projects.iter().filter(|q| q.name == p.name).count() > 1;
-            let mut label = format!(
-                "{} · {} · {} {}",
-                i + 1,
-                p.name,
+        .map(|p| {
+            let folder = folder_name(&p.root);
+            let mut context = format!(
+                "{folder}  ·  {} {}",
                 count_label(p.conversations),
                 tr("conversations")
             );
-            if twins {
-                let suffix: String =
-                    p.id.chars()
-                        .rev()
-                        .take(6)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                label.push_str(&format!("  ({} · {suffix})", folder_name(&p.root)));
+            if projects.iter().filter(|q| q.name == p.name).count() > 1 {
+                context.push_str(&format!("  ·  {}", id_tail(&p.id)));
             }
-            label
+            Choice {
+                title: p.name.clone(),
+                haystack: format!("{} {folder}", p.name),
+                context,
+                alias: profile.available_alias(&p.name),
+            }
         })
         .collect()
 }
@@ -212,97 +203,42 @@ impl Controller {
     }
 
     fn project_dialog(&self, catalog: ProjectCatalog, before: &Profile) {
-        let mtm = self.mtm();
-        let height = 166. + super::grant_options::ROW_HEIGHT;
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 460., height));
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&ns("Share a Codex project"));
-        let mut intro = tr("WeChat can list, continue and create conversations in the project you choose. By default WeChat receives status only.").to_owned();
+        let mut intro =
+            tr("WeChat can open, continue and start chats in this project, including chats created later.").to_owned();
         if catalog.skipped > 0 {
             intro.push_str(&format!(
-                "\n\n{} {}",
+                " {} {}",
                 catalog.skipped,
                 tr("projects are not offered because they have several, remote, moved or overlapping folders.")
             ));
         }
-        alert.setInformativeText(&NSString::from_str(&intro));
-        let review = alert.addButtonWithTitle(&ns("Review"));
-        alert.addButtonWithTitle(&ns("Cancel"));
-        let labels = choice_labels(&catalog.projects);
-        let entries = catalog
-            .projects
-            .iter()
-            .zip(&labels)
-            .map(|(p, label)| Entry {
-                label: label.clone(),
-                haystack: format!("{label} {}", folder_name(&p.root)),
-            })
-            .collect();
-        let below = self.install_picker(
-            &view,
-            height,
-            entries,
-            "Search by project or folder name",
-            review,
-        );
-        let alias = alias_field(mtm, below - 26.);
-        let text_replies = replies_checkbox(mtm, below - 58.);
-        let options = OptionFields::new(mtm, below - 90.);
-        view.addSubview(&alias);
-        view.addSubview(&text_replies);
-        options.add_to(&view);
-        alert.setAccessoryView(Some(&view));
-        let action = self.run_modal(&alert);
-        let choice = self.take_picker_choice();
-        if action != FIRST_BUTTON {
-            return;
-        }
-        let Some((choice, label)) =
-            choice.and_then(|i| Some((catalog.projects.get(i)?.clone(), labels.get(i)?.clone())))
-        else {
+        let request = Request {
+            title: "Share a project",
+            intro,
+            search: "Search by project or folder name",
+            note: "Includes FUTURE chats in this folder, each with its own tools and write permissions. Status only still runs the task.",
+            choices: project_choices(&catalog.projects, before),
+        };
+        let projects = &catalog.projects;
+        let taken = before.taken_aliases();
+        let picked = self.pick(request, |i, draft| {
+            Terms::read(draft, &before.available_alias(&projects[i].name), &taken)
+        });
+        let Some((index, terms)) = picked else {
             return;
         };
-        let typed = alias.stringValue().to_string().trim().to_owned();
-        let name = if typed.is_empty() {
-            before.available_alias(&choice.name)
-        } else {
-            typed
-        };
-        if !config::valid_alias(&name)
-            || name == desktop::SAFE_ALIAS
-            || before.taken_aliases().contains(&name.as_str())
-        {
-            self.alert("Choose another alias", "Use a unique alias starting with a lowercase letter. Leave it empty for an automatic suggestion.", false);
-            return;
-        }
-        let options = match options.read() {
-            Ok(options) => options,
-            Err(why) => {
-                self.alert("Choose another nickname", why, false);
-                return;
-            }
-        };
-        let text = text_replies.state() == STATE_ON;
-        let mode = if text {
-            "Filtered text replies"
-        } else {
-            "Status only"
-        };
+        let choice = &projects[index];
         let mut description = format!(
-            "{}\n{}\n{} {}\n\n/use {name}  ·  {}\n\n{}\n\n{}",
-            label,
+            "{}  ({})\n{}\n{} {}\n\n{}\n\n{}\n\n{}",
+            choice.name,
+            id_tail(&choice.id),
             redaction::terminal_safe(&choice.root, 260),
             count_label(choice.conversations),
             tr("current conversations"),
-            tr(mode),
+            terms.summary(),
             tr("FUTURE conversations in this folder will be reachable too. Every conversation keeps its full Codex permissions, including any tools and file writes. Status-only mode still runs the task."),
             tr("WeChat can also create new read-only conversations here and rename conversations after a confirmation."),
         );
-        if let Some(summary) =
-            grant_options::grant_note(options.label.as_deref(), options.expires_ms)
-        {
-            description.push_str(&format!("\n\n{summary}"));
-        }
         let overlapping = before.overlapping_grants(&choice.root);
         if !overlapping.is_empty() {
             description.push_str("\n\n");
@@ -318,15 +254,14 @@ impl Controller {
                 description.push_str(&format!("\n/use {}  ·  {}", g.alias, tr(mode)));
             }
         }
-        let account = catalog.account.clone();
         self.change_access(before, "Share this project?", &description, |store| {
             let project = NewProject {
                 id: &choice.id,
                 root: &choice.root,
                 name: &choice.name,
-                codex_account: &account,
+                codex_account: &catalog.account,
             };
-            store.add_project_grant(&name, &project, text, &options)
+            store.add_project_grant(&terms.alias, &project, terms.text_replies, &terms.options)
         });
     }
 
@@ -400,7 +335,7 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use super::{choice_labels, count_label, ProjectChoice};
+    use super::{count_label, project_choices, Profile, ProjectChoice};
 
     #[test]
     fn duplicate_project_names_stay_distinct() {
@@ -410,15 +345,26 @@ mod tests {
             root: root.into(),
             conversations: 1,
         };
-        let labels = choice_labels(&[
-            p("proj-aaaaaa111111", "site", "/w/one/site"),
-            p("proj-bbbbbb222222", "site", "/w/two/site-old"),
-            p("proj-cccccc333333", "docs", "/w/docs"),
-        ]);
-        assert!(labels[0].contains("site") && labels[0].contains("111111"));
-        assert!(labels[1].contains("site-old") && labels[1].contains("222222"));
-        assert!(!labels[2].contains("333333"), "unique names stay short");
-        assert_ne!(labels[0], labels[1]);
+        let choices = project_choices(
+            &[
+                p("proj-aaaaaa111111", "site", "/w/one/site"),
+                p("proj-bbbbbb222222", "site", "/w/two/site-old"),
+                p("proj-cccccc333333", "docs", "/w/docs"),
+            ],
+            &Profile::default(),
+        );
+        assert!(choices[0].context.contains("site") && choices[0].context.contains("111111"));
+        assert!(choices[1].context.contains("site-old") && choices[1].context.contains("222222"));
+        assert!(
+            !choices[2].context.contains("333333"),
+            "unique names stay short"
+        );
+        assert_ne!(choices[0].context, choices[1].context);
+        assert!(
+            choices[1].haystack.contains("site-old"),
+            "folders are searchable"
+        );
+        assert_eq!(choices[2].alias, "docs");
     }
 
     #[test]

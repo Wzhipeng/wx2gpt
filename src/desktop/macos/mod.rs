@@ -40,7 +40,6 @@ use crate::desktop::worker::{Health, Worker};
 use crate::desktop::{Profile, ProfileStore};
 
 const FIRST_BUTTON: isize = 1000;
-const STATE_ON: isize = 1;
 
 struct AppState {
     desktop: ProfileStore,
@@ -59,16 +58,15 @@ pub struct Ivars {
     core: RefCell<AppState>,
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
     window: RefCell<Option<Retained<NSWindow>>>,
-    picker: RefCell<Option<access::search::Picker>>,
     pair_window: RefCell<Option<Retained<NSWindow>>>,
     pair_image: RefCell<Option<Retained<NSImageView>>>,
     pair_label: RefCell<Option<Retained<NSTextField>>>,
     retry: RefCell<Option<Retained<NSButton>>>,
     shown_qr: RefCell<Option<String>>,
     menu_sig: RefCell<String>,
-    /// Aliases behind the revoke tags of the last rendered view:
-    /// individual grants, then project grants.
-    rendered: RefCell<(Vec<String>, Vec<String>)>,
+    /// Window state kept across renders: search, scope, copy values and
+    /// the grants behind the revoke buttons.
+    ui: RefCell<window::Ui>,
     in_modal: Cell<bool>,
     page: Cell<isize>,
     copied: RefCell<Option<window::CopiedButton>>,
@@ -175,11 +173,24 @@ define_class!(
             self.import_binding();
         }
 
-        #[unsafe(method(filterConversations:))]
-        fn filter_action(&self, _sender: Option<&AnyObject>) {
-            if let Some(picker) = self.ivars().picker.borrow_mut().as_mut() {
-                picker.update();
-            }
+        #[unsafe(method(searchConversations:))]
+        fn search_conversations_action(&self, _sender: Option<&AnyObject>) {
+            self.search_changed();
+        }
+
+        #[unsafe(method(scopeConversations:))]
+        fn scope_conversations_action(&self, _sender: Option<&AnyObject>) {
+            self.scope_changed();
+        }
+
+        #[unsafe(method(findConversations:))]
+        fn find_conversations_action(&self, _sender: Option<&AnyObject>) {
+            self.find();
+        }
+
+        #[unsafe(method(clearSearch:))]
+        fn clear_search_action(&self, _sender: Option<&AnyObject>) {
+            self.clear_search();
         }
 
         #[unsafe(method(removeGrant:))]
@@ -324,14 +335,13 @@ impl Controller {
             core: RefCell::new(core),
             status_item: RefCell::new(None),
             window: RefCell::new(None),
-            picker: RefCell::new(None),
             pair_window: RefCell::new(None),
             pair_image: RefCell::new(None),
             pair_label: RefCell::new(None),
             retry: RefCell::new(None),
             shown_qr: RefCell::new(None),
             menu_sig: RefCell::new(String::new()),
-            rendered: RefCell::new((Vec::new(), Vec::new())),
+            ui: RefCell::new(window::Ui::default()),
             in_modal: Cell::new(false),
             page: Cell::new(window::PAGE_CONVERSATIONS),
             copied: RefCell::new(None),
@@ -512,6 +522,7 @@ impl Controller {
         self.poll_inventory();
         self.poll_project_catalog();
         self.refresh_menu(false);
+        self.follow_appearance();
     }
 }
 

@@ -3,30 +3,43 @@
 //! bar and the Dock until Quit.
 //!
 //! Rendering uses a cached snapshot of the last refresh, so a resize or zoom
-//! only recomputes frames and never reads settings or the login item again.
+//! only recomputes frames and never reads settings again. Each render
+//! replaces one content view; the Conversations search and scope live in a
+//! separate toolbar view that is never rebuilt, so typing, input methods and
+//! focus survive status refreshes.
 mod controls;
 pub(super) mod layout;
 mod pages;
 mod sidebar;
+pub(super) mod style;
+mod toolbar;
+pub(super) mod widgets;
 use controls::*;
 pub(super) use controls::{caption, rect, text};
 pub(super) use pages::CopiedButton;
+pub(super) use pages::{key_at, still_current, Counts, GrantKey, GrantKind, Scope};
+pub(super) use toolbar::Toolbar;
 
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
 use objc2::{DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSControlSize,
-    NSScreen, NSScrollView, NSScroller, NSScrollerStyle, NSView, NSWindow, NSWindowStyleMask,
-    NSWindowTabbingMode,
+    NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
+    NSControlSize, NSScreen, NSScrollView, NSScroller, NSScrollerStyle, NSView, NSWindow,
+    NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::{app::readiness::Status, ns, tr, Controller};
 use crate::desktop::Profile;
 use layout::{Frame, Layout};
+use style::{Palette, Type};
+use widgets::{Fill, Kind, Role};
 
-const AUTOSAVE: &str = "wx2gpt.main";
+/// Where the window frame is saved. 0.9 uses a new name so a small frame
+/// saved by an earlier version does not survive the larger default; that
+/// one is only read, never changed.
+const AUTOSAVE: &str = "wx2gpt.main.spacious";
+const LEGACY_AUTOSAVE: &str = "wx2gpt.main";
 
 pub(super) const PAGE_CONVERSATIONS: isize = 0;
 pub(super) const PAGE_DOT: isize = 1;
@@ -42,6 +55,28 @@ pub(super) struct Snapshot {
     pub running: bool,
     pub unavailable: bool,
 }
+
+/// Window state that outlives one render.
+#[derive(Default)]
+pub(super) struct Ui {
+    /// The content view of the last render.
+    content: Option<Retained<NSView>>,
+    pub toolbar: Option<Toolbar>,
+    /// The Conversations search text and scope.
+    pub query: String,
+    pub scope: Scope,
+    /// Grant counts for the scope control, from the last Conversations render.
+    pub counts: Counts,
+    /// Values the copy buttons of the last render copy, by tag.
+    pub copies: Vec<String>,
+    /// Grants behind the revoke buttons of the last render, by tag.
+    pub grants: Vec<GrantKey>,
+    /// Whether the last render used the dark palette.
+    pub dark: bool,
+}
+
+/// Tags of copy buttons start here; revoke buttons use the grant index.
+pub(super) const COPY_TAG: isize = 5000;
 
 pub(super) fn frame(f: Frame) -> NSRect {
     rect(f.x, f.y, f.w, f.h)
@@ -62,19 +97,21 @@ impl Controller {
                 NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
                     | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable,
+                    | NSWindowStyleMask::Resizable
+                    | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str("wx2gpt"));
-        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setContentMinSize(NSSize::new(layout::MIN_SIZE.0, layout::MIN_SIZE.1));
         window.setTabbingMode(NSWindowTabbingMode::Disallowed);
         let name = NSString::from_str(AUTOSAVE);
         if !window.setFrameUsingName(&name) {
-            window.center();
+            self.first_start_frame(&window);
         }
         window.setFrameAutosaveName(&name);
         self.keep_onscreen(&window);
@@ -86,6 +123,26 @@ impl Controller {
         window.setContentView(Some(&root));
         window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(self)));
         window
+    }
+
+    /// The first start of this version: the large default, centered, unless
+    /// an earlier version saved a frame at least that large. Later starts
+    /// use the saved frame, compact or not.
+    fn first_start_frame(&self, window: &NSWindow) {
+        let screen = window
+            .screen()
+            .or_else(|| NSScreen::mainScreen(self.mtm()))
+            .map_or(Frame::new(0., 0., 1440., 900.), |s| {
+                to_frame(s.visibleFrame())
+            });
+        let legacy = window
+            .setFrameUsingName(&NSString::from_str(LEGACY_AUTOSAVE))
+            .then(|| window.contentRectForFrameRect(window.frame()).size)
+            .map(|s| (s.width, s.height));
+        if let Some((w, h)) = layout::first_start_size(legacy, screen) {
+            window.setContentSize(NSSize::new(w, h));
+            window.center();
+        }
     }
 
     /// A saved frame from a display that is gone or smaller now.
@@ -134,8 +191,31 @@ impl Controller {
     pub(super) fn select_page(&self, page: isize) {
         if self.ivars().page.get() != page {
             self.ivars().page.set(page);
-            self.ivars().scroll_top.set(0.);
-            *self.ivars().scroll.borrow_mut() = None;
+            self.reset_scroll();
+        }
+    }
+
+    /// The next render starts its list at the top.
+    pub(super) fn reset_scroll(&self) {
+        self.ivars().scroll_top.set(0.);
+        *self.ivars().scroll.borrow_mut() = None;
+    }
+
+    /// The palette of the window's current appearance.
+    fn appearance_palette(&self) -> Palette {
+        match self.ivars().window.borrow().as_ref() {
+            Some(w) => style::palette_for(&w.effectiveAppearance()),
+            None => style::palette_for(
+                &NSApplication::sharedApplication(self.mtm()).effectiveAppearance(),
+            ),
+        }
+    }
+
+    /// Re-renders after a switch between light and dark appearance, so
+    /// labels pick up the new palette. Custom views redraw on their own.
+    pub(super) fn follow_appearance(&self) {
+        if self.appearance_palette().dark != self.ivars().ui.borrow().dark {
+            self.render();
         }
     }
 
@@ -180,12 +260,24 @@ impl Controller {
         let Some(s) = self.ivars().snapshot.borrow().clone() else {
             return;
         };
+        let p = self.appearance_palette();
+        style::set_current(p);
         self.remember_scroll();
+        {
+            let mut ui = self.ivars().ui.borrow_mut();
+            ui.dark = p.dark;
+            ui.copies.clear();
+            ui.grants.clear();
+        }
         let size = root.frame().size;
         self.ivars().drawn.set((size.width, size.height));
         let l = layout::layout(size.width, size.height);
         let view = NSView::initWithFrame(self.mtm().alloc(), rect(0., 0., l.width, l.height));
+        widgets::surface(&view, rect(0., 0., l.width, l.height), Fill::Canvas, 0.);
         self.sidebar(&view, &l, &s);
+        let page = self.ivars().page.get();
+        let paired = s.meta.binding.is_some();
+        let conversations = !s.unavailable && paired && page == PAGE_CONVERSATIONS;
         if s.unavailable {
             self.problem(
                 &view,
@@ -193,8 +285,7 @@ impl Controller {
                 tr("Settings unavailable. Check desktop.json and its permissions."),
             );
         } else {
-            let paired = s.meta.binding.is_some();
-            match self.ivars().page.get() {
+            match page {
                 PAGE_SETTINGS => self.settings_page(&view, &l, &s.meta, s.login, s.running),
                 PAGE_DOT => self.dot_page(&view, &l, &s.meta, s.running),
                 PAGE_GUIDE => self.guide_page(&view, &l, &s.meta),
@@ -204,53 +295,85 @@ impl Controller {
         }
         footnote(
             &view,
-            tr("Closing this window keeps wx2gpt running. Choose Quit (⌘Q) to stop it."),
+            tr(if conversations {
+                "Click a command to copy. Closing keeps the app running."
+            } else {
+                "Closing this window keeps wx2gpt running. Choose Quit (⌘Q) to stop it."
+            }),
             frame(l.footer),
         );
-        root.setSubviews(&NSArray::from_retained_slice(&[view]));
+        self.mount(&root, view);
+        self.place_toolbar(&root, &l, conversations);
     }
 
-    /// Page title, one hint and right-aligned actions. Returns the buttons in
-    /// the order given (the first is rightmost).
+    /// Swaps in the new content view below the persistent toolbar.
+    fn mount(&self, root: &NSView, view: Retained<NSView>) {
+        let old = self.ivars().ui.borrow_mut().content.replace(view.clone());
+        match old {
+            Some(old) if unsafe { old.superview() }.is_some() => {
+                root.replaceSubview_with(&old, &view)
+            }
+            _ => root.addSubview_positioned_relativeTo(
+                &view,
+                objc2_app_kit::NSWindowOrderingMode::Below,
+                None,
+            ),
+        }
+    }
+
+    /// Remembers a value for a copy button and returns its tag.
+    pub(super) fn copy_tag(&self, value: &str) -> isize {
+        let mut ui = self.ivars().ui.borrow_mut();
+        ui.copies.push(value.to_owned());
+        COPY_TAG + ui.copies.len() as isize - 1
+    }
+
+    /// Page title, one subtitle and right-aligned actions (the first is
+    /// rightmost). Returns the buttons in the order given.
     fn header(
         &self,
         view: &NSView,
         l: &Layout,
         title: &str,
-        hint: &str,
-        actions: &[(&str, Sel, bool, f64)],
-    ) -> Vec<Retained<NSButton>> {
+        subtitle: &str,
+        actions: &[Action],
+    ) -> Vec<Retained<widgets::Button>> {
         let h = l.header;
+        let p = style::current();
         let mut right = h.right();
         let mut buttons = Vec::new();
-        for (label, action, enabled, width) in actions {
+        for a in actions {
+            let width = button_width(a.title, a.symbol.is_some());
             right -= width;
-            buttons.push(self.button(
-                view,
-                label,
-                *action,
-                rect(right, h.top() - 36., *width, 32.),
-                *enabled,
-            ));
-            right -= 8.;
+            buttons.push(self.action_button(view, a, rect(right, h.top() - 38., width, 36.)));
+            right -= 10.;
         }
-        text(
+        widgets::label(
             view,
             title,
-            rect(h.x, h.top() - 34., (right - h.x).max(80.), 28.),
-            20.,
-            0.36,
+            rect(
+                h.x,
+                h.top() - 36.,
+                (right - h.x).max(80.),
+                Type::Title.line(),
+            ),
+            Type::Title,
+            p.text,
         );
-        paragraph(view, hint, rect(h.x, h.y, h.w, 42.));
+        widgets::wrapping(
+            view,
+            subtitle,
+            rect(h.x, h.y, (right - h.x).max(h.w * 0.5), 22.),
+            Type::Body,
+            p.body,
+            1,
+        );
         buttons
     }
 
-    /// A card with a vertical scroll list; returns the document view of
-    /// height `doc_h` (at least the visible height). The scroll offset from
-    /// the top survives re-renders of the same page.
-    fn scroll_list(&self, view: &NSView, area: Frame, doc_h: f64) -> (Retained<NSView>, f64) {
-        card(view, frame(area));
-        let inner = area.inset(2., 4.);
+    /// A vertical scroll view over `inner`. The scroll offset from the top
+    /// survives re-renders of the same page.
+    fn scroll_area(&self, view: &NSView, inner: Frame, doc_h: f64) -> (Retained<NSView>, f64) {
         let scroll = NSScrollView::initWithFrame(self.mtm().alloc(), frame(inner));
         scroll.setHasVerticalScroller(true);
         scroll.setHasHorizontalScroller(false);
@@ -287,28 +410,37 @@ impl Controller {
             l,
             tr("Check this Mac"),
             reason,
-            &[("Check again", objc2::sel!(checkCodex:), true, 140.)],
+            &[Action {
+                title: "Check again",
+                symbol: Some("arrow.clockwise"),
+                kind: Kind::Primary,
+                action: objc2::sel!(checkCodex:),
+                enabled: true,
+            }],
         );
         let b = l.body;
-        card(view, rect(b.x, b.top() - 120., b.w, 120.));
+        card(view, rect(b.x, b.top() - 112., b.w, 112.));
         tile(
             view,
             "exclamationmark.triangle.fill",
-            b.x + 18.,
-            b.top() - 62.,
-            &NSColor::systemOrangeColor(),
+            b.x + 20.,
+            b.top() - 58.,
+            Role::Warning,
         );
         paragraph(
             view,
             tr("wx2gpt cannot read its settings in ~/.wx2gpt/desktop. Nothing is sent until this is fixed."),
-            rect(b.x + 68., b.top() - 104., b.w - 88., 76.),
+            rect(b.x + 72., b.top() - 96., b.w - 92., 72.),
         );
     }
 
+    /// Before pairing: two numbered steps on one surface, the next one
+    /// carrying the page's only primary action.
     fn welcome(&self, view: &NSView, l: &Layout) {
         let status = self.core().check.status;
         let ready = status == Status::Ready;
         let idle = self.core().pairing.is_none();
+        let p = style::current();
         self.header(
             view,
             l,
@@ -317,115 +449,112 @@ impl Controller {
             &[],
         );
         let b = l.body;
-        let card_h = 212.;
+        let card_h = 220.;
         let top = b.top();
         card(view, rect(b.x, top - card_h, b.w, card_h));
-        let accent = if ready {
-            NSColor::systemGreenColor()
-        } else {
-            NSColor::systemOrangeColor()
-        };
-        let button_w = 150.;
-        let text_w = b.w - 68. - button_w - 30.;
-        // Step 1: Codex.
-        tile(
+        let button_w = 156.;
+        let text_x = b.x + 72.;
+        let text_w = b.w - 72. - button_w - 36.;
+        let steps = [
+            (
+                if ready {
+                    "checkmark.circle.fill"
+                } else {
+                    "desktopcomputer"
+                },
+                if ready { Role::Accent } else { Role::Warning },
+                format!("1  {}", tr(status.label())),
+                tr(status.guidance()),
+            ),
+            (
+                "qrcode.viewfinder",
+                Role::Accent,
+                format!("2  {}", tr("Pair your own WeChat account")),
+                tr("Scan with your phone. New conversations start with read-only access."),
+            ),
+        ];
+        for (i, (icon, role, title, hint)) in steps.iter().enumerate() {
+            let y = top - 26. - 100. * i as f64;
+            tile(view, icon, b.x + 20., y - 40., *role);
+            widgets::label(
+                view,
+                title,
+                rect(text_x, y - 24., text_w, 22.),
+                Type::Name,
+                p.text,
+            );
+            paragraph(view, hint, rect(text_x, y - 72., text_w, 44.));
+        }
+        rule(view, rect(text_x, top - 116., b.w - 92., 1.));
+        self.styled_button(
             view,
             if ready {
-                "checkmark.circle.fill"
+                Kind::Secondary
             } else {
-                "desktopcomputer"
+                Kind::Primary
             },
-            b.x + 18.,
-            top - 66.,
-            &accent,
-        );
-        text(
-            view,
-            &format!("1  {}", tr(status.label())),
-            rect(b.x + 68., top - 44., text_w, 22.),
-            15.,
-            0.28,
-        );
-        paragraph(
-            view,
-            tr(status.guidance()),
-            rect(b.x + 68., top - 92., text_w, 46.),
-        );
-        self.button(
-            view,
             "Check again",
+            Some("arrow.clockwise"),
             objc2::sel!(checkCodex:),
-            rect(b.right() - button_w - 16., top - 62., button_w, 32.),
+            rect(b.right() - button_w - 20., top - 64., button_w, 36.),
             status != Status::Checking,
         );
-        rule(view, rect(b.x + 66., top - 106., b.w - 84., 1.));
-        // Step 2: WeChat.
-        tile(
+        let pair = self.styled_button(
             view,
-            "qrcode.viewfinder",
-            b.x + 18.,
-            top - 166.,
-            &NSColor::systemMintColor(),
-        );
-        text(
-            view,
-            &format!("2  {}", tr("Pair your own WeChat account")),
-            rect(b.x + 68., top - 144., text_w, 22.),
-            15.,
-            0.28,
-        );
-        paragraph(
-            view,
-            tr("Scan with your phone. New conversations start with read-only access."),
-            rect(b.x + 68., top - 192., text_w, 46.),
-        );
-        let pair = self.button(
-            view,
+            if ready {
+                Kind::Primary
+            } else {
+                Kind::Secondary
+            },
             if idle { "Pair WeChat…" } else { "Pairing..." },
+            Some("qrcode"),
             objc2::sel!(pair:),
-            rect(b.right() - button_w - 16., top - 162., button_w, 32.),
+            rect(b.right() - button_w - 20., top - 164., button_w, 36.),
             idle && ready,
         );
         if idle && ready {
             pair.setKeyEquivalent(&ns("\r"));
         }
-        let below = top - card_h - 14.;
+        let below = top - card_h - 16.;
         if crate::platform::private_fs::home_dir().is_ok_and(|dir| {
             dir.join(".openclaw/openclaw-weixin/accounts.json")
                 .is_file()
         }) {
-            self.button(
+            self.styled_button(
                 view,
+                Kind::Link,
                 "Use Existing Bot…",
+                Some("arrow.triangle.branch"),
                 objc2::sel!(importBinding:),
-                rect(b.x - 4., below - 32., 190., 32.),
+                rect(b.x, below - 34., 200., 34.),
                 idle && ready,
             );
         } else {
             caption(
                 view,
                 tr("No OpenClaw required. Credentials stay in macOS Keychain."),
-                rect(b.x, below - 22., b.w, 20.),
+                rect(b.x, below - 20., b.w, 18.),
             );
         }
     }
 }
 
+/// One line of help at the bottom of a page, after an info glyph.
 fn footnote(view: &NSView, value: &str, area: NSRect) {
     symbol(
         view,
-        "menubar.rectangle",
-        rect(area.origin.x, area.origin.y + 2., 18., 18.),
+        "info.circle",
+        rect(area.origin.x, area.origin.y + 1., 16., 18.),
         12.,
-        &NSColor::secondaryLabelColor(),
+        &style::color(style::current().body),
     );
     caption(
         view,
         value,
         rect(
-            area.origin.x + 24.,
+            area.origin.x + 22.,
             area.origin.y,
-            area.size.width - 24.,
+            area.size.width - 22.,
             20.,
         ),
     );

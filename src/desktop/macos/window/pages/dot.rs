@@ -3,10 +3,12 @@
 //! each indicator only reflects what this Mac has actually observed.
 
 use objc2::sel;
-use objc2_app_kit::{NSColor, NSView};
+use objc2_app_kit::NSView;
 
-use super::super::controls::{caption, card, paragraph, rect, rule, text, tile};
+use super::super::controls::{caption, card, paragraph, rect, rule, text, tile, Action};
 use super::super::layout::Layout;
+use super::super::style;
+use super::super::widgets::{Kind, Role};
 use crate::desktop::macos::{tr, Controller};
 use crate::desktop::worker::{DotReport, DotState};
 use crate::desktop::{DotKeychain, Profile};
@@ -89,16 +91,21 @@ impl Controller {
             l,
             tr("Dot"),
             tr(hint),
-            &[(
-                if meta.dot_events {
+            &[Action {
+                title: if meta.dot_events {
                     "Turn Off Dot…"
                 } else {
                     "Turn On Dot…"
                 },
-                sel!(toggleDotEvents:),
-                paired,
-                150.,
-            )],
+                symbol: Some("power"),
+                kind: if meta.dot_events {
+                    Kind::Secondary
+                } else {
+                    Kind::Primary
+                },
+                action: sel!(toggleDotEvents:),
+                enabled: paired,
+            }],
         );
         let b = l.body;
         if !meta.dot_events {
@@ -130,7 +137,8 @@ impl Controller {
                     rect(b.x + 20., y + 2., 18., 22.),
                     15.,
                     0.4,
-                );
+                )
+                .setTextColor(Some(&style::color(style::current().accent)));
                 paragraph(view, tr(step), rect(b.x + 46., y - 10., b.w - 66., 36.));
             }
             caption(
@@ -148,15 +156,15 @@ impl Controller {
         let live = running && dot.state != DotState::Off;
         for (i, (done, title, detail)) in indicators(meta, running, dot).into_iter().enumerate() {
             let y = b.top() - 8. - row * (i + 1) as f64;
-            let (icon, tint) = if done {
-                ("checkmark.circle.fill", NSColor::systemGreenColor())
+            let (icon, role) = if done {
+                ("checkmark.circle.fill", Role::Accent)
             } else {
-                ("circle.dashed", NSColor::secondaryLabelColor())
+                ("circle.dashed", Role::Body)
             };
             if i > 0 {
                 rule(view, rect(b.x + 66., y + row, b.w - 84., 1.));
             }
-            tile(view, icon, b.x + 18., y + 11., &tint);
+            tile(view, icon, b.x + 18., y + 11., role);
             text(
                 view,
                 tr(title),
@@ -168,21 +176,27 @@ impl Controller {
             let x = b.right() - button_w - 16.;
             match i {
                 0 => {
-                    let copy = self.button(
+                    let copy = self.styled_button(
                         view,
+                        Kind::Link,
                         "Copy Server Command",
+                        Some("doc.on.doc"),
                         sel!(copyDotCommand:),
-                        rect(x, y + 14., button_w, 30.),
+                        rect(x, y + 12., button_w, 34.),
                         true,
                     );
                     copy.setToolTip(Some(&objc2_foundation::NSString::from_str(SERVER_COMMAND)));
                 }
                 1 => {
-                    self.button(
+                    // The next step until the subscription is verified.
+                    let next = live && dot.state != DotState::Verified;
+                    self.styled_button(
                         view,
+                        if next { Kind::Primary } else { Kind::Secondary },
                         "Show Activation Code…",
+                        Some("key"),
                         sel!(showDotCode:),
-                        rect(x, y + 14., button_w, 30.),
+                        rect(x, y + 12., button_w, 34.),
                         live,
                     );
                 }
@@ -204,13 +218,7 @@ impl Controller {
         let y = b.top() - below - row;
         card(view, rect(b.x, y, b.w, row));
         let text_w = b.w - 66. - 70.;
-        tile(
-            view,
-            "tray.full",
-            b.x + 18.,
-            y + 11.,
-            &NSColor::systemMintColor(),
-        );
+        tile(view, "tray.full", b.x + 18., y + 11., Role::Accent);
         let title = "Remember today's Dot messages";
         text(
             view,

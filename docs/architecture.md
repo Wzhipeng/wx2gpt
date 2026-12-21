@@ -14,7 +14,7 @@ The [macOS app](../src/desktop/macos/) is grouped by feature:
 | [mod.rs](../src/desktop/macos/mod.rs) | The controller: app and window delegate, actions, worker supervision, launch. |
 | [app/](../src/desktop/macos/app/) | Main and status menus, the status item, and [startup checks](../src/desktop/macos/app/readiness.rs) of the local Codex account without a model prompt. |
 | [window/](../src/desktop/macos/window/) | The resizable window. [layout.rs](../src/desktop/macos/window/layout.rs) is pure frame math with tests; [sidebar.rs](../src/desktop/macos/window/sidebar.rs), [controls.rs](../src/desktop/macos/window/controls.rs) and [pages/](../src/desktop/macos/window/pages/) (conversations, Dot, settings, guide) draw from a cached snapshot, so a resize does no I/O. |
-| [access/](../src/desktop/macos/access/) | The searchable [picker](../src/desktop/macos/access/search.rs), conversation grants and revocation, and the [project picker](../src/desktop/macos/access/project_picker.rs) with its review. |
+| [access/](../src/desktop/macos/access/) | The searchable [picker](../src/desktop/macos/access/picker/), conversation grants and revocation, and the [project picker](../src/desktop/macos/access/project_picker.rs) with its review. |
 | [pairing/](../src/desktop/macos/pairing/) | The QR pairing window and in-memory QR image. |
 | [settings/](../src/desktop/macos/settings/) | The conversation timing dialog and the login item. |
 | [localization.rs](../src/desktop/macos/localization.rs), [notifications.rs](../src/desktop/macos/notifications.rs) | Chinese and English strings; the notification switch. |

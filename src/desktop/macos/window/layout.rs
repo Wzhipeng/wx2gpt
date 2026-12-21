@@ -2,15 +2,24 @@
 //! bottom left). Every frame derives from the current content size, so a
 //! resize or zoom only recomputes numbers and never reads settings again.
 
-pub const DEFAULT_SIZE: (f64, f64) = (820., 590.);
+/// The opening size on a roomy display.
+pub const DEFAULT_SIZE: (f64, f64) = (1120., 780.);
+/// The opening size never takes more of the screen than this, per side.
+const SCREEN_SHARE: f64 = 0.92;
 pub const MIN_SIZE: (f64, f64) = (660., 510.);
 pub const SIDEBAR_MIN: f64 = 152.;
-pub const SIDEBAR_MAX: f64 = 168.;
-pub const MARGIN: f64 = 20.;
-/// Page title plus one hint line.
-pub const HEADER: f64 = 86.;
-pub const FOOTER: f64 = 40.;
-pub const ROW: f64 = 62.;
+pub const SIDEBAR_MAX: f64 = 196.;
+/// Room for the window buttons above the sidebar brand and page titles.
+pub const TITLEBAR: f64 = 30.;
+/// Page title plus one subtitle line.
+pub const HEADER: f64 = 62.;
+/// The search and scope band on the Conversations page.
+pub const TOOLBAR: f64 = 36.;
+pub const FOOTER: f64 = 34.;
+/// A conversation row.
+pub const ROW: f64 = 64.;
+/// Space between stacked regions.
+pub const GAP: f64 = 16.;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
@@ -47,14 +56,9 @@ impl Frame {
             && other.top() <= self.top() + 1e-9
     }
 
-    /// A frame inset on every side.
-    pub fn inset(&self, dx: f64, dy: f64) -> Frame {
-        Frame::new(
-            self.x + dx,
-            self.y + dy,
-            (self.w - 2. * dx).max(0.),
-            (self.h - 2. * dy).max(0.),
-        )
+    /// The part of this frame below `h` points taken from its top.
+    pub fn below(&self, h: f64) -> Frame {
+        Frame::new(self.x, self.y, self.w, (self.h - h).max(0.))
     }
 }
 
@@ -63,10 +67,15 @@ pub struct Layout {
     pub width: f64,
     pub height: f64,
     pub sidebar: Frame,
-    /// Title, one hint and the page actions.
+    /// Title, one subtitle and the page actions.
     pub header: Frame,
+    /// Search and scope, on pages that have them.
+    pub toolbar: Frame,
+    /// Everything between the header and the footer.
     pub body: Frame,
-    /// The close-versus-quit hint.
+    /// The body below the toolbar.
+    pub list: Frame,
+    /// One line of help at the bottom.
     pub footer: Frame,
 }
 
@@ -74,28 +83,37 @@ pub struct Layout {
 pub fn layout(width: f64, height: f64) -> Layout {
     let width = width.max(MIN_SIZE.0);
     let height = height.max(MIN_SIZE.1);
-    let side = (width * 0.2).clamp(SIDEBAR_MIN, SIDEBAR_MAX).round();
-    let x = side + MARGIN;
-    let w = width - x - MARGIN;
+    let side = (width * 0.21).clamp(SIDEBAR_MIN, SIDEBAR_MAX).round();
+    let margin = if width >= 900. { 30. } else { 22. };
+    let x = side + margin;
+    let w = width - x - margin;
     let footer = Frame::new(x, 10., w, FOOTER - 14.);
-    let header = Frame::new(x, height - HEADER - 14., w, HEADER);
-    let body = Frame::new(x, FOOTER, w, header.y - 10. - FOOTER);
+    let header = Frame::new(x, height - TITLEBAR - HEADER, w, HEADER);
+    let body = Frame::new(x, FOOTER, w, header.y - GAP - FOOTER);
+    let toolbar = Frame::new(x, body.top() - TOOLBAR, w, TOOLBAR);
+    let list = body.below(TOOLBAR + GAP);
     Layout {
         width,
         height,
         sidebar: Frame::new(0., 0., side, height),
         header,
+        toolbar,
         body,
+        list,
         footer,
     }
 }
 
-/// Horizontal slots inside one list row of width `w`.
+/// Horizontal slots inside one list row of width `w`. Narrow lists drop
+/// the reply column; the reply mode then joins the row's second line.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Columns {
+    pub compact: bool,
     pub icon_x: f64,
     pub text_x: f64,
     pub text_w: f64,
+    pub chip_x: f64,
+    pub chip_w: f64,
     pub command_x: f64,
     pub command_w: f64,
     pub action_x: f64,
@@ -103,16 +121,23 @@ pub struct Columns {
 }
 
 pub fn columns(w: f64) -> Columns {
-    let pad = 14.;
-    let action_w = 84.;
+    let pad = 16.;
+    let action_w = 36.;
     let action_x = w - pad - action_w;
-    let command_w = (w * 0.27).clamp(132., 230.).round();
-    let command_x = action_x - 8. - command_w;
-    let text_x = pad + 36. + 12.;
+    let compact = w < 600.;
+    let command_w = (w * 0.26).clamp(124., 210.).round();
+    let command_x = action_x - 10. - command_w;
+    let chip_w = if compact { 0. } else { 104. };
+    let chip_x = command_x - 14. - chip_w;
+    let text_x = pad + 36. + 14.;
+    let text_end = if compact { command_x } else { chip_x };
     Columns {
+        compact,
         icon_x: pad,
         text_x,
-        text_w: (command_x - 12. - text_x).max(80.),
+        text_w: (text_end - 12. - text_x).max(80.),
+        chip_x,
+        chip_w,
         command_x,
         command_w,
         action_x,
@@ -122,6 +147,28 @@ pub fn columns(w: f64) -> Columns {
 
 /// Moves a restored window onto the nearest screen and shrinks it if a
 /// display became smaller. `screens` are visible frames.
+/// The first size: the default, capped to a share of the screen's visible
+/// area, but never under the minimum.
+pub fn opening_size(screen: Frame) -> (f64, f64) {
+    let side =
+        |default: f64, room: f64, min: f64| (default.min(room * SCREEN_SHARE)).max(min).round();
+    (
+        side(DEFAULT_SIZE.0, screen.w, MIN_SIZE.0),
+        side(DEFAULT_SIZE.1, screen.h, MIN_SIZE.1),
+    )
+}
+
+/// The size for a first start of this version, or `None` to keep a frame
+/// saved by an earlier version. Only a legacy frame at least as large as
+/// the opening size on both sides is kept; a small one is not carried over.
+pub fn first_start_size(legacy: Option<(f64, f64)>, screen: Frame) -> Option<(f64, f64)> {
+    let size = opening_size(screen);
+    match legacy {
+        Some((w, h)) if w >= size.0 && h >= size.1 => None,
+        _ => Some(size),
+    }
+}
+
 pub fn fit_onscreen(window: Frame, screens: &[Frame]) -> Frame {
     if screens.is_empty() || screens.iter().any(|s| s.contains(&window)) {
         return window;
@@ -182,7 +229,7 @@ mod tests {
                 (SIDEBAR_MIN..=SIDEBAR_MAX).contains(&l.sidebar.w),
                 "{w}x{h}"
             );
-            for f in [l.sidebar, l.header, l.body, l.footer] {
+            for f in [l.sidebar, l.header, l.toolbar, l.body, l.list, l.footer] {
                 assert!(all.contains(&f), "{w}x{h} {f:?}");
                 assert!(f.w > 0. && f.h > 0.);
             }
@@ -193,11 +240,22 @@ mod tests {
                 (l.header, l.body),
                 (l.body, l.footer),
                 (l.header, l.footer),
+                (l.toolbar, l.list),
             ] {
                 assert!(!a.overlaps(&b), "{w}x{h} {a:?} {b:?}");
             }
-            assert!(l.body.w >= 420. && l.body.h >= 300., "{w}x{h} {:?}", l.body);
+            assert!(l.body.contains(&l.toolbar) && l.body.contains(&l.list));
+            assert!(l.list.w >= 420. && l.list.h >= 280., "{w}x{h} {:?}", l.list);
         }
+    }
+
+    #[test]
+    fn the_sidebar_is_wide_by_default_and_compact_when_narrow() {
+        assert_eq!(
+            layout(DEFAULT_SIZE.0, DEFAULT_SIZE.1).sidebar.w,
+            SIDEBAR_MAX
+        );
+        assert_eq!(layout(MIN_SIZE.0, MIN_SIZE.1).sidebar.w, SIDEBAR_MIN);
     }
 
     #[test]
@@ -209,18 +267,21 @@ mod tests {
     fn rows_use_the_real_space() {
         let small = layout(MIN_SIZE.0, MIN_SIZE.1);
         let big = layout(1280., 860.);
-        assert!(rows_visible(big.body.h, ROW) > rows_visible(small.body.h, ROW));
-        assert!(rows_visible(small.body.h, ROW) >= 4);
-        // Card inset (4) plus the widest legacy scroll bar gutter (20).
-        let gutter = 24.;
-        let (a, b) = (columns(small.body.w - gutter), columns(big.body.w - gutter));
+        assert!(rows_visible(big.list.h, ROW) > rows_visible(small.list.h, ROW));
+        assert!(rows_visible(small.list.h, ROW) >= 3);
+        // List border plus the widest legacy scroll bar gutter.
+        let gutter = 22.;
+        let (a, b) = (columns(small.list.w - gutter), columns(big.list.w - gutter));
+        assert!(a.compact && !b.compact, "{a:?} {b:?}");
         assert!(b.text_w > a.text_w, "longer names when wider");
         assert!(name_chars(b.text_w) > name_chars(a.text_w));
-        for (w, c) in [(small.body.w - gutter, a), (big.body.w - gutter, b)] {
-            assert!(c.text_x + c.text_w <= c.command_x);
+        for (w, c) in [(small.list.w - gutter, a), (big.list.w - gutter, b)] {
+            let text_end = if c.compact { c.command_x } else { c.chip_x };
+            assert!(c.text_x + c.text_w <= text_end);
+            assert!(c.compact || c.chip_x + c.chip_w <= c.command_x);
             assert!(c.command_x + c.command_w <= c.action_x);
             assert!(c.action_x + c.action_w <= w);
-            assert!(c.text_w >= 128., "{c:?}");
+            assert!(c.text_w >= 120., "{c:?}");
         }
     }
 
@@ -228,19 +289,44 @@ mod tests {
     fn restored_frames_stay_on_a_screen() {
         let main = Frame::new(0., 0., 1440., 875.);
         let side = Frame::new(1440., 0., 1920., 1055.);
-        let window = Frame::new(100., 100., 820., 590.);
+        let window = Frame::new(100., 100., 940., 660.);
         assert_eq!(fit_onscreen(window, &[main, side]), window);
         // A display that was unplugged.
-        let gone = Frame::new(4000., 300., 820., 590.);
+        let gone = Frame::new(4000., 300., 940., 660.);
         let fitted = fit_onscreen(gone, &[main, side]);
         assert!(side.contains(&fitted), "{fitted:?}");
         // Partly off the edge.
-        let edge = Frame::new(1000., 600., 820., 590.);
+        let edge = Frame::new(1000., 600., 940., 660.);
         let fitted = fit_onscreen(edge, &[main]);
-        assert!(main.contains(&fitted) && fitted.w == 820., "{fitted:?}");
+        assert!(main.contains(&fitted) && fitted.w == 940., "{fitted:?}");
         // Larger than a smaller display now.
         let tall = Frame::new(0., 0., 2000., 1200.);
         assert!(main.contains(&fit_onscreen(tall, &[main])));
         assert_eq!(fit_onscreen(window, &[]), window);
+    }
+
+    #[test]
+    fn the_window_opens_large_but_fits_the_screen() {
+        let roomy = Frame::new(0., 0., 1728., 1080.);
+        assert_eq!(opening_size(roomy), DEFAULT_SIZE);
+        let laptop = Frame::new(0., 0., 1280., 775.);
+        assert_eq!(opening_size(laptop), (1120., 713.));
+        let tiny = Frame::new(0., 0., 640., 480.);
+        assert_eq!(opening_size(tiny), MIN_SIZE, "never under the minimum");
+    }
+
+    #[test]
+    fn an_old_small_frame_is_replaced_once_and_a_large_one_kept() {
+        let roomy = Frame::new(0., 0., 1728., 1080.);
+        assert_eq!(first_start_size(None, roomy), Some(DEFAULT_SIZE));
+        assert_eq!(
+            first_start_size(Some((820., 590.)), roomy),
+            Some(DEFAULT_SIZE)
+        );
+        assert_eq!(
+            first_start_size(Some((1200., 760.)), roomy),
+            Some(DEFAULT_SIZE)
+        );
+        assert_eq!(first_start_size(Some((1300., 900.)), roomy), None);
     }
 }

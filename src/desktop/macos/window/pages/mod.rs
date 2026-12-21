@@ -9,25 +9,23 @@ use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{sel, DefinedClass, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSFont, NSPasteboard, NSPasteboardTypeString, NSSwitch, NSView,
+    NSAccessibility, NSButton, NSPasteboard, NSPasteboardTypeString, NSSwitch, NSView,
 };
 use objc2_foundation::{NSRect, NSString};
 
 use super::controls::rect;
+use super::widgets::{Button, Kind};
+use super::COPY_TAG;
 use crate::desktop::macos::{localization, ns, Controller};
 
-pub(in crate::desktop::macos) use settings::NOTIFY_EXAMPLE;
+pub(in crate::desktop::macos) use conversations::rows::{
+    key_at, still_current, Counts, GrantKey, Kind as GrantKind, Scope,
+};
 
 pub(in crate::desktop::macos) struct CopiedButton {
     button: Retained<NSButton>,
-    title: Retained<objc2_foundation::NSString>,
+    title: Retained<NSString>,
     at: std::time::Instant,
-}
-
-/// Values a user may copy from the window: phone commands and the fixed
-/// local notification example. Nothing else reaches the pasteboard here.
-fn copyable(value: &str) -> bool {
-    value.starts_with('/') || value == "菜单" || value == NOTIFY_EXAMPLE
 }
 
 impl Controller {
@@ -39,40 +37,47 @@ impl Controller {
         }
     }
 
-    /// A monospaced button that copies its own title.
-    fn command(&self, view: &NSView, value: &str, frame: NSRect) -> Retained<NSButton> {
-        let button = self.button(view, value, sel!(copyCommand:), frame, true);
-        button.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.5, 0.12)));
+    /// A light button that copies `value` and shows it as its title.
+    fn command(&self, view: &NSView, value: &str, frame: NSRect) -> Retained<Button> {
+        let button = Button::new(
+            self.mtm(),
+            Kind::Link,
+            value,
+            Some("doc.on.doc"),
+            frame,
+            self.target(),
+            sel!(copyCommand:),
+        );
+        button.setTag(self.copy_tag(value));
         button.setToolTip(Some(&NSString::from_str(&format!(
             "{}: {value}",
             localization::tr("Copy command")
         ))));
+        view.addSubview(&button);
         button
     }
 
-    /// Copies a command. The button reads "Copied" for two seconds.
+    /// Copies the value the last render registered for this button. Values
+    /// come only from the app's own renders: phone commands and the fixed
+    /// notification example. The button reads "Copied" for two seconds.
     pub(in crate::desktop::macos) fn copy_command(&self, button: &NSButton) {
-        let command = button.title();
-        let shown = command.to_string();
-        // The notification example is shown by a short title; copy the full command.
-        let value = match button.tag() {
-            settings::NOTIFY_COPY_TAG => NOTIFY_EXAMPLE.to_owned(),
-            _ => shown,
-        };
-        if !copyable(&value) {
+        let value = usize::try_from(button.tag() - COPY_TAG)
+            .ok()
+            .and_then(|i| self.ivars().ui.borrow().copies.get(i).cloned());
+        let Some(value) = value else {
             return;
-        }
+        };
         let board = NSPasteboard::generalPasteboard();
         board.clearContents();
         if board.setString_forType(&NSString::from_str(&value), unsafe {
             NSPasteboardTypeString
         }) {
-            button.setTitle(&ns("Copied"));
-            button.setEnabled(false);
             self.restore_copy_button(true);
+            let title = button.title();
+            button.setTitle(&ns("Copied"));
             *self.ivars().copied.borrow_mut() = Some(CopiedButton {
                 button: button.retain(),
-                title: command,
+                title,
                 at: std::time::Instant::now(),
             });
         }

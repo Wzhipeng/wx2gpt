@@ -12,9 +12,11 @@ a time.
 - **Quit** (⌘Q, the app menu, the Dock menu or the menu bar item) stops the
   gateway worker and the app.
 - The window can be resized from any edge or corner and zoomed with the green
-  button (default about 820 × 590 pt, minimum 660 × 510 pt). Its size and
-  position are restored on the next launch and moved back on screen if a
-  display was removed. Lists show more rows and longer names when there is
+  button (minimum 660 × 510 pt). It opens at 1120 × 780 pt, or at most 92 %
+  of a smaller screen. The first 0.9 start opens at that size even if an
+  earlier version saved a smaller window; after that your size and position
+  are restored, also a deliberately compact one, and moved back on screen if
+  a display was removed. Lists show more rows and longer names when there is
   room.
 - The interface starts in Simplified Chinese. Use the language button at the
   bottom of the sidebar (**English** / **简体中文**). This preference is saved in
@@ -26,9 +28,9 @@ Use the [source installer](../../README.md#install) or a trusted signed release.
 
 The sidebar shows the connection status as an icon and text, a **Start** / **Stop** button and four pages:
 
-- **Conversations** lists the read-only safe chat, shared conversations and shared projects. Each row names its reply mode (**Status only** or **Filtered replies**), its kind, any nickname and end date, and its `/use` alias. The button shows what to send on the phone, in the phone's language (`切到 支付` or `switch to 支付`); click it to copy. The nickname is the name you say on the phone; the alias is only for typed `/use` shortcuts. **Revoke…** removes a grant after a review. When you share a chat or project you can give it a nickname and choose when access ends (never, 1, 7 or 30 days); after that it disappears from every phone list and nothing more is sent to or from it. **Add Chat…** and **Share Project…** open searchable pickers.
+- **Conversations** shows the read-only safe chat, then one list of shared chats and projects. A search field (⌘F, Esc clears) and **All / Chats / Projects** (with counts of real grants) filter it without contacting Codex or changing access. A chat inside a shared project is also found by that project's name. Each row shows its reply mode, a temporary end date first when there is one, its folder or project and any nickname. The command button shows what to send on the phone, in the phone's language (`切到 支付` or `switch to 支付`); click it to copy. It never switches anything on the Mac. The nickname is the name you say on the phone; the alias is only for typed `/use` shortcuts. The quiet ⊖ button at the end of a row revokes that grant after a review; it acts only if the exact grant it showed (kind, alias and ID) still exists. **Add chat** and **Share project** open the picker described under [Routes](#routes).
 - **Dot** is the opt-in setup for Dot through MCP Events. See [Dot](dot.md).
-- **Settings** is grouped. **This Mac**: open at login, connect automatically and keep the Mac awake, all off by default; enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat**: reply language, conversation timing and [local notifications](notifications.md) (off by default). **Pairing**: **Forget Pairing…**, kept apart at the end. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation timing → Change…** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
+- **Settings** is grouped into titled panels. **Startup and connection**: open at login, connect automatically and keep the Mac awake, all off by default; enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat**: Mac name on the phone, reply language and conversation timing. **Notifications**: [local notifications](notifications.md) (off by default) and their limits. **Pairing**: **Forget Pairing…**, kept apart at the end. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation timing → Edit** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
 - **Guide** starts with what to type in WeChat: `菜单` (or `/menu` in English), a number to choose, `/ask safe Reply OK`, `/status` and `/leave`. Below that it repeats the Codex check for this Mac. Wait for the final answer.
 
 ## Pairing
@@ -65,23 +67,29 @@ Forgetting a pairing does not remove those original files.
   session with no tools. Its working directory is the empty private folder
   `~/.wx2gpt/desktop/chat`. Plain text you send from WeChat goes here, and
   the filtered answer is sent back.
-- **Projects** (opt-in): **Add Chat…** lets you search your
-  local, non-archived Codex conversations for the current account. Each
-  entry shows its number, project folder name and title. Typing filters the
-  list case-insensitively (phrase first, then separate words) without
-  contacting Codex again; the choice is kept while it still matches, and a
-  count line says how many match or how to clear the search. Pick one, set
-  an alias or leave it blank, choose **Review** and confirm the warning. **A granted
+- **Projects** (opt-in): **Add chat** lets you search your
+  local, non-archived Codex conversations for the current account. Sub-agent,
+  attached, temporary, remote and input-closed chats are not offered. Each
+  result shows its title, folder name and the end of its ID. Typing filters
+  the list case-insensitively (phrase first, then separate words) without
+  contacting Codex again; only the visible rows exist as views. The choice
+  is kept while it still matches, and a count line says how many match or
+  how to clear the search. Click a result or use ↑/↓; **Review…** is enabled
+  only for a result chosen under the current search. Fill in an optional
+  nickname, keep the automatic alias or type one, and choose **Access lasts**
+  (**Never expires** by default; 1, 7 or 30 days) and **WeChat receives**
+  (**Status only** by default). The confirmation always names the duration.
+  Esc clears the search first, then cancels. **A granted
   conversation keeps its ORIGINAL Codex
   permissions, including tool use and file writes.** Grants are status-only
-  unless you tick text replies. The app lists up to
+  unless you choose filtered text. The app lists up to
   2,000 indexed conversations and allows 16 grants at a time. Confirming a
   change stops and restarts an active worker,
   clears the phone selection and may interrupt pending replies. A stopped
   gateway stays stopped. Cancelling a review leaves the connection untouched.
   Grants belong to the paired account, so they
   stop applying if a different account pairs.
-- **Shared projects** (opt-in): **Share Project…** has the same search and
+- **Shared projects** (opt-in): **Share project** has the same picker and
   lists Codex projects
   for the current Codex account that have exactly one local folder, which
   still exists and does not overlap another project. The review shows the
@@ -134,7 +142,7 @@ The menu bar item has a short menu. Its tooltip and VoiceOver label read
 
 The app menu has **Open wx2gpt**, **Settings…** (⌘,), **Hide** (⌘H) and
 **Quit** (⌘Q). **Edit** keeps cut, copy, paste and select all for search fields
-and dialogs. **Window** has **Close** (⌘W, hides), **Minimize** (⌘M), **Zoom**
+and dialogs, and **Find Conversations…** (⌘F). **Window** has **Close** (⌘W, hides), **Minimize** (⌘M), **Zoom**
 and **Open wx2gpt**. All menus follow the interface language.
 
 Settings in detail:

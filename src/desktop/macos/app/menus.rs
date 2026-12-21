@@ -65,6 +65,13 @@ impl Controller {
                 ("Copy", Some(sel!(copy:)), "c", false),
                 ("Paste", Some(sel!(paste:)), "v", false),
                 ("Select All", Some(sel!(selectAll:)), "a", false),
+                ("", None, "", false),
+                (
+                    "Find Conversations…",
+                    Some(sel!(findConversations:)),
+                    "f",
+                    true,
+                ),
             ],
         );
         let window = submenu(
@@ -126,11 +133,12 @@ impl Controller {
             .collect();
         let dot = self.core().worker.as_ref().map(|w| w.dot());
         let check = self.core().check.status;
+        // The active grant lists are part of the signature: a grant that
+        // reaches its end changes them without changing the saved profile.
         let sig = format!(
-            "{running}|{health:?}|{login}|{pairing}|{loading}|{notice:?}|{check:?}|{dot:?}|{}",
+            "{running}|{health:?}|{login}|{pairing}|{loading}|{notice:?}|{check:?}|{dot:?}|{grants:?}|{project_grants:?}|{}",
             serde_json::to_string(&meta).unwrap_or_default()
         );
-        *self.ivars().rendered.borrow_mut() = (grants, project_grants);
         if !force && *self.ivars().menu_sig.borrow() == sig {
             return;
         }

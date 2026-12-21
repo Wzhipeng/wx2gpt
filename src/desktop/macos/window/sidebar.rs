@@ -1,16 +1,15 @@
-//! Left sidebar: brand, connection status (icon shape plus text, never color
-//! alone), Start/Stop, page navigation, language and version.
+//! Left sidebar on ink navy in both appearances: brand, a status panel with
+//! the one connect action, page navigation, then language and version.
+//! Status is shown by icon shape and text, never by color alone.
 
 use objc2::{sel, DefinedClass, MainThreadOnly};
-use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSButton, NSCellImagePosition, NSColor, NSFont, NSImage,
-    NSImageView, NSTextAlignment, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectView,
-};
+use objc2_app_kit::{NSAccessibility, NSApplication, NSImageView, NSView};
 use objc2_foundation::NSString;
 
-use super::controls::{background, caption, rect, rule, symbol, text};
-use super::layout::Layout;
+use super::controls::{rect, symbol};
+use super::layout::{Layout, SIDEBAR_MAX, TITLEBAR};
+use super::style::{self, Palette, Rgb, Type};
+use super::widgets::{self, surface, Button, Fill, Kind};
 use super::{Snapshot, PAGE_CONVERSATIONS, PAGE_DOT, PAGE_GUIDE, PAGE_SETTINGS};
 use crate::desktop::macos::{localization, ns, tr, Controller};
 
@@ -20,179 +19,161 @@ const PAGES: [(isize, &str, &str); 4] = [
         "Conversations",
         "bubble.left.and.bubble.right",
     ),
-    (PAGE_DOT, "Dot", "circle.dotted.circle"),
-    (PAGE_SETTINGS, "Settings", "gearshape"),
+    (PAGE_DOT, "Dot", "circle.hexagongrid"),
+    (PAGE_SETTINGS, "Settings", "slider.horizontal.3"),
     (PAGE_GUIDE, "Guide", "book"),
 ];
 
-/// Icon and tint for a status label. The icon shape differs per state.
-pub(in crate::desktop::macos) fn status_look(
-    status: &str,
-) -> (&'static str, objc2::rc::Retained<NSColor>) {
+/// Icon and color for a status label. The icon shape differs per state.
+fn status_look(status: &str, p: &Palette) -> (&'static str, Rgb) {
     match status {
-        "Online" => ("checkmark.circle.fill", NSColor::systemGreenColor()),
-        "Not paired" => ("qrcode", NSColor::secondaryLabelColor()),
-        "Stopped" => ("pause.circle", NSColor::secondaryLabelColor()),
-        "Starting..." | "Waiting for Keychain" => ("clock", NSColor::systemOrangeColor()),
-        _ => (
-            "exclamationmark.triangle.fill",
-            NSColor::systemOrangeColor(),
-        ),
+        "Online" => ("checkmark.circle.fill", p.sidebar_accent),
+        "Not paired" => ("qrcode", p.sidebar_body),
+        "Stopped" => ("pause.circle", p.sidebar_body),
+        "Starting..." | "Waiting for Keychain" => ("clock", Rgb::hex(0xF2B45A)),
+        _ => ("exclamationmark.triangle.fill", Rgb::hex(0xF2B45A)),
     }
 }
 
 impl Controller {
     pub(super) fn sidebar(&self, view: &NSView, l: &Layout, s: &Snapshot) {
         let mtm = self.mtm();
+        let p = style::current();
         let side = l.sidebar;
-        let effect = NSVisualEffectView::initWithFrame(mtm.alloc(), super::frame(side));
-        effect.setMaterial(NSVisualEffectMaterial::Sidebar);
-        effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        view.addSubview(&effect);
-        rule(view, rect(side.right() - 1., 0., 1., side.h));
-        let pad = 14.;
+        surface(view, super::frame(side), Fill::Sidebar, 0.);
+        let pad = 16.;
         let inner = side.w - 2. * pad;
-        let mut y = side.top() - 18.;
+        let mut y = side.top() - TITLEBAR - 6.;
 
         // Brand.
         let icon = NSImageView::new(mtm);
-        icon.setFrame(rect(pad - 2., y - 30., 30., 30.));
+        icon.setFrame(rect(pad - 2., y - 32., 32., 32.));
         icon.setImage(
             NSApplication::sharedApplication(mtm)
                 .applicationIconImage()
                 .as_deref(),
         );
         view.addSubview(&icon);
-        text(
+        let brand = widgets::label(
             view,
             "wx2gpt",
-            rect(pad + 34., y - 26., inner - 34., 22.),
-            16.,
-            0.4,
+            rect(pad + 38., y - 27., inner - 38., 22.),
+            Type::Name,
+            p.sidebar_text,
         );
+        brand.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
+            18., 0.5,
+        )));
         y -= 52.;
 
-        // Status: icon shape and text.
-        let (name, tint) = status_look(&s.status);
-        symbol(view, name, rect(pad, y - 18., 16., 18.), 12., &tint);
-        let label = status_label(
+        // Status and the connect action.
+        let action = self.sidebar_action(s);
+        let panel_h = if action.is_some() { 96. } else { 50. };
+        let panel = rect(pad - 6., y - panel_h, inner + 12., panel_h);
+        surface(view, panel, Fill::SidebarPanel, 12.);
+        let (name, tint) = status_look(&s.status, &p);
+        let top = y - 14.;
+        symbol(
+            view,
+            name,
+            rect(pad + 4., top - 16., 14., 16.),
+            11.,
+            &style::color(tint),
+        );
+        let label = widgets::wrapping(
             view,
             tr(&s.status),
-            rect(pad + 22., y - 34., inner - 22., 34.),
+            rect(pad + 24., top - 34., inner - 28., 34.),
+            Type::Caption,
+            p.sidebar_text,
+            2,
         );
+        label.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
+            12.5, 0.23,
+        )));
         label.setAccessibilityLabel(Some(&NSString::from_str(&format!(
             "{} {}",
             tr("Status"),
             tr(&s.status)
         ))));
-        y -= 46.;
-
-        // Start / Stop.
-        if s.meta.binding.is_some() {
-            let (title, action) = if s.running {
-                ("Stop", sel!(stopWorker:))
-            } else {
-                ("Start", sel!(startWorker:))
-            };
-            let button = self.button(
-                view,
-                title,
-                action,
-                rect(pad - 4., y - 32., inner + 8., 32.),
-                true,
+        if let Some((kind, title, symbol, selector)) = action {
+            let button = Button::new(
+                mtm,
+                kind,
+                tr(title),
+                Some(symbol),
+                rect(pad + 4., y - panel_h + 12., inner - 8., 36.),
+                self.target(),
+                selector,
             );
-            if !s.running {
+            if kind == Kind::Connect {
                 button.setKeyEquivalent(&ns("\r"));
             }
-            y -= 46.;
+            view.addSubview(&button);
         }
-        rule(view, rect(pad, y, inner, 1.));
-        y -= 10.;
+        y -= panel_h + 22.;
 
         // Navigation.
         let current = self.ivars().page.get();
+        // The narrow sidebar has no room for the long name of the first page.
+        let compact = l.sidebar.w < SIDEBAR_MAX;
         for (page, title, icon) in PAGES {
-            y -= 30.;
+            y -= 38.;
             let selected = page == current;
-            let row = rect(pad - 6., y, inner + 12., 28.);
-            if selected {
-                background(
-                    view,
-                    row,
-                    7.,
-                    &NSColor::controlAccentColor().colorWithAlphaComponent(0.18),
-                );
-            }
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(icon),
-                None,
-            );
-            let button = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &ns(title),
-                    Some(self.target()),
-                    Some(sel!(changePage:)),
-                    mtm,
-                )
-            };
-            if let Some(image) = image {
-                button.setImage(Some(&image));
-                button.setImagePosition(NSCellImagePosition::ImageLeading);
-            }
-            button.setBordered(false);
-            button.setAlignment(NSTextAlignment::Left);
-            button.setTag(page);
-            button.setFont(Some(&NSFont::systemFontOfSize_weight(
-                13.,
-                if selected { 0.3 } else { 0. },
-            )));
-            button.setContentTintColor(Some(&*if selected {
-                NSColor::controlAccentColor()
+            let title = if compact && page == PAGE_CONVERSATIONS {
+                "Chats"
             } else {
-                NSColor::labelColor()
-            }));
-            button.setFrame(rect(pad - 2., y + 2., inner + 4., 24.));
+                title
+            };
+            let button = Button::new(
+                mtm,
+                Kind::Nav(selected),
+                tr(title),
+                Some(icon),
+                rect(pad - 6., y, inner + 12., 36.),
+                self.target(),
+                sel!(changePage:),
+            );
+            button.setTag(page);
             button.setAccessibilitySelected(selected);
             view.addSubview(&button);
-            y -= 2.;
+            y -= 4.;
         }
 
         // Language and version at the bottom.
-        let lang = self.button(
-            view,
+        surface(view, rect(pad, 86., inner, 1.), Fill::SidebarPanel, 0.);
+        let lang = Button::new(
+            mtm,
+            Kind::Nav(false),
             localization::switch_title(),
+            Some("globe"),
+            rect(pad - 6., 42., inner + 12., 34.),
+            self.target(),
             sel!(toggleLanguage:),
-            rect(pad - 4., 36., inner + 8., 28.),
-            self.core().pairing.is_none(),
         );
-        if let Some(globe) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str("globe"),
-            None,
-        ) {
-            lang.setImage(Some(&globe));
-            lang.setImagePosition(NSCellImagePosition::ImageLeading);
-        }
+        lang.setEnabled(self.core().pairing.is_none());
         lang.setToolTip(Some(&ns("Interface language")));
-        caption(
+        view.addSubview(&lang);
+        widgets::label(
             view,
             concat!("v", env!("CARGO_PKG_VERSION")),
-            rect(pad, 12., inner, 18.),
+            rect(pad + 6., 14., inner - 6., 16.),
+            Type::Caption,
+            p.sidebar_body,
         );
     }
-}
 
-/// A small wrapping secondary label (up to two lines).
-fn status_label(
-    view: &NSView,
-    value: &str,
-    frame: objc2_foundation::NSRect,
-) -> objc2::rc::Retained<objc2_app_kit::NSTextField> {
-    let field =
-        objc2_app_kit::NSTextField::wrappingLabelWithString(&NSString::from_str(value), view.mtm());
-    field.setFrame(frame);
-    field.setFont(Some(&NSFont::systemFontOfSize(12.)));
-    field.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    field.setMaximumNumberOfLines(2);
-    view.addSubview(&field);
-    field
+    /// The status panel's single action: connect or stop. Before pairing
+    /// the welcome page owns the next step, so the panel only shows status.
+    fn sidebar_action(
+        &self,
+        s: &Snapshot,
+    ) -> Option<(Kind, &'static str, &'static str, objc2::runtime::Sel)> {
+        s.meta.binding.as_ref()?;
+        Some(if s.running {
+            (Kind::OnDark, "Stop", "stop.circle", sel!(stopWorker:))
+        } else {
+            (Kind::Connect, "Start", "bolt.fill", sel!(startWorker:))
+        })
+    }
 }
