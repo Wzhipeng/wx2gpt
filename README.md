@@ -10,7 +10,7 @@ Pick up a shared Codex conversation on your phone. Your Mac runs the task and re
 
 - **[Codex](#continue-a-project-conversation)** · Switch projects, check progress, and queue the next step while a task runs.
 - **[Dot](docs/usage/dot.md)** · Ask questions in WeChat and optionally keep excerpts of today’s replies for follow-ups. This experimental feature requires cloud setup.
-- **[Alerts](docs/usage/notifications.md)** · Have your scripts send a WeChat message when a build fails or a backup finishes.
+- **[Custom alerts](#send-mac-alerts-to-wechat)** · Get a WeChat message when a build fails, a backup stalls, or a service recovers.
 - **[Media](docs/usage/share.md)** · Use the Mac CLI to send selected images, audio, or video after you confirm on your phone.
 
 ## Install
@@ -55,6 +55,19 @@ For replies in English, turn on **Settings → WeChat replies in English**.
 | Check progress | `tasks` |
 | Start a read-only chat in the open project | `new` |
 | Return to the default chat | `exit` |
+
+## Send Mac alerts to WeChat
+
+Turn on **Settings → Notifications → Local notifications** and keep wx2gpt connected. Run this command when your build fails. You don’t have to message the bot first.
+
+```sh
+printf '%s\n' 'Build failed. Three tests need attention.' | \
+  /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source CI --kind alert
+```
+
+Use `--kind alert` for urgent messages even during quiet hours. Switch to `--kind recovered` when the service is back.
+
+Any app running under your Mac account can send a short message to your paired WeChat. Send summaries only. Keep logs and credentials private. [Limits and delivery status](docs/usage/notifications.md)
 
 ## Common questions
 

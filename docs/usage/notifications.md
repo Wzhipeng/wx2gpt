@@ -6,11 +6,11 @@ Scripts and apps on your Mac can send a short text to your own paired WeChat:
 printf 'Nightly backup finished\n' | /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source Backup
 ```
 
-On the phone it appears as `[notification] Backup: Nightly backup finished`.
+The message shows the source and notification type on the first line, followed by your text.
 
 ## Turning it on
 
-**Settings → WeChat → Local notifications** is off by default. It stays off for
+**Settings → Notifications → Local notifications** is off by default. It stays off for
 existing profiles and is reset to off by every new pairing. Turning it on asks
 for consent:
 

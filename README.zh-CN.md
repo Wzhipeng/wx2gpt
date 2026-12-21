@@ -10,7 +10,7 @@
 
 - **[Codex](#接着聊已有项目)** · 切换项目、继续会话。上个任务还在跑，也能提前安排下一步。
 - **[Dot（小点）](docs/usage/dot.md)** · 在微信里提问，开启「记住今天的小点消息」后还能选一条回复追问。实验功能，需配置云端。
-- **[主动通知](docs/usage/notifications.md)** · 构建失败、备份完成，让 Mac 上的脚本主动发微信提醒你。
+- **[自定义告警](#把-mac-上的告警推送到微信)** · 构建失败、备份超时、服务恢复，都可以让 Mac 主动发微信提醒你。
 - **[图片、音频和视频](docs/usage/share.md)** · 在 Mac 上用命令行选好文件，手机确认后发到微信。
 
 ## 安装
@@ -53,6 +53,19 @@ git clone https://github.com/Wzhipeng/wx2gpt.git && cd wx2gpt && ./install.sh
 | 查看任务进度 | `任务` |
 | 在当前项目新建只读会话 | `新建` |
 | 回到默认聊天 | `退出` |
+
+## 把 Mac 上的告警推送到微信
+
+在「设置 → 通知」里打开「本机通知」，保持 wx2gpt 连接。把下面的命令加到构建脚本里，构建失败时执行即可，不用先给机器人发消息。
+
+```sh
+printf '%s\n' '构建失败，有三项测试没通过。' | \
+  /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source CI --kind alert
+```
+
+紧急告警用 `--kind alert`，免打扰时段也会发送。服务恢复时改用 `--kind recovered`。
+
+开启后，以你的 Mac 账号运行的程序都能向绑定的微信发通知。只发摘要，别发原始日志或密钥。[频率限制和发送状态](docs/usage/notifications.md)
 
 ## 常见问题
 
