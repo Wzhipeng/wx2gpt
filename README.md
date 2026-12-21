@@ -2,16 +2,23 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Talk to Codex on your Mac from WeChat. Pick up a project conversation on your phone, check on a task, or switch to another project.
+**Put your Mac to work from WeChat.**
 
-wx2gpt keeps working with the screen locked or off, as long as your Mac stays awake and online. You don’t need OpenClaw or WeChat for Mac.
+> “Rerun the failed tests. If any still fail, find out why.”
+
+Pick up a shared Codex conversation on your phone. Your Mac runs the task and reports back in WeChat. No remote desktop or ChatGPT mobile app needed.
+
+- **[Codex](#continue-a-project-conversation)** · Switch projects, check progress, and queue the next step while a task runs.
+- **[Dot](docs/usage/dot.md)** · Ask questions in WeChat and optionally keep excerpts of today’s replies for follow-ups. This experimental feature requires cloud setup.
+- **[Alerts](docs/usage/notifications.md)** · Have your scripts send a WeChat message when a build fails or a backup finishes.
+- **[Media](docs/usage/share.md)** · Use the Mac CLI to send selected images, audio, or video after you confirm on your phone.
 
 ## Install
 
 **v0.9.5 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
-2. Check that your WeChat account supports ClawBot.
+2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
 3. Install Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/).
 
 Run this in Terminal. Once wx2gpt opens, you can close Terminal.
@@ -52,11 +59,11 @@ For replies in English, turn on **Settings → WeChat replies in English**.
 ## Common questions
 
 - **What can the bot see?** Only the direct text messages you send it. It has no access to your other WeChat conversations.
-- **Can I close the window?** Yes. wx2gpt stays in the menu bar. Press ⌘Q to quit.
+- **Can I lock my Mac?** Yes. Keep it awake and online with wx2gpt connected. Closing the window leaves it running in the menu bar. Press ⌘Q to quit.
 - **No reply?** Check that wx2gpt is **Online** and no other app is using the same bot. Send `menu` as a new, unquoted message.
 - **How do I update?** Quit wx2gpt, then run `git pull --ff-only && ./install.sh` in the project folder. Run `./install.sh --check` to check prerequisites.
 
-[Desktop guide](docs/usage/desktop.md) · [WeChat commands](docs/usage/commands.md) · [Script notifications](docs/usage/notifications.md) · [Dot (experimental, requires cloud setup)](docs/usage/dot.md) · [Security](docs/security.md)
+[Desktop guide](docs/usage/desktop.md) · [WeChat commands](docs/usage/commands.md) · [Security](docs/security.md)
 
 ## Build
 
@@ -67,6 +74,6 @@ cargo clippy --locked --all-targets -- -D warnings
 ./packaging/macos/build.sh
 ```
 
-[CLI](docs/usage/cli.md) · [File sharing](docs/usage/share.md) · [Architecture](docs/architecture.md) · [Release checklist](docs/usage/distribution.md) · [Report a security issue](SECURITY.md)
+[CLI](docs/usage/cli.md) · [Architecture](docs/architecture.md) · [Release checklist](docs/usage/distribution.md) · [Report a security issue](SECURITY.md)
 
 The source is public. No open-source license has been granted.

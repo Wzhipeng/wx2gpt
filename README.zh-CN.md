@@ -2,16 +2,23 @@
 
 [English](README.md) · **简体中文**
 
-用微信和 Mac 上的 Codex 聊天。出门在外，也能接着聊刚才的项目、查进度、看结果。
+**发条微信，让 Mac 接着干活。**
 
-只要 Mac 联网、没有休眠，锁屏或熄屏后也能用。无需安装 OpenClaw 或 Mac 版微信。
+> 把刚才失败的测试再跑一遍。如果还没过，帮我查查原因。
+
+出门后，在微信里选中已授权的 Codex 会话，发一句话就能继续手头的项目。任务在 Mac 上跑，进度在微信里看。手机不用装 ChatGPT，也不用连远程桌面。
+
+- **[Codex](#接着聊已有项目)** · 切换项目、继续会话。上个任务还在跑，也能提前安排下一步。
+- **[Dot（小点）](docs/usage/dot.md)** · 在微信里提问，开启「记住今天的小点消息」后还能选一条回复追问。实验功能，需配置云端。
+- **[主动通知](docs/usage/notifications.md)** · 构建失败、备份完成，让 Mac 上的脚本主动发微信提醒你。
+- **[图片、音频和视频](docs/usage/share.md)** · 在 Mac 上用命令行选好文件，手机确认后发到微信。
 
 ## 安装
 
 **v0.9.5 · Apple 芯片 Mac · macOS 13 及以上**
 
 1. 把 ChatGPT 安装到「应用程序」，登录 Codex。请使用内置 Codex 命令行工具的版本。
-2. 确认你的微信账号支持 ClawBot。
+2. 确认你的微信账号支持 **ClawBot**。绑定二维码由 Mac 上的 wx2gpt 提供。
 3. 安装 Apple 命令行工具（`xcode-select --install`）和 [Rust 1.88+](https://rustup.rs/)。
 
 在终端运行以下命令。wx2gpt 自动打开后，就可以关掉终端了。
@@ -50,12 +57,12 @@ git clone https://github.com/Wzhipeng/wx2gpt.git && cd wx2gpt && ./install.sh
 ## 常见问题
 
 - **能看到我的其他微信聊天吗？** 不能。机器人只处理你单独发给它的文字消息。
-- **关掉窗口还能用吗？** 可以。wx2gpt 会留在菜单栏，按 ⌘Q 可退出。
+- **锁屏、熄屏后还能用吗？** 可以。Mac 需保持联网且不休眠。关闭窗口后 wx2gpt 仍在菜单栏运行，按 ⌘Q 可退出。
 - **微信没回复怎么办？** 确认 Mac 上显示「已连接」，且没有其他程序在使用同一个机器人。单独发 `菜单` 试试，不要引用旧消息。
 - **怎么更新？** 退出 wx2gpt，在项目目录运行 `git pull --ff-only && ./install.sh`。安装遇到问题，运行 `./install.sh --check` 检查环境。
 
-[桌面版指南](docs/usage/desktop.md) · [微信指令](docs/usage/commands.md) · [用脚本推送告警](docs/usage/notifications.md) · [接入 Dot（实验性，需配置云端）](docs/usage/dot.md) · [安全说明](docs/security.md)
+[桌面版指南](docs/usage/desktop.md) · [微信指令](docs/usage/commands.md) · [安全说明](docs/security.md)
 
-[构建](README.md#build) · [命令行](docs/usage/cli.md) · [分享文件](docs/usage/share.md) · [代码结构](docs/architecture.md) · [发布指南](docs/usage/distribution.md) · [私下报告安全问题](SECURITY.md)
+[构建](README.md#build) · [命令行](docs/usage/cli.md) · [代码结构](docs/architecture.md) · [发布指南](docs/usage/distribution.md) · [私下报告安全问题](SECURITY.md)
 
 源码已公开，暂未授予开源许可。
