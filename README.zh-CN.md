@@ -6,7 +6,7 @@
 
 ## 安装
 
-**v0.9.4 · Apple 芯片 Mac · macOS 13 及以上**。先将 ChatGPT 安装到「应用程序」并登录 Codex。ChatGPT 版本须内置 Codex 命令行工具，部分版本可能要求更高的 macOS。微信账号需支持 ClawBot。
+**v0.9.5 · Apple 芯片 Mac · macOS 13 及以上**。先将 ChatGPT 安装到「应用程序」并登录 Codex。ChatGPT 版本须内置 Codex 命令行工具，部分版本可能要求更高的 macOS。微信账号需支持 ClawBot。
 
 从源码安装前，准备好 Apple 命令行工具（`xcode-select --install`）和 [Rust 1.88 及以上](https://rustup.rs/)。然后运行
 

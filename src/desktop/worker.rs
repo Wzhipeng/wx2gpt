@@ -191,11 +191,11 @@ pub fn worker_main() -> Result<(), String> {
             }
         }
         // Local notifications: the socket follows the worker; each request
-        // rechecks the saved opt-in for exactly the account this worker uses.
+        // rechecks the saved opt-in for exactly the binding of this start.
+        let binding = profile.binding.clone().ok_or("not paired")?;
         setup.notify = Some(Arc::new(crate::desktop::NotifyGate {
             store: desktop.clone(),
-            bot: setup.account.bot.clone(),
-            owner: setup.account.owner.clone(),
+            binding,
         }));
         gateway::run_setup(setup)
     }

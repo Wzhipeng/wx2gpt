@@ -9,21 +9,21 @@ use crate::notify::{Gate, Policy};
 
 use super::{BindingMeta, Profile, ProfileStore, DEFAULT_ALIAS, SAFE_ALIAS};
 
-/// Rechecks the notification opt-in and limits before each notification.
+/// Rechecks the notification opt-in and limits before each check and
+/// send, for exactly the binding the worker started with, like
+/// [`DesktopAccess`]: a re-pair by the same owner, a new server or a new
+/// default chat level turns it off for the old worker.
 pub struct NotifyGate {
     pub store: ProfileStore,
-    pub bot: String,
-    pub owner: String,
+    pub binding: BindingMeta,
 }
 
 impl Gate for NotifyGate {
     fn policy(&self) -> Option<Policy> {
-        self.store
-            .notify_policy(&self.bot, &self.owner)
-            .map(|p| Policy {
-                hourly_cap: p.hourly_cap,
-                quiet: p.quiet,
-            })
+        self.store.notify_policy(&self.binding).map(|p| Policy {
+            hourly_cap: p.hourly_cap,
+            quiet: p.quiet,
+        })
     }
 }
 
@@ -89,7 +89,7 @@ impl Access for DesktopAccess {
     }
 
     fn pause(&self) -> Result<(), &'static str> {
-        self.store.pause_for(&self.binding.bot, &self.binding.owner)
+        self.store.pause_for(&self.binding)
     }
 
     fn paused(&self) -> bool {

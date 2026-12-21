@@ -547,7 +547,7 @@ impl Controller {
             .binding
             .as_ref()
             .ok_or("the pairing changed")
-            .and_then(|b| self.core().desktop.pause_now(&b.bot, &b.owner));
+            .and_then(|b| self.core().desktop.pause_now(b));
         self.core_mut().notice = Some(
             if saved.is_ok() {
                 "Paused from WeChat. Check the settings, then resume."

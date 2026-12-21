@@ -92,9 +92,10 @@ The following controls reduce risk. Review each grant before enabling it.
   wait at most 20 seconds, with every page given only the time left. A check
   that runs out of time fails closed; a search or list that runs out says it
   is incomplete. Codex task durations are not limited by this.
-- `暂停` from the phone is saved under the settings lock, for exactly this
-  pairing, before the phone is told it worked; only then does it hold in
-  memory as well as on disk. Until **Resume forwarding** is clicked on the
+- `暂停` from the phone is saved under the settings lock, for exactly the
+  pairing the worker started with (checked after any wait for the lock, so
+  an older worker never pauses a newer pairing), before the phone is told
+  it worked; only then does it hold in memory as well as on disk. Until **Resume forwarding** is clicked on the
   Mac, no new request, Dot message or result body is sent; running tasks
   report only their state. Reconnects, restarts and crashes keep it. If it
   cannot be saved, the pause still holds in memory, the phone is told, the
@@ -123,12 +124,16 @@ to the single paired owner with `wx2gpt notify --stdin`.
   identifier is refused rather than redacted. This is best effort and cannot
   guarantee that nothing sensitive is sent.
 - **Rechecked**: the worker filters again and rechecks the saved switch and
-  the paired bot and owner before every send, so turning it off, forgetting or
-  re-pairing takes effect for the next request.
+  that the pairing is exactly the one the worker started with (bot, owner,
+  pairing time, server and default chat level) before every check and send,
+  so turning it off, forgetting or re-pairing, even by the same owner,
+  takes effect for the next request. Policy and quiet-hour changes apply
+  live.
 - **At most once**: duplicates within 10 minutes, sends within 15 s of the
-  previous one and more than 10 per hour are suppressed. Each text is sent at
-  most once, never retried, and an unclear result is reported as unknown
-  (exit 6). These messages carry no reply context; the server accepting one
+  previous one and sends over the hourly cap (10 by default, 1–20) are
+  suppressed. These limits are kept in memory by each running worker. Each
+  submission is sent at most once, never retried, and an unclear result is
+  reported as unknown (exit 6). These messages carry no reply context; the server accepting one
   does not prove it was shown.
 - **No traces**: output, logs and process arguments never contain the body.
   Bodies are never stored; the limiter keeps only hashes in memory.

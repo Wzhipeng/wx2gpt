@@ -498,25 +498,23 @@ impl ProfileStore {
         })
     }
 
-    /// A pause from the phone of exactly this pairing, saved before the
-    /// phone is told it worked. Another pairing is never paused (or
-    /// resumed) by an older worker.
-    pub fn pause_for(&self, bot: &str, owner: &str) -> Result<(), &'static str> {
-        self.pause_within(LOCK_WAIT, bot, owner)
+    /// A pause from the phone of exactly the pairing a worker started
+    /// with (`binding` as saved then), saved before the phone is told it
+    /// worked. Another pairing, including a re-pair by the same owner, is
+    /// never paused (or resumed) by an older worker; this is checked under
+    /// the settings lock, after any wait for it.
+    pub fn pause_for(&self, binding: &BindingMeta) -> Result<(), &'static str> {
+        self.pause_within(LOCK_WAIT, binding)
     }
 
     /// `pause_for` that gives up quickly, for the app's main thread.
-    pub fn pause_now(&self, bot: &str, owner: &str) -> Result<(), &'static str> {
-        self.pause_within(QUICK_WAIT, bot, owner)
+    pub fn pause_now(&self, binding: &BindingMeta) -> Result<(), &'static str> {
+        self.pause_within(QUICK_WAIT, binding)
     }
 
-    fn pause_within(&self, wait: Duration, bot: &str, owner: &str) -> Result<(), &'static str> {
+    fn pause_within(&self, wait: Duration, binding: &BindingMeta) -> Result<(), &'static str> {
         self.update_within(wait, |meta| {
-            let ours = meta
-                .binding
-                .as_ref()
-                .is_some_and(|b| b.bot == bot && b.owner == owner);
-            if !ours {
+            if meta.binding.as_ref() != Some(binding) {
                 return Err("the pairing changed");
             }
             meta.dispatch_paused = true;
@@ -553,14 +551,11 @@ impl ProfileStore {
         })
     }
 
-    /// The saved limits, only while notifications are on for exactly this
-    /// bot and owner.
-    pub fn notify_policy(&self, bot: &str, owner: &str) -> Option<NotifyPolicy> {
+    /// The saved limits, only while notifications are on and the binding
+    /// is exactly `binding`, the one a worker started with. One read.
+    pub fn notify_policy(&self, binding: &BindingMeta) -> Option<NotifyPolicy> {
         let meta = self.load().ok()?;
-        let paired = meta
-            .binding
-            .as_ref()
-            .is_some_and(|b| b.bot == bot && b.owner == owner);
+        let paired = meta.binding.as_ref() == Some(binding);
         (meta.notifications && paired).then_some(meta.notify_policy)
     }
 

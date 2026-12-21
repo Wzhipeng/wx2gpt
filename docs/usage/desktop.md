@@ -14,13 +14,14 @@ a time.
 - The window can be resized from any edge or corner and zoomed with the green
   button (minimum 660 × 510 pt), never full screen. It opens at 72 % of the
   screen's usable width and 76 % of its height (for example 1480 × 980 pt
-  on a 14" MacBook Pro), at most 1920 × 1200 pt, and at least
-  1120 × 780 pt where that stays under 92 % of the screen. The first 0.9.4
-  start enlarges a smaller window saved by an earlier version once, on the
-  display it was on, keeping any side that was already larger; after that
-  your size and position are restored, also a deliberately compact one, and
-  moved back on screen if a display was removed. The final size is saved
-  when a resize ends, when the window closes and on quit. Lists show more rows and longer names when there is
+  with a usable area of 2056 × 1290 pt), at most 1920 × 1200 pt, and at
+  least 1120 × 780 pt where that stays under 92 % of the screen. When
+  updating from 0.9.3 or earlier, a smaller saved window is enlarged once,
+  on the display it was on, keeping any side that was already larger. A
+  size saved by 0.9.4 or later, including a deliberately compact one, is
+  restored as is. Windows are moved back on screen if a display was
+  removed. The final size is saved when a resize ends, when the window
+  closes and on quit. Lists show more rows and longer names when there is
   room.
 - The interface starts in Simplified Chinese. Use the language button at the
   bottom of the sidebar (**English** / **简体中文**). This preference is saved in

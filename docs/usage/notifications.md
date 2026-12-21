@@ -101,7 +101,9 @@ state on the first line, a blank line, then the text.
   send summaries you would be comfortable reading on your phone. `--dry-run`
   and the worker apply exactly the same checks.
 - The worker checks the text again, then rechecks the saved switch and that
-  the pairing is still the same bot and owner, then applies the duplicate and
+  the pairing is exactly the one the worker started with (bot, owner,
+  pairing time, server and default chat level; a re-pair by the same owner
+  counts as a change), then applies the duplicate and
   rate limits, then sends once without a reply context. Sends are never
   retried. Delivery without a recent chat is not guaranteed by the server.
 - Repeats of the same text within 10 minutes are not sent; the next time it

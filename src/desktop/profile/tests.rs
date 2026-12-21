@@ -328,7 +328,9 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
         .unwrap();
     let before = store.load().unwrap();
     assert!(!before.notifications, "off after a new pairing");
-    assert!(store.notify_policy("e-im-bot", "owner").is_none());
+    assert!(store
+        .notify_policy(&binding_as(&store, "e-im-bot", "owner"))
+        .is_none());
     store.set_notifications(true).unwrap();
     let on = store.load().unwrap();
     assert!(on.notifications);
@@ -336,9 +338,15 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
         before.same_access(&on),
         "no restart: the worker rechecks it live"
     );
-    assert!(store.notify_policy("e-im-bot", "owner").is_some());
-    assert!(store.notify_policy("e-im-bot", "other").is_none());
-    assert!(store.notify_policy("x-im-bot", "owner").is_none());
+    assert!(store
+        .notify_policy(&binding_as(&store, "e-im-bot", "owner"))
+        .is_some());
+    assert!(store
+        .notify_policy(&binding_as(&store, "e-im-bot", "other"))
+        .is_none());
+    assert!(store
+        .notify_policy(&binding_as(&store, "x-im-bot", "owner"))
+        .is_none());
     // Old profiles without the field stay off.
     let raw = private_fs::read_private(&t.0.join(META_NAME), 1 << 20).unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
@@ -349,7 +357,9 @@ fn notifications_are_opt_in_owner_bound_and_reset_on_pairing() {
     store.set_notifications(true).unwrap();
     store.forget(&secrets).unwrap();
     assert!(!store.load().unwrap().notifications);
-    assert!(store.notify_policy("e-im-bot", "owner").is_none());
+    assert!(store
+        .notify_policy(&binding_as(&store, "e-im-bot", "owner"))
+        .is_none());
     store
         .save_binding(
             &secrets,
@@ -408,6 +418,24 @@ fn worker_start_uses_one_snapshot_and_fails_on_changed_access() {
 }
 
 const WEB: &str = "11111111-1111-4111-8111-111111111111";
+
+/// The saved binding with another bot and owner (or a made-up one when
+/// unpaired), as an older or foreign worker would hold it.
+fn binding_as(d: &ProfileStore, bot: &str, owner: &str) -> BindingMeta {
+    let saved = d.load().unwrap().binding;
+    BindingMeta {
+        bot: bot.into(),
+        owner: owner.into(),
+        ..saved.unwrap_or(BindingMeta {
+            bot: String::new(),
+            owner: String::new(),
+            paired_ms: 1,
+            base: None,
+            chat: None,
+            chat_since_ms: 0,
+        })
+    }
+}
 
 /// Access pinned to the binding saved now, as a worker starts with; another
 /// owner stands for an older or different pairing.
@@ -528,13 +556,19 @@ fn phone_preferences_are_saved_and_checked() {
     assert_eq!(setup.mac_label.as_deref(), Some("办公室"));
     assert!(setup.dispatch_paused);
     assert_eq!(
-        d.notify_policy("a-im-bot", "owner1"),
+        d.notify_policy(&binding_as(&d, "a-im-bot", "owner1")),
         None,
         "notifications are off"
     );
     d.set_notifications(true).unwrap();
-    assert_eq!(d.notify_policy("a-im-bot", "owner1"), Some(policy));
-    assert_eq!(d.notify_policy("a-im-bot", "someone-else"), None);
+    assert_eq!(
+        d.notify_policy(&binding_as(&d, "a-im-bot", "owner1")),
+        Some(policy)
+    );
+    assert_eq!(
+        d.notify_policy(&binding_as(&d, "a-im-bot", "someone-else")),
+        None
+    );
 }
 
 #[test]
@@ -921,4 +955,99 @@ fn a_re_pair_by_the_same_owner_never_passes_an_older_worker() {
         .unwrap();
     assert!(!old.bound(), "same bot and owner, new pairing");
     assert!(!old.granted(chat_ref(Some("mac"))));
+}
+
+#[test]
+fn notifications_and_pauses_stay_with_the_exact_pairing_a_worker_started_with() {
+    use crate::notify::Gate;
+    let (_t, d, s) = default_chat(ChatMode::ReadOnly, 5);
+    d.set_notifications(true).unwrap();
+    let started = d.load().unwrap().binding.unwrap();
+    let gate = NotifyGate {
+        store: d.clone(),
+        binding: started.clone(),
+    };
+    assert!(gate.allowed());
+    // Live changes to the policy and the opt-in still apply.
+    let quiet = NotifyPolicy {
+        hourly_cap: 2,
+        quiet: Some((0, 24 * 60 - 1)),
+    };
+    d.set_notify_policy(quiet).unwrap();
+    assert_eq!(gate.policy().map(|p| p.hourly_cap), Some(2));
+    d.set_notifications(false).unwrap();
+    assert!(!gate.allowed());
+    d.set_notifications(true).unwrap();
+    assert!(gate.allowed());
+
+    // Each part of the binding counts: the pairing time (a re-pair with the
+    // same bot and owner), the server, the default chat level and when it
+    // was chosen.
+    let changes: [fn(&mut BindingMeta); 4] = [
+        |b| b.paired_ms += 1,
+        |b| b.base = Some("https://idc-2.weixin.qq.com".into()),
+        |b| b.chat = Some(ChatMode::Mac),
+        |b| b.chat_since_ms += 1,
+    ];
+    for change in changes {
+        d.update(|m| {
+            change(m.binding.as_mut().unwrap());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!gate.allowed(), "notifications off for the old worker");
+        assert!(gate.policy().is_none());
+        assert!(d.pause_for(&started).is_err(), "no pause across pairings");
+        assert!(d.pause_now(&started).is_err());
+        assert!(!d.load().unwrap().dispatch_paused);
+        d.update(|m| {
+            m.binding = Some(started.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(gate.allowed());
+    }
+
+    // A real re-pair with the same bot and owner.
+    let old = access_for(&d, "owner1");
+    d.forget(&s).unwrap();
+    assert!(gate.policy().is_none(), "unpaired");
+    d.save_binding(&s, &confirmed("a-im-bot", "owner1"), ChatMode::ReadOnly, 9)
+        .unwrap();
+    d.set_notifications(true).unwrap();
+    assert!(!gate.allowed());
+    assert!(old.pause().is_err());
+    assert!(!d.load().unwrap().dispatch_paused);
+    // The new pairing's own worker pauses and notifies.
+    let fresh = d.load().unwrap().binding.unwrap();
+    assert!(NotifyGate {
+        store: d.clone(),
+        binding: fresh.clone()
+    }
+    .allowed());
+    d.pause_for(&fresh).unwrap();
+    assert!(d.load().unwrap().dispatch_paused);
+}
+
+#[test]
+fn a_pause_waiting_for_the_lock_rechecks_the_pairing_after_it() {
+    let (_t, d, _s) = default_chat(ChatMode::ReadOnly, 5);
+    let started = d.load().unwrap().binding.unwrap();
+    // Another writer holds the lock while the pairing is replaced.
+    let waiter = {
+        let d = d.clone();
+        let started = started.clone();
+        d.update(|m| {
+            let handle = std::thread::spawn({
+                let d = d.clone();
+                move || d.pause_for(&started)
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            m.binding.as_mut().unwrap().paired_ms += 1;
+            Ok(handle)
+        })
+        .unwrap()
+    };
+    assert_eq!(waiter.join().unwrap(), Err("the pairing changed"));
+    assert!(!d.load().unwrap().dispatch_paused);
 }
