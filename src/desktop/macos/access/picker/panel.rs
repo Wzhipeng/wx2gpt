@@ -3,8 +3,10 @@
 //! view-based table, so only the rows on screen exist as views, however long
 //! the inventory. Typing filters in memory; nothing is asked of Codex again.
 //!
-//! Review needs an entry the user picked under the current search; the
-//! caller still checks the options and shows the system confirmation.
+//! Review needs an entry the user picked under the current search. The
+//! caller checks the options and shows its review sheet over the picker;
+//! Back from that sheet returns here with the search, scroll position,
+//! choice and every option as they were.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -13,20 +15,20 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor,
-    NSControl, NSControlSize, NSControlTextEditingDelegate, NSImage, NSImageView, NSPanel,
-    NSPopUpButton, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate,
-    NSSegmentDistribution, NSSegmentSwitchTracking, NSSegmentedControl, NSTableColumn,
-    NSTableColumnResizingOptions, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewSelectionHighlightStyle, NSTableViewStyle, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSUserInterfaceItemIdentification, NSView, NSWindowStyleMask,
+    NSControl, NSControlTextEditingDelegate, NSImage, NSImageView, NSPanel, NSPopUpButton,
+    NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate, NSSegmentedControl,
+    NSTableColumn, NSTableColumnResizingOptions, NSTableView, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewSelectionHighlightStyle, NSTableViewStyle, NSTextField,
+    NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView, NSWindowStyleMask,
 };
-use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSSize, NSString};
+use objc2_foundation::{NSIndexSet, NSNotification, NSSize, NSString};
 
 use super::form::{default_duration, duration_title, Draft, DURATIONS, REPLY_TITLES};
 use super::model::{Choice, Model};
+use crate::desktop::macos::sheet::run_modal;
 use crate::desktop::macos::window::style::{self, Type};
 use crate::desktop::macos::window::widgets::{
-    label, surface, wrapping, Button, Fill, Kind, Surface,
+    inputs, label, surface, wrapping, Button, Fill, Kind, Surface,
 };
 use crate::desktop::macos::{localization, ns, tr, window::rect, Controller};
 
@@ -160,18 +162,6 @@ fn stop(mtm: MainThreadMarker, code: isize) {
     NSApplication::sharedApplication(mtm).stopModalWithCode(code);
 }
 
-fn count_text(shown: usize, total: usize) -> String {
-    match (shown, localization::english()) {
-        // The list itself explains an empty result.
-        (0, true) => format!("0 of {total}"),
-        (0, false) => format!("0 / {total} 项"),
-        (n, true) if n == total => format!("{total} available"),
-        (n, false) if n == total => format!("共 {total} 项"),
-        (n, true) => format!("Showing {n} of {total}"),
-        (n, false) => format!("显示 {n} / {total} 项"),
-    }
-}
-
 impl Picker {
     fn new(mtm: MainThreadMarker, choices: Vec<Choice>) -> Retained<Picker> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
@@ -214,13 +204,11 @@ impl Picker {
             2,
         );
 
-        let search =
-            NSSearchField::initWithFrame(mtm.alloc(), rect(MARGIN, top - 152., inner, 30.));
-        search.setControlSize(NSControlSize::Large);
-        let hint = ns(request.search);
-        search.setPlaceholderString(Some(&hint));
-        search.setAccessibilityLabel(Some(&hint));
-        search.setSendsWholeSearchString(false);
+        let search = inputs::search(
+            mtm,
+            rect(MARGIN, top - 152., inner, 30.),
+            tr(request.search),
+        );
         unsafe { search.setDelegate(Some(ProtocolObject::from_ref(self))) };
         root.addSubview(&search);
 
@@ -269,11 +257,17 @@ impl Picker {
             Type::Caption,
             p.body,
         );
-        let nickname = field(root, rect(MARGIN, 180., half, 26.), "e.g. 支付");
+        let nickname = field(
+            root,
+            rect(MARGIN, 180., half, 26.),
+            "e.g. Design",
+            "Nickname on the phone (optional)",
+        );
         let alias = field(
             root,
             rect(MARGIN + half + 16., 180., half, 26.),
             "Automatic",
+            "WeChat alias",
         );
 
         label(
@@ -290,31 +284,22 @@ impl Picker {
             Type::Caption,
             p.body,
         );
-        let duration = NSPopUpButton::initWithFrame_pullsDown(
-            mtm.alloc(),
+        let durations: Vec<String> = DURATIONS
+            .iter()
+            .map(|e| tr(duration_title(*e)).to_owned())
+            .collect();
+        let duration = inputs::dropdown(
+            mtm,
             rect(MARGIN - 3., 120., half + 6., 28.),
-            false,
+            &durations,
+            default_duration(),
+            tr("Access lasts"),
         );
-        for expiry in DURATIONS {
-            duration.addItemWithTitle(&ns(duration_title(expiry)));
-        }
-        duration.selectItemAtIndex(default_duration() as isize);
-        duration.setAccessibilityLabel(Some(&ns("Access lasts")));
         root.addSubview(&duration);
-        let titles: Vec<Retained<NSString>> = REPLY_TITLES.iter().map(|t| ns(t)).collect();
-        let reply = unsafe {
-            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-                &NSArray::from_retained_slice(&titles),
-                NSSegmentSwitchTracking::SelectOne,
-                None,
-                None,
-                mtm,
-            )
-        };
+        let titles: Vec<&str> = REPLY_TITLES.iter().map(|t| tr(t)).collect();
+        let reply = inputs::segments(mtm, &titles, tr("WeChat receives"));
         reply.setFrame(rect(MARGIN + half + 16., 121., half, 26.));
-        reply.setSegmentDistribution(NSSegmentDistribution::FillEqually);
         reply.setSelectedSegment(0);
-        reply.setAccessibilityLabel(Some(&ns("WeChat receives")));
         root.addSubview(&reply);
 
         wrapping(
@@ -511,10 +496,13 @@ impl Picker {
         let parts = self.parts();
         let model = self.ivars().model.borrow();
         let typed = parts.search.stringValue().to_string();
-        parts.count.setStringValue(&NSString::from_str(&count_text(
-            model.shown(),
-            model.total(),
-        )));
+        parts
+            .count
+            .setStringValue(&NSString::from_str(&localization::hits(
+                model.shown(),
+                model.total(),
+                !typed.trim().is_empty(),
+            )));
         parts.empty.setHidden(model.shown() > 0);
         parts.review.setEnabled(model.chosen_for(&typed).is_some());
         let hint = match model.chosen() {
@@ -584,28 +572,37 @@ fn select(table: &NSTableView, row: usize) {
     table.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false);
 }
 
-/// An editable field; the label above it names it even when it is filled.
+/// An editable field, spoken as the caption above it even when filled.
 fn field(
     view: &NSView,
     frame: objc2_foundation::NSRect,
     placeholder: &str,
+    name: &str,
 ) -> Retained<NSTextField> {
-    let field = NSTextField::new(view.mtm());
+    let field = inputs::text(view.mtm(), false, "", tr(placeholder), tr(name));
     field.setFrame(frame);
-    field.setControlSize(NSControlSize::Large);
-    field.setPlaceholderString(Some(&ns(placeholder)));
     view.addSubview(&field);
     field
 }
 
+/// What the review of a picked entry decided.
+pub(in crate::desktop::macos) enum Reviewed<T> {
+    /// Confirmed: the picker closes with this value.
+    Accept(T),
+    /// Back to the picker, everything as it was.
+    Back,
+    /// The options cannot be used; the reason shows in the picker.
+    Refuse(&'static str),
+}
+
 impl Controller {
-    /// Shows a picker until the user cancels or `accept` takes the chosen
-    /// entry and the filled-in options. `accept` explains a refusal inline,
-    /// and the user can correct it without losing the search.
+    /// Shows a picker until the user cancels or `review` accepts the chosen
+    /// entry and the filled-in options. `review` shows its sheet over the
+    /// picker; a refusal or Back keeps the search, choice and options.
     pub(in crate::desktop::macos) fn pick<T>(
         &self,
         mut request: Request,
-        accept: impl Fn(usize, &Draft) -> Result<T, &'static str>,
+        mut review: impl FnMut(usize, &Draft) -> Reviewed<T>,
     ) -> Option<(usize, T)> {
         let mtm = self.mtm();
         let app = NSApplication::sharedApplication(mtm);
@@ -622,6 +619,9 @@ impl Controller {
             false,
         );
         unsafe { panel.setReleasedWhenClosed(false) };
+        // Modal: it stays visible while the app is in the background, so a
+        // result that arrives then never waits on a hidden window.
+        panel.setHidesOnDeactivate(false);
         panel.setTitlebarAppearsTransparent(true);
         panel.setTitle(&ns(request.title));
         panel.setTitleVisibility(objc2_app_kit::NSWindowTitleVisibility::Hidden);
@@ -637,20 +637,19 @@ impl Controller {
         panel.makeFirstResponder(Some(search));
 
         self.ivars().in_modal.set(true);
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
         let mut accepted = None;
-        while app.runModalForWindow(&panel) == REVIEW {
+        while run_modal(&app, &panel) == REVIEW {
             let Some(index) = picker.current() else {
                 picker.show_error("Choose one entry from the list.");
                 continue;
             };
-            match accept(index, &picker.draft()) {
-                Ok(value) => {
+            match review(index, &picker.draft()) {
+                Reviewed::Accept(value) => {
                     accepted = Some((index, value));
                     break;
                 }
-                Err(why) => picker.show_error(why),
+                Reviewed::Back => panel.makeKeyAndOrderFront(None),
+                Reviewed::Refuse(why) => picker.show_error(why),
             }
         }
         panel.orderOut(None);

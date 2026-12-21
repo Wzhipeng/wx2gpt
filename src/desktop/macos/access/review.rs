@@ -15,8 +15,11 @@ use crate::desktop;
 use crate::platform::lock;
 use crate::redaction;
 
-use super::grant_options::{ends_note, id_tail};
+use super::grant_options::ends_note;
 use super::projects::{account, Conversation, Inventory, InventoryResult, InventorySlot, Wanted};
+use super::sheets;
+use crate::desktop::macos::localization::say;
+use crate::desktop::macos::sheet::Tone;
 use crate::desktop::macos::{tr, Controller};
 
 /// Reads one granted chat again: same id and folder, still a standalone
@@ -127,37 +130,25 @@ impl Controller {
             .iter()
             .find(|c| c.id == grant.thread_id && c.cwd == grant.cwd)
         else {
-            self.alert(
-                "This chat cannot be used",
-                "Codex no longer lists it as a local chat that accepts input. Revoke the grant, or add the chat again once Codex lists it.",
-                false,
+            self.inform(
+                Tone::Warning,
+                say("This chat cannot be used again", "此会话无法重新启用"),
+                say(
+                    "Codex no longer lists it as a local chat that accepts input.",
+                    "Codex 不再将它列为可接收输入的本地会话。",
+                ),
+                say(
+                    "The grant stays unused. Remove it, or add the chat again once Codex lists it.",
+                    "此授权仍不会被使用。你可以移除它，或在 Codex 重新列出该会话后再次添加。",
+                ),
             );
             return;
         };
-        let mode = if grant.allow_text_reply {
-            "Filtered text replies"
-        } else {
-            "Status only"
-        };
         let lasts = ends_note(grant.expires_ms).unwrap_or_else(|| tr("Never expires").to_owned());
-        let mut details = format!(
-            "{}  ({})\n{}\n\n/use {}  ·  {}\n{} {lasts}",
-            chat.name,
-            id_tail(&chat.id),
-            redaction::terminal_safe(&chat.cwd, 260),
-            grant.alias,
-            tr(mode),
-            tr("Access lasts:"),
+        self.change_access(
+            before,
+            sheets::review_grant(&chat.name, &grant, &lasts),
+            |store| store.confirm_grant(&grant, account),
         );
-        if let Some(label) = &grant.label {
-            details.push_str(&format!("\n{} {label}", tr("Nickname")));
-        }
-        details.push_str("\n\n");
-        details.push_str(tr("This grant was saved by an earlier version. Confirming ties it to the Codex account signed in now; its nickname, reply mode and end stay the same."));
-        details.push_str("\n\n");
-        details.push_str(tr("Messages from your WeChat account will run with this conversation’s full Codex permissions, including any tools and file writes. Status-only mode still runs the task."));
-        self.change_access(before, "Use this chat again?", &details, |store| {
-            store.confirm_grant(&grant, account)
-        });
     }
 }

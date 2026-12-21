@@ -133,7 +133,7 @@ printf 'service=payments\nseverity=error\ncode=E5003\ncount=12\n' |
 
 ## Quiet hours and the hourly limit
 
-**Settings → Notification limits → Change…** sets both. Quiet hours are off
+**Settings → Notification limits → Edit** sets both, with a labeled menu for each. Quiet hours are off
 by default; choose 22:00–07:00, 23:00–08:00 or 21:00–09:00. During quiet
 hours only `--kind alert` is sent; other kinds exit with 5 and are not
 queued for later. If the Mac clock cannot be read, quiet hours count as

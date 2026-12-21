@@ -15,7 +15,10 @@ use crate::gateway::config;
 use crate::redaction;
 
 use super::grant_options::id_tail;
-use super::picker::{Choice, Request, Terms};
+use super::picker::{Choice, Request, Reviewed, Terms};
+use super::{impact, sheets};
+use crate::desktop::macos::localization::{english, say};
+use crate::desktop::macos::sheet::{Answer, Intent, Sheet, Tone};
 use crate::desktop::macos::{tr, Controller};
 
 /// Projects with more conversations are shown as "200+".
@@ -109,11 +112,7 @@ fn project_choices(projects: &[ProjectChoice], profile: &Profile) -> Vec<Choice>
         .iter()
         .map(|p| {
             let folder = folder_name(&p.root);
-            let mut context = format!(
-                "{folder}  ·  {} {}",
-                count_label(p.conversations),
-                tr("conversations")
-            );
+            let mut context = format!("{folder}  ·  {}", chats_label(p.conversations));
             if projects.iter().filter(|q| q.name == p.name).count() > 1 {
                 context.push_str(&format!("  ·  {}", id_tail(&p.id)));
             }
@@ -127,11 +126,42 @@ fn project_choices(projects: &[ProjectChoice], profile: &Profile) -> Vec<Choice>
         .collect()
 }
 
+/// What the share review shows about one project.
+fn project_review<'a>(choice: &'a ProjectChoice, before: &Profile) -> sheets::ProjectReview<'a> {
+    sheets::ProjectReview {
+        name: &choice.name,
+        id: &choice.id,
+        root: &choice.root,
+        count: count_label(choice.conversations),
+        // Grants waiting for a review are listed too: a status-only one
+        // still keeps its chat at status only inside the project.
+        overlapping: before
+            .overlapping_grants(&choice.root)
+            .into_iter()
+            .map(impact::Line::grant)
+            .collect(),
+    }
+}
+
 fn count_label(n: Option<usize>) -> String {
     match n {
         None => "?".to_owned(),
         Some(n) if n >= COUNT_CAP => format!("{COUNT_CAP}+"),
         Some(n) => n.to_string(),
+    }
+}
+
+fn chats_label(n: Option<usize>) -> String {
+    chats_text(n, english())
+}
+
+/// "1 chat", "3 chats", "200+ chats"; "3 个会话" in Chinese.
+fn chats_text(n: Option<usize>, english: bool) -> String {
+    let count = count_label(n);
+    match (english, n) {
+        (false, _) => format!("{count} 个会话"),
+        (true, Some(1)) => "1 chat".to_owned(),
+        (true, _) => format!("{count} chats"),
     }
 }
 
@@ -145,10 +175,14 @@ impl Controller {
             return;
         }
         if profile.active_project_grants().len() >= desktop::MAX_PROJECT_GRANTS {
-            self.alert(
-                "Project limit reached",
-                "Revoke one of the 8 projects to add another.",
-                false,
+            self.inform(
+                Tone::Info,
+                say("All 8 project shares are in use", "8 个项目共享已用完"),
+                say(
+                    "Stop sharing a project on the Conversations page to share another.",
+                    "请先在「会话」页面停止共享一个项目，再共享新的。",
+                ),
+                "",
             );
             return;
         }
@@ -184,7 +218,12 @@ impl Controller {
         let mut catalog = match result {
             Ok(c) => c,
             Err(e) => {
-                self.alert("Could not load projects", e, false);
+                if self.codex_unreadable(
+                    say("Could not read Codex projects", "无法读取 Codex 项目"),
+                    e,
+                ) {
+                    self.begin_project_grant();
+                }
                 return;
             }
         };
@@ -195,10 +234,17 @@ impl Controller {
                 .any(|g| g.project_id == p.id || g.root == p.root)
         });
         if catalog.projects.is_empty() {
-            self.alert(
-                "No projects to add",
-                "Only Codex projects with exactly one local folder that does not overlap another project can be shared. Already granted projects are hidden.",
-                false,
+            self.inform(
+                Tone::Info,
+                say("No projects to share", "没有可共享的项目"),
+                say(
+                    "A project needs one local folder that overlaps no other.",
+                    "项目需只有一个本地目录，且不与其他项目重叠。",
+                ),
+                say(
+                    "Projects already shared are not listed.",
+                    "已共享的项目不会列出。",
+                ),
             );
             return;
         }
@@ -207,57 +253,42 @@ impl Controller {
 
     fn project_dialog(&self, catalog: ProjectCatalog, before: &Profile) {
         let mut intro =
-            tr("WeChat can open, continue and start chats in this project, including chats created later.").to_owned();
+            tr("Includes current and future chats. WeChat can start new ones.").to_owned();
         if catalog.skipped > 0 {
             intro.push_str(&format!(
                 " {} {}",
                 catalog.skipped,
-                tr("projects are not offered because they have several, remote, moved or overlapping folders.")
+                tr("projects hidden: several, remote, moved or overlapping folders.")
             ));
         }
         let request = Request {
             title: "Share a project",
             intro,
             search: "Search by project or folder name",
-            note: "Includes FUTURE chats in this folder, each with its own tools and write permissions. Status only still runs the task.",
+            note: "Includes future chats, each with its own permissions. Status only still runs tasks.",
             choices: project_choices(&catalog.projects, before),
         };
         let projects = &catalog.projects;
         let taken = before.taken_aliases();
         let picked = self.pick(request, |i, draft| {
-            Terms::read(draft, &before.available_alias(&projects[i].name), &taken)
+            let terms = match Terms::read(draft, &before.available_alias(&projects[i].name), &taken)
+            {
+                Ok(terms) => terms,
+                Err(why) => return Reviewed::Refuse(why),
+            };
+            match self.review_sheet(sheets::share_project(
+                &project_review(&projects[i], before),
+                &terms,
+            )) {
+                Answer::Primary => Reviewed::Accept(terms),
+                _ => Reviewed::Back,
+            }
         });
         let Some((index, terms)) = picked else {
             return;
         };
         let choice = &projects[index];
-        let mut description = format!(
-            "{}  ({})\n{}\n{} {}\n\n{}\n\n{}\n\n{}",
-            choice.name,
-            id_tail(&choice.id),
-            redaction::terminal_safe(&choice.root, 260),
-            count_label(choice.conversations),
-            tr("current conversations"),
-            terms.summary(),
-            tr("FUTURE conversations in this folder will be reachable too. Every conversation keeps its full Codex permissions, including any tools and file writes. Status-only mode still runs the task."),
-            tr("WeChat can also create new read-only conversations here and rename conversations after a confirmation."),
-        );
-        let overlapping = before.overlapping_grants(&choice.root);
-        if !overlapping.is_empty() {
-            description.push_str("\n\n");
-            description.push_str(tr(
-                "Individually shared conversations in this folder keep their own reply mode:",
-            ));
-            for g in overlapping {
-                let mode = if g.allow_text_reply {
-                    "Filtered replies"
-                } else {
-                    "Status only"
-                };
-                description.push_str(&format!("\n/use {}  ·  {}", g.alias, tr(mode)));
-            }
-        }
-        self.change_access(before, "Share this project?", &description, |store| {
+        self.apply_access(before, |store| {
             let project = NewProject {
                 id: &choice.id,
                 root: &choice.root,
@@ -268,23 +299,39 @@ impl Controller {
         });
     }
 
-    /// Phone replies in English or Chinese. A running worker reconnects to apply it.
+    /// Phone replies in English or Chinese. Only a running connection
+    /// needs a reconnect, so only then is there anything to confirm.
     pub(in crate::desktop::macos) fn toggle_phone_english(&self) {
         let before = self.meta();
+        let english = !before.phone_english;
         let running = self.worker_running();
-        if running
-            && !self.alert(
-                "Change the WeChat reply language?",
-                "Continuing reconnects WeChat, clears /use and may interrupt pending replies.",
-                true,
-            )
-        {
-            return;
-        }
         if running {
+            let language = if english { "English" } else { "简体中文" };
+            let sheet = Sheet::new(sheets::fill(
+                say("Reply on WeChat in {}?", "微信回复改为{}？"),
+                language,
+            ))
+            .subtitle(say(
+                "Only WeChat replies change. This window keeps its own language.",
+                "只更改微信中的回复语言，此窗口的语言不变。",
+            ))
+            .callout(
+                Tone::Warning,
+                say("WeChat reconnects", "微信将重新连接"),
+                sheets::reconnect_note(),
+            )
+            .safe(say("Cancel", "取消"))
+            .primary(
+                say("Switch and Reconnect", "切换并重新连接"),
+                Intent::Confirm,
+            );
+            if self.show(sheet) != Answer::Primary {
+                self.refresh_menu(true);
+                return;
+            }
             self.stop_worker();
         }
-        let result = self.core().desktop.set_phone_english(!before.phone_english);
+        let result = self.core().desktop.set_phone_english(english);
         self.report(result);
         if running {
             self.start_worker();
@@ -300,45 +347,23 @@ impl Controller {
             .find(|g| g.alias == alias)
             .cloned()
         else {
-            self.alert(
-                "Access changed",
-                "Review the current settings and try again.",
-                false,
-            );
+            self.access_changed();
             return;
         };
-        let mut details = format!(
-            "{} · {}\n/use {}\n\n{}",
-            grant.name,
-            redaction::terminal_safe(&grant.root, 260),
-            grant.alias,
-            tr("WeChat will lose access to this project's conversations. Tasks already submitted to Codex can still run.")
-        );
-        let surviving = before.overlapping_grants(&grant.root);
-        if !surviving.is_empty() {
-            details.push_str("\n\n");
-            details.push_str(tr(
-                "These individually shared conversations in the same folder stay reachable:",
-            ));
-            for g in surviving {
-                details.push_str(&format!("\n/use {}", g.alias));
-            }
-        }
-        details.push_str(&crate::desktop::macos::access::projects::remaining_access(
-            &before,
-            None,
-            Some(alias),
-        ));
+        let impact = impact::project_revoke(&before, &grant);
+        let left = impact::remaining(&before, None, Some(alias));
         let alias = grant.alias.clone();
-        self.change_access(&before, "Revoke project access?", &details, |store| {
-            store.revoke_project_grant(&alias)
-        });
+        self.change_access(
+            &before,
+            sheets::revoke_project(&grant, &impact, &left),
+            |store| store.revoke_project_grant(&alias),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{count_label, project_choices, Profile, ProjectChoice};
+    use super::{chats_text, count_label, project_choices, Profile, ProjectChoice};
 
     #[test]
     fn duplicate_project_names_stay_distinct() {
@@ -375,5 +400,9 @@ mod tests {
         assert_eq!(count_label(Some(3)), "3");
         assert_eq!(count_label(Some(200)), "200+");
         assert_eq!(count_label(None), "?");
+        assert_eq!(chats_text(Some(1), true), "1 chat");
+        assert_eq!(chats_text(Some(2), true), "2 chats");
+        assert_eq!(chats_text(None, true), "? chats");
+        assert_eq!(chats_text(Some(1), false), "1 个会话");
     }
 }

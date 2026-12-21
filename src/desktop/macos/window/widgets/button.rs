@@ -36,6 +36,8 @@ pub enum Kind {
     Nav(bool),
     /// A bordered action that removes something: forget pairing.
     Danger,
+    /// The filled red confirmation of a removal in a sheet.
+    Destructive,
     /// A settings value that opens an editor: text, then a chevron.
     Value,
 }
@@ -130,6 +132,20 @@ fn look(kind: Kind, p: &Palette, hover: bool, pressed: bool) -> Look {
             )),
             border: Some(p.border),
             content: p.danger,
+        },
+        Kind::Destructive => Look {
+            fill: Some((
+                if pressed {
+                    p.destructive_pressed
+                } else if hover {
+                    p.destructive_hover
+                } else {
+                    p.destructive
+                },
+                1.,
+            )),
+            border: None,
+            content: p.on_action,
         },
         Kind::Value => Look {
             fill: wash(p.tint),
@@ -268,6 +284,22 @@ impl Button {
             this.setAction(Some(action));
         }
         this
+    }
+
+    /// Swaps the icon, for a disclosure that opens and closes.
+    pub fn set_symbol(&self, symbol: Option<&'static str>) {
+        *self.ivars().symbol.borrow_mut() = symbol;
+        self.redraw();
+    }
+
+    /// The width the title and icon need, without padding.
+    pub fn content_width(&self) -> f64 {
+        let title = self.title().to_string();
+        let font = NSFont::systemFontOfSize_weight(13., 0.3);
+        let black = style::color(Rgb(0, 0, 0));
+        let text = (!title.is_empty()).then(|| draw::styled(&title, &font, &black).size().width);
+        let icon = self.ivars().symbol.borrow().map(|_| 21.);
+        text.unwrap_or(0.) + icon.unwrap_or(0.)
     }
 
     fn redraw(&self) {

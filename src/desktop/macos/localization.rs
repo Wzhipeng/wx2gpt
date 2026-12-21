@@ -20,6 +20,27 @@ pub(super) fn switch_title() -> &'static str {
     }
 }
 
+/// Text written in both languages where it is used. Sheets keep each pair
+/// together instead of adding to the lookup table below.
+pub(in crate::desktop::macos) fn say<'a>(english_text: &'a str, chinese_text: &'a str) -> &'a str {
+    if english() {
+        english_text
+    } else {
+        chinese_text
+    }
+}
+
+/// A list count: "Found 1 of 15" while searching, so hits are never read
+/// as the total; otherwise "15 available".
+pub(in crate::desktop::macos) fn hits(shown: usize, total: usize, searching: bool) -> String {
+    match (searching, english()) {
+        (false, true) => format!("{total} available"),
+        (false, false) => format!("共 {total} 条"),
+        (true, true) => format!("Found {shown} of {total}"),
+        (true, false) => format!("找到 {shown} 条 / 共 {total} 条"),
+    }
+}
+
 pub(super) fn ns(text: &str) -> Retained<NSString> {
     NSString::from_str(tr(text))
 }
@@ -39,9 +60,9 @@ fn chinese(text: &str) -> &str {
         "Keychain unavailable" => "无法读取钥匙串",
         "Connection locked" => "连接被锁定",
         "Folder unavailable" => "项目目录不可用",
-        "Unlock your login keychain and retry. If the token was removed, pair again in Settings." => "请解锁登录钥匙串并重试。如已删除微信凭据，请在设置中解除绑定后重新扫码。",
+        "Unlock the login keychain and retry, or pair again." => "请解锁登录钥匙串后重试，或重新绑定。",
         "Quit any other gateway using this bot and check the desktop folder permissions." => "请退出占用此 Bot 的其他程序，并检查 ~/.wx2gpt/desktop 目录权限。",
-        "Restore the original project folder, or revoke its conversation here before restarting." => "请恢复原项目目录或在下方撤销对应会话的授权，然后重新连接。",
+        "Restore the project folder, or remove its chat, then reconnect." => "请恢复项目目录或移除该会话，然后重新连接。",
         "Cannot open wx2gpt" => "无法打开 wx2gpt",
         "Conversations" => "会话",
         "Settings" => "设置",
@@ -54,24 +75,25 @@ fn chinese(text: &str) -> &str {
         "Codex ready" => "Codex 已就绪",
         "Check this Mac" => "检查本机设置",
         "Check again" => "重新检查",
-        "Checking the local Codex account. No messages will be sent." => "正在检查本机的 Codex 登录状态，不会发送消息。",
+        "Checking Codex. Nothing is sent." => "正在检查 Codex，不会发送任何内容。",
         "Install an up-to-date ChatGPT app in Applications, then sign in to Codex." => "请将新版 ChatGPT 安装到「应用程序」，然后登录 Codex。",
         "Open ChatGPT on this Mac and sign in to Codex, then check again." => "在本机打开 ChatGPT，登录 Codex 后点击「重新检查」。",
         "Open or update ChatGPT, confirm Codex works and try again." => "请打开或更新 ChatGPT，确认 Codex 可用后重试。",
         "Test a reply in WeChat." => "发微信测试回复。",
         "Pair your own WeChat account" => "绑定你的微信",
-        "Scan with your phone. New conversations start with read-only access." => "用手机微信扫码，确认后即可开始只读聊天。",
+        "Scan with your phone. WeChat starts read-only." => "用手机扫码，初始只能只读聊天。",
         "No OpenClaw required. Credentials stay in macOS Keychain." => "无需安装 OpenClaw，微信凭据保存在系统钥匙串中。",
-        "Check the network. wx2gpt will reconnect automatically." => "请检查网络，wx2gpt 会自动重连。",
+        "Check the network. wx2gpt keeps retrying." => "请检查网络，wx2gpt 会自动重试。",
+        "Reconnect" => "重新连接",
         "Your binding expired. Forget it in Settings, then pair again." => "微信绑定已失效。请在设置中解除绑定，然后重新扫码。",
-        "Check Keychain, project folders and other bot connections. Then start again." => "请检查钥匙串权限、项目目录和其他 Bot 连接，然后重试。",
+        "Check Keychain, project folders and other bot connections, then choose Reconnect." => "请检查钥匙串权限、项目目录和其他 Bot 连接，然后点击「重新连接」。",
         "Waiting for WeChat. The first connection may take up to 45 seconds." => "正在等待微信响应，首次连接可能需要 45 秒。",
         "Send menu to ClawBot for the numbered menu, or /ask safe Reply OK to test." => "向 ClawBot 发送「菜单」打开编号菜单，或发送 /ask safe Reply OK 测试只读聊天。",
         "Send menu in WeChat to choose a chat. Click a command to copy a shortcut." => "在微信发送「菜单」选择会话。点击指令可复制快捷方式。",
         "Safe chat" => "只读聊天",
         "New QR code" => "刷新二维码",
         "Pair WeChat" => "绑定微信",
-        "WeChat is unreachable. Retrying with the same code. Check your network or request a new code." => "暂时无法连接微信，正在重试。请检查网络或刷新二维码。",
+        "WeChat is unreachable. Retrying; check the network." => "暂时连不上微信，正在重试，请检查网络。",
         "Edit" => "编辑",
         "Copy" => "拷贝",
         "Cut" => "剪切",
@@ -93,12 +115,8 @@ fn chinese(text: &str) -> &str {
         "Pair WeChat..." | "Pair WeChat…" => "绑定微信…",
         "Use Existing Bot…" => "复用已有 Bot…",
         "Use your existing WeChat bot?" => "复用本机已有的微信 Bot？",
-        "Stop the old gateway first. This copies the single local OpenClaw bot token into macOS Keychain. The original files stay on this Mac. No project permissions are copied. Only continue if this is your own account." =>
-            "请先停止旧网关。wx2gpt 会把本机唯一的 OpenClaw 微信凭据保存到系统钥匙串，保留原文件，不导入项目权限。请确认这是你自己的账号。",
-        "Could not use this bot" => "无法复用此 Bot",
         "another wx2gpt process is already consuming this WeChat binding" => "另一份 wx2gpt 正在使用该账号，请先停止旧连接。",
         "Projects" => "项目",
-        "Add Conversation" => "添加会话",
         "Loading…" => "正在加载…",
         "Filtered replies" | "Filtered text replies" | "text replies" => "过滤后返回文字",
         "Status only" | "status only" => "仅返回状态",
@@ -107,58 +125,26 @@ fn chinese(text: &str) -> &str {
         "Connect automatically when wx2gpt opens" => "启动 wx2gpt 时自动连接微信",
         "Keep Mac awake on power adapter" => "接通电源时保持 Mac 唤醒",
         "Quit wx2gpt" => "退出 wx2gpt",
-        "Grant this conversation?" => "允许微信访问这条会话？",
-        "Messages from your WeChat account will run with this conversation’s full Codex permissions, including any tools and file writes. Status-only mode still runs the task." =>
-            "微信发来的任务将沿用这条 Codex 会话的所有权限，包括已允许的工具和文件写入。选择「仅返回状态」仍会执行任务。",
-        "Continuing reconnects WeChat, clears /use and may interrupt pending replies." =>
-            "继续后将重新连接微信，清除 /use 选择，可能中断尚未返回的回复。",
-        "Revoke access?" => "撤销微信访问权限？",
-        "Conversation limit reached" => "会话数量已达上限",
-        "Revoke one of the 16 conversations to add another." => "最多授权 16 条会话，请先撤销一条。",
         "Could not load conversations" | "could not list Codex conversations" => "无法加载 Codex 会话",
-        "No conversations to add" => "没有可添加的会话",
-        "Open a local, non-archived conversation in Codex. Already granted conversations are hidden." =>
-            "请在 Codex 中打开一条未归档的本地会话。已授权的会话不会重复显示。",
-        "Access changed" => "权限已变更",
-        "Review the current settings and try again." => "请检查当前设置后重试。",
         "Review the current settings before starting." | "Access changed. Review settings before starting." => "权限有变，请核对后重新连接。",
-        "Could not update access" => "无法更新授权",
         "Codex is missing" | "Codex is unavailable" => "未找到可用的 Codex",
-        "Install ChatGPT in Applications and sign in to Codex before connecting." | "Install the ChatGPT desktop app in Applications and sign in to Codex. Then choose Pair WeChat from the WX menu." =>
-            "请在「应用程序」中安装兼容的 ChatGPT 桌面版并登录 Codex，再绑定微信。",
         "wx2gpt · Pair WeChat" => "wx2gpt · 绑定微信",
         "Contacting WeChat..." => "正在连接微信…",
-        "Scan this code with WeChat on your phone, then confirm there. The code expires in 5 minutes." =>
-            "用手机微信扫码并确认，二维码 5 分钟内有效。",
+        "Scan with WeChat, then confirm on the phone. Expires in 5 minutes." =>
+            "用微信扫码并在手机上确认，5 分钟内有效。",
         "Could not draw the QR code." => "无法显示二维码。",
         "Scanned. Confirm on your phone..." => "扫码成功，请在手机上确认…",
         "Checking the verification code..." => "正在校验验证码…",
         "This code expired. Select New QR code and scan again." => "二维码已过期。点击「刷新二维码」后重新扫码。",
         "Verification code" => "微信验证码",
-        "Enter the verification code shown in WeChat on your phone." => "请输入手机微信显示的验证码。",
-        "Invalid code" => "验证码无效",
-        "Use the 4-16 letters or digits shown in WeChat." => "请输入微信显示的 4 至 16 位字母或数字。",
         "Verification is blocked for now. Try again later." => "验证暂不可用，请稍后再试。",
         "WeChat asked for a redirect, which wx2gpt does not follow." => "微信要求跳转到其他地址，已停止本次绑定。",
-        "Pair this WeChat account with wx2gpt?" => "将此微信账号绑定到 wx2gpt？",
-        super::pairing::window::PAIR_WARNING =>
-            "请只绑定你自己的微信账号。此账号可以向本机 Codex 发送消息。\n\n默认仅能访问不使用工具的只读聊天 safe。已有项目会话需要在 Mac 上逐条授权，可随时解除绑定。",
-        "Pair" => "绑定",
         "Discard" => "放弃",
         "WeChat paired" => "微信已绑定",
-        "Once online, send a message to ClawBot for read-only chat. You can add a conversation now or later in the wx2gpt window." =>
-            "连接后可直接在微信向 ClawBot 发送消息进行只读聊天。现在或稍后都可以在窗口中添加项目会话。",
         "Done" => "完成",
         "Pairing not saved" => "未保存绑定",
-        "Forget the WeChat pairing?" => "解除微信绑定？",
-        "Continue" => "继续",
         "Cancel" => "取消",
         "Could not start" | "could not start the worker" => "连接启动失败",
-        "Could not keep Mac awake" => "无法保持 Mac 唤醒",
-        "The system power helper could not start." => "无法启动系统电源管理工具。",
-        "Could not change the login item" => "无法更新登录项",
-        "macOS refused the change. Check System Settings > General > Login Items." =>
-            "请在「系统设置 → 通用 → 登录项」中检查 wx2gpt 是否获准启动。",
         "Settings unavailable. Check desktop.json and its permissions." => "无法读取设置，请检查 desktop.json 及权限。",
         "Keychain write failed" => "无法写入系统钥匙串。",
         "Keychain delete failed" => "无法删除钥匙串中的凭据。",
@@ -171,21 +157,6 @@ fn chinese(text: &str) -> &str {
         "account file is not valid JSON" | "account token missing" | "account owner missing" | "unexpected account baseUrl" | "invalid sync cursor" | "invalid binding" => "原有绑定无效，请重新扫码。",
         "conversation directory is missing or not canonical" => "项目目录已移动或不可用，请在 Codex 检查会话。",
         "alias or conversation already granted" => "该别名或会话已授权，请检查列表。",
-        "Project limit reached" => "项目数量已达上限",
-        "Revoke one of the 8 projects to add another." => "请先撤销 8 个项目中的一个，再添加新的项目。",
-        "Could not load projects" => "无法读取项目",
-        "No projects to add" => "没有可添加的项目",
-        "Only Codex projects with exactly one local folder that does not overlap another project can be shared. Already granted projects are hidden." => "只能共享只有一个本机目录、且与其他项目目录不重叠的 Codex 项目。已授权的项目不会显示。",
-        "conversations" => "个会话",
-        "current conversations" => "个现有会话",
-        "FUTURE conversations in this folder will be reachable too. Every conversation keeps its full Codex permissions, including any tools and file writes. Status-only mode still runs the task." => "该目录中【以后新增】的会话也会被微信访问。每个会话都保留其在 Codex 中的完整权限，包括工具和写文件。仅状态模式下任务仍会执行。",
-        "WeChat can also create new read-only conversations here and rename conversations after a confirmation." => "微信还可以在这里新建只读会话，并在确认后为会话改名。",
-        "Individually shared conversations in this folder keep their own reply mode:" => "该目录中单独共享的会话仍使用各自的回复方式：",
-        "Share this project?" => "共享这个项目？",
-        "WeChat will lose access to this project's conversations. Tasks already submitted to Codex can still run." => "微信将无法再访问该项目的会话。已提交给 Codex 的任务仍可能继续运行。",
-        "These individually shared conversations in the same folder stay reachable:" => "同一目录中以下单独共享的会话仍可访问：",
-        "Revoke project access?" => "撤销项目授权？",
-        "Change the WeChat reply language?" => "更改微信回复语言？",
         "project" => "项目",
         "WeChat replies in English" => "微信回复使用英文",
         "Project, incl. future chats" => "项目（含以后的会话）",
@@ -197,11 +168,7 @@ fn chinese(text: &str) -> &str {
         "invalid project id" => "项目 ID 无效。",
         "Codex account unavailable" => "无法确认 Codex 账号。",
         "too many project grants" => "项目授权数量已达上限。",
-        "WeChat will lose access to this conversation. Tasks already submitted to Codex can still run." => "微信将无法再访问这个会话。已提交给 Codex 的任务仍可能继续运行。",
-        "This removes only the individual grant. The conversation STAYS reachable through the shared project:" => "这只会移除单独授权。该会话【仍可】通过以下共享项目访问：",
-        "Warning: its replies change from status only to filtered text, because the project allows text replies. Revoke the project too to prevent this." => "注意：由于该项目允许文字回复，这个会话的回复将从「仅状态」变为「过滤后的文字」。如不希望这样，请同时撤销该项目。",
-        "Remaining WeChat access:" => "撤销后微信仍可访问：",
-        "projects are not offered because they have several, remote, moved or overlapping folders." => "个项目未列出，因为它们有多个目录、远程目录、目录已移动或与其他项目重叠。",
+        "projects hidden: several, remote, moved or overlapping folders." => "个项目未列出：多个、远程、已移动或重叠的目录。",
         "Dot" => "Dot",
         "Turn On Dot…" => "开启 Dot…",
         "Turn Off Dot…" => "关闭 Dot…",
@@ -220,32 +187,11 @@ fn chinese(text: &str) -> &str {
         "None yet. Send /dot TEXT in WeChat to test." => "暂无。可在微信发送 /dot 文字 测试。",
         "Show Activation Code…" => "显示激活码…",
         "Copy Server Command" => "复制服务器命令",
-        "Turn on Dot?" => "开启 Dot？",
-        "wx2gpt will accept one webhook subscription for wx.requested from your own OpenAI Tunnel, after you enter a one-time activation code. Only text you send with /dot or Menu → Dot goes to Dot, exactly as typed, to OpenAI hosts only. Dot can reply once per request to the sender. Nothing is set up in the cloud for you." => "输入一次性激活码后，wx2gpt 将接受来自你自己的 OpenAI Tunnel 的一个 wx.requested webhook 订阅。只有你用 /dot 或「菜单 → Dot」发送的原文会发给 Dot，且只发往 OpenAI 主机。Dot 对每个请求只能回复发送者一次。wx2gpt 不会替你做任何云端设置。",
         "Turn off Dot?" => "关闭 Dot？",
-        "wx2gpt will stop the event service, forget the subscription and delete its signing secret from the Keychain." => "wx2gpt 将停止事件服务、删除订阅，并从钥匙串中删除签名密钥。",
-        "Could not create a code." => "无法生成激活码。",
-        "Start wx2gpt first, then try again." => "请先启动 wx2gpt，然后重试。",
         "Dot activation code" => "Dot 激活码",
-        "Enter this as activation_code when you subscribe to wx.requested. It works once, for 10 minutes. Showing a new code cancels this one." => "订阅 wx.requested 时将它填写为 activation_code。仅可使用一次，10 分钟内有效。生成新激活码会使此激活码失效。",
-        "This stops wx2gpt, deletes the bot token from the Keychain, and removes all grants, the Dot subscription and message state. You will need to scan again to use wx2gpt." => "这会停止 wx2gpt，从钥匙串删除 Bot 凭据，并移除所有授权、Dot 订阅和消息状态。之后需要重新扫码才能使用。",
         "Conversation timing" => "会话时间设置",
-        "Conversation idle timeout" => "会话空闲结束",
-        "minutes (1–240)" => "分钟（1–240）",
-        "Menu and input timeout" => "菜单和输入有效期",
-        "minutes (1–15)" => "分钟（1–15）",
         "Conversations per menu page" => "菜单每页会话数",
-        "conversations (3–12)" => "条（3–12）",
-        "Still-working notice after" => "长任务进度提醒",
-        "minutes (0 = off, 5–120)" => "分钟（0 = 关闭，5–120）",
-        "Changes apply to new menus, new selections and the next finished request. Running work continues. Time while a request runs, waits in the queue or waits for approval does not count as idle. Rename confirmations last at most 5 minutes." => "修改将用于新的菜单、新的选择和下一次完成的请求，正在进行的任务不受影响。请求运行、排队或等待审批的时间不计入空闲。改名确认最长 5 分钟。",
-        "Save" => "保存",
         "Reset to Defaults" => "恢复默认",
-        "Check the values" => "请检查数值",
-        "Use whole numbers within the ranges shown. Enter 0 to turn the notice off." => "请输入所示范围内的整数。进度提醒填 0 表示关闭。",
-        "Saved" => "已保存",
-        "The new timing applies after the next Start." => "新设置将在下次启动后生效。",
-        "Read-only, no tools" => "只读，无工具",
         "Search by project or folder name" => "按项目或文件夹名称搜索",
         "Hide wx2gpt" => "隐藏 wx2gpt",
         "Minimize" => "最小化",
@@ -253,11 +199,8 @@ fn chinese(text: &str) -> &str {
         "Settings…" => "设置…",
         "Window" => "窗口",
         "Zoom" => "缩放",
-        "Check the menu bar and the Dock for another wx2gpt, and check access to ~/.wx2gpt/desktop." => "请在菜单栏和程序坞中检查是否已有另一个 wx2gpt 在运行，并检查 ~/.wx2gpt/desktop 的访问权限。",
-        "Allow local notifications?" => "允许本机通知？",
-        "Any program running as you on this Mac can then send notices to the paired WeChat. Only short, filtered texts; rate-limited, never retried; delivery depends on WeChat. You can turn this off at any time." => "这台 Mac 上以你身份运行的任何程序都能向绑定微信发通知。仅允许过滤后的短文字，限频、不重试，送达取决于微信。可随时关闭。",
+        "Another wx2gpt may be running, or ~/.wx2gpt/desktop is not accessible." => "可能已有 wx2gpt 在运行，或 ~/.wx2gpt/desktop 无法访问。",
         "Closing this window keeps wx2gpt running. Choose Quit (⌘Q) to stop it." => "关闭窗口后 wx2gpt 仍在运行。选择“退出”（⌘Q）才会停止。",
-        "Two steps: check Codex on this Mac, then scan with WeChat." => "两步完成：先检查本机 Codex，再用微信扫码。",
         "Welcome" => "欢迎",
         "Experimental. Needs an eligible workspace; wx2gpt cannot check the cloud side." => "实验功能。需要符合条件的工作区；wx2gpt 无法检查云端状态。",
         "In your own OpenAI workspace tunnel, add the wx2gpt server command." => "在你自己的 OpenAI 工作区隧道中添加 wx2gpt 服务器命令。",
@@ -265,14 +208,13 @@ fn chinese(text: &str) -> &str {
         "Optional: send /dot TEXT in WeChat to reach your own Dot agent." => "可选：在微信中发送 /dot 文字，交给你自己的 Dot 助手。",
         "Pair WeChat first." => "请先配对微信。",
         "Setup, about 5 minutes" => "设置，约 5 分钟",
-        "Setup: in your tunnel, add a stdio MCP server that runs the copied command, then subscribe to wx.requested with webhook delivery and the activation code. Dot answers each request once." => "设置：在隧道中添加一个运行所复制命令的 stdio MCP 服务器，然后用 webhook 投递和激活码订阅 wx.requested。Dot 对每个请求只回复一次。",
+        "Setup: in your tunnel, add a stdio MCP server running the copied command, then subscribe to wx.requested by webhook with the activation code." => "设置：在隧道中添加运行该命令的 stdio MCP 服务器，再用激活码以 webhook 订阅 wx.requested。",
         "Subscribe to wx.requested with a one-time activation code from this page." => "使用本页提供的一次性激活码订阅 wx.requested。",
         "Turn on Dot here. Nothing connects yet." => "在这里开启 Dot。此时还不会连接任何服务。",
         "Guide" => "使用指南",
         "Next: pair WeChat on the Conversations page." => "下一步：在“会话”页面配对微信。",
         "On this Mac" => "这台 Mac",
         "Everyday" => "日常",
-        "Send these in WeChat; click one to copy. They follow the phone language set in Settings, not this window's." => "在微信中发送，点击即可复制。用词跟随设置里的手机回复语言，与本窗口语言无关。",
         "Pick a chat by number." => "回复编号选会话。",
         "Switch while a task runs." => "任务进行中也能切换。",
         "Ask another chat once." => "只问另一个会话一次。",
@@ -299,20 +241,15 @@ fn chinese(text: &str) -> &str {
         "Interface language" => "界面语言",
         "Status" => "状态",
         "A dry run checks a sample text and sends nothing." => "试运行只检查示例文字，不会发送。",
-        "wx2gpt cannot read its settings in ~/.wx2gpt/desktop. Nothing is sent until this is fixed." => "wx2gpt 无法读取 ~/.wx2gpt/desktop 中的设置。修复前不会发送任何内容。",
+        "Cannot read settings in ~/.wx2gpt/desktop. Nothing is sent until fixed." => "无法读取 ~/.wx2gpt/desktop 中的设置，修复前不会发送。",
         "Conversation" => "会话",
         "No quiet hours" => "无免打扰时段",
         "Quiet" => "免打扰",
         "Up to" => "最多",
         "per hour" => "条/小时",
         "Name this Mac" => "给这台 Mac 起名",
-        "Shown when you send 检查 (check) in WeChat, so you can tell your Macs apart. Up to 16 plain characters. Leave empty for none." => "在微信发送「检查」时显示，方便区分多台 Mac。最多 16 个普通字符，留空表示不设置。",
         "e.g. Office Mac" => "例如 办公室 Mac",
-        "Choose another name" => "请换一个名字",
-        "Use up to 16 plain characters, without paths or IDs." => "最多 16 个普通字符，不要包含路径或 ID。",
-        "Rename this Mac?" => "要重命名这台 Mac 吗？",
         "Notification limits" => "通知限制",
-        "Repeated notices are combined. During quiet hours only alerts are sent; others are dropped, not delayed." => "重复的通知会合并。免打扰时段只发送告警，其他通知直接丢弃，不会延后。",
         "Forwarding paused" => "转发已暂停",
         "Paused from WeChat" => "已在微信中暂停",
         "Messages are not forwarded until you resume here." => "在这里恢复之前，消息不会转发。",
@@ -322,27 +259,22 @@ fn chinese(text: &str) -> &str {
         "Use up to 16 plain characters for the nickname, without paths or IDs." => "昵称最多 16 个普通字符，不要包含路径或 ID。",
         "Nickname" => "昵称",
         "Remember today's Dot messages" => "记住今天的小点消息",
-        "Remember today's Dot messages?" => "要记住今天的小点消息吗？",
         "Up to 20 short excerpts in memory for 今日消息 and 追问. Cleared at midnight." => "最多在内存中保留 20 段摘要，供「今日消息」和「追问」使用。午夜清空。",
-        "wx2gpt keeps up to 20 short excerpts of Dot replies in memory, on this Mac only, so you can read them again with 今日消息 and ask a follow-up with 追问. They are cleared at midnight, when the clock or time zone changes, and when wx2gpt stops." => "wx2gpt 只在这台 Mac 的内存中保留最多 20 段小点回复摘要，可用「今日消息」重看，用「追问」继续提问。午夜、时钟或时区变化以及 wx2gpt 停止时都会清空。",
-        "Stop remembering Dot messages?" => "要停止记住小点消息吗？",
-        "Excerpts kept in memory are cleared now." => "内存中的摘要会立即清空。",
         "Settings changed elsewhere" => "设置已在别处更改",
-        "Access changed while connected, so wx2gpt stopped sending. Choose Start to reconnect with the saved settings." => "连接期间访问设置有变化，wx2gpt 已停止发送。请点“开始”，用已保存的设置重新连接。",
+        "Access changed, so sending stopped. Choose Start to reconnect." => "访问设置已变化，已停止发送。点「开始连接」重新连接。",
         "Add a chat" => "添加会话",
         "Share a project" => "共享项目",
         "Choose one Codex chat. In WeChat, send 切到 and its nickname or alias." => "选择一个 Codex 会话。在微信发送「切到」加昵称或别名即可切换。",
-        "WeChat can open, continue and start chats in this project, including chats created later." => "微信可以打开、继续和新建此项目中的会话，包括以后新建的会话。",
+        "Includes current and future chats. WeChat can start new ones." => "包含现有和以后的会话，微信可新建会话。",
         "Search by chat, project or folder" => "按会话、项目或文件夹搜索",
         "Keeps the chat’s own tools and write permissions. Status only still runs the task." => "沿用原会话的工具和写入权限。仅返回状态也会执行任务。",
-        "Includes FUTURE chats in this folder, each with its own tools and write permissions. Status only still runs the task." => "包括此文件夹中【以后新建】的会话，各自沿用工具和写入权限。仅返回状态也会执行任务。",
+        "Includes future chats, each with its own permissions. Status only still runs tasks." => "包括以后新建的会话，沿用各自权限。仅返回状态也会执行任务。",
         "Nickname on the phone (optional)" => "手机上的昵称（可选）",
         "WeChat alias" => "微信别名",
         "Automatic" => "自动",
         "Automatic:" => "自动：",
-        "e.g. 支付" => "例如 支付",
+        "e.g. Design" => "例如 支付",
         "Access lasts" => "授权期限",
-        "Access lasts:" => "授权期限：",
         "WeChat receives" => "微信收到",
         "Filtered text" => "过滤后的文字",
         "Never expires" => "永久",
@@ -353,11 +285,7 @@ fn chinese(text: &str) -> &str {
         "Needs review" => "待核对",
         "Codex did not list every chat in time; close and open this again to see the rest." => "Codex 没能及时列出全部会话；关闭后重新打开可查看其余会话。",
         "Check this chat again before using it:" => "使用前请再次核对此对话：",
-        "Use this chat again?" => "继续使用此对话？",
-        "This chat cannot be used" => "无法使用此对话",
         "Could not read this chat in Codex." => "无法在 Codex 中读取此对话。",
-        "Codex no longer lists it as a local chat that accepts input. Revoke the grant, or add the chat again once Codex lists it." => "Codex 已不再把它列为可输入的本地对话。请撤销此授权，或等 Codex 重新列出后再添加。",
-        "This grant was saved by an earlier version. Confirming ties it to the Codex account signed in now; its nickname, reply mode and end stay the same." => "此授权由旧版本保存。确认后会绑定当前登录的 Codex 账号；昵称、回复方式和期限保持不变。",
         "Results" => "搜索结果",
         "Chosen" => "已选择",
         "Choose one entry from the list." => "请从列表中选择一项。",
@@ -385,9 +313,10 @@ fn chinese(text: &str) -> &str {
         "Nothing of this kind is shared" => "此类别下还没有共享内容",
         "Search looks at titles, folders, projects, aliases and nicknames." => "搜索范围：标题、文件夹、项目、别名和昵称。",
         "Show all" => "显示全部",
-        "Use Add chat to share one Codex chat, or Share project for a whole project. Everything else stays private." => "用「添加会话」共享单个 Codex 会话，或用「共享项目」共享整个项目。其余内容保持私密。",
+        "Add a chat or share a project. Everything else stays private." => "添加会话或共享项目，其余保持私密。",
         "Start, then send /menu in WeChat." => "点击「开始连接」，然后在微信发送「菜单」。",
         "Click a command to copy. Closing keeps the app running." => "点击指令即可拷贝。关闭窗口后应用仍在运行。",
+        "Search" => "搜索",
         "Search chats, projects or nicknames" => "搜索会话、项目或昵称",
         "Filter the list (⌘F). Esc clears." => "筛选列表（⌘F），按 Esc 清除。",
         "Find Conversations…" => "查找会话…",
@@ -405,5 +334,29 @@ fn chinese(text: &str) -> &str {
         "Paused from WeChat. Check the settings, then resume." => "已按微信的要求暂停。请检查设置后再恢复。",
         "A pause from WeChat could not be saved. Do not start until settings can be saved." => "没能保存微信发来的暂停。请在设置能保存后再启动。",
         _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_are_never_read_as_the_total() {
+        let searching = hits(1, 15, true);
+        let all = hits(15, 15, false);
+        if english() {
+            assert_eq!(searching, "Found 1 of 15");
+            assert_eq!(all, "15 available");
+        } else {
+            assert_eq!(searching, "找到 1 条 / 共 15 条");
+            assert_eq!(all, "共 15 条");
+        }
+        assert_ne!(
+            hits(15, 15, true),
+            all,
+            "a search matching all still says so"
+        );
+        assert_eq!(say("a", "b"), if english() { "a" } else { "b" });
     }
 }

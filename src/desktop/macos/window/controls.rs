@@ -34,6 +34,25 @@ pub(in crate::desktop::macos) fn text(
     field
 }
 
+/// The height `value` needs when wrapped at `width` in `ty`.
+pub(in crate::desktop::macos) fn text_height(
+    mtm: objc2::MainThreadMarker,
+    value: &str,
+    ty: Type,
+    width: f64,
+) -> f64 {
+    if value.is_empty() {
+        return 0.;
+    }
+    let field = NSTextField::wrappingLabelWithString(&NSString::from_str(value), mtm);
+    field.setFont(Some(&ty.font()));
+    field.cell().map_or(ty.line(), |c| {
+        c.cellSizeForBounds(rect(0., 0., width.max(1.), 100_000.))
+            .height
+            .ceil()
+    })
+}
+
 /// One line of secondary text.
 pub(in crate::desktop::macos) fn caption(
     view: &NSView,

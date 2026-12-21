@@ -16,6 +16,7 @@ use super::super::style::{self, Type};
 use super::super::widgets::{self, surface, Button, Fill, Kind, Role};
 use crate::desktop::macos::access::grant_options::ends_note;
 use crate::desktop::macos::app::readiness::Status;
+use crate::desktop::macos::localization::hits;
 use crate::desktop::macos::{ns, tr, Controller};
 use crate::desktop::Profile;
 use rows::{Counts, Row, Scope};
@@ -29,32 +30,43 @@ const BANNER: f64 = 54.;
 
 fn status_hint(status: &str, ready: bool, check: Status, shared: bool) -> &'static str {
     match status {
-        "Offline (retrying)" => "Check the network. wx2gpt will reconnect automatically.",
+        "Offline (retrying)" => "Check the network. wx2gpt keeps retrying.",
         "WeChat binding revoked" => "Your binding expired. Forget it in Settings, then pair again.",
         "Waiting for Keychain" => {
             "Check for a macOS prompt for wx2gpt. Enter your password only in the system dialog."
         }
-        "Keychain unavailable" => {
-            "Unlock your login keychain and retry. If the token was removed, pair again in Settings."
-        }
+        "Keychain unavailable" => "Unlock the login keychain and retry, or pair again.",
         "Connection locked" => {
             "Quit any other gateway using this bot and check the desktop folder permissions."
         }
-        "Folder unavailable" => {
-            "Restore the original project folder, or revoke its conversation here before restarting."
-        }
+        "Folder unavailable" => "Restore the project folder, or remove its chat, then reconnect.",
         "Settings changed elsewhere" => {
-            "Access changed while connected, so wx2gpt stopped sending. Choose Start to reconnect with the saved settings."
+            "Access changed, so sending stopped. Choose Start to reconnect."
         }
         "Stopped after an error" => {
-            "Check Keychain, project folders and other bot connections. Then start again."
+            "Check Keychain, project folders and other bot connections, then choose Reconnect."
         }
         "Starting..." => "Waiting for WeChat. The first connection may take up to 45 seconds.",
         "Stopped" => "Start, then send /menu in WeChat.",
         _ if !ready => check.guidance(),
-        _ if !shared => "Send menu to ClawBot for the numbered menu, or /ask safe Reply OK to test.",
+        _ if !shared => {
+            "Send menu to ClawBot for the numbered menu, or /ask safe Reply OK to test."
+        }
         _ => "Send menu in WeChat to choose a chat. Click a command to copy a shortcut.",
     }
+}
+
+/// States where reconnecting now is a useful next step.
+fn troubled(status: &str) -> bool {
+    matches!(
+        status,
+        "Offline (retrying)"
+            | "Stopped after an error"
+            | "Keychain unavailable"
+            | "Connection locked"
+            | "Folder unavailable"
+            | "Settings changed elsewhere"
+    )
 }
 
 fn reply_mode(text_replies: bool) -> &'static str {
@@ -65,9 +77,17 @@ fn reply_mode(text_replies: bool) -> &'static str {
     }
 }
 
+/// One group of the list: its title, the rows shown and how many rows of
+/// that kind the scope has without the search.
+struct Group<'a> {
+    title: &'static str,
+    rows: Vec<&'a Row>,
+    total: usize,
+}
+
 /// What the list shows: grouped rows, or why it is empty.
 enum Content<'a> {
-    Groups(Vec<(&'static str, Vec<&'a Row>)>),
+    Groups(Vec<Group<'a>>),
     NothingShared,
     NoMatches,
 }
@@ -80,14 +100,20 @@ fn content<'a>(all: &'a [Row], query: &str, scope: Scope) -> Content<'a> {
     if shown.is_empty() {
         return Content::NoMatches;
     }
+    let in_scope = rows::visible(all, "", scope);
+    let total = |kind: rows::Kind| in_scope.iter().filter(|r| r.key.kind == kind).count();
     let (chats, projects): (Vec<&Row>, Vec<&Row>) = shown
         .into_iter()
         .partition(|r| r.key.kind == rows::Kind::Chat);
     Content::Groups(
-        [("Chats", chats), ("Projects", projects)]
-            .into_iter()
-            .filter(|(_, rows)| !rows.is_empty())
-            .collect(),
+        [
+            ("Chats", chats, total(rows::Kind::Chat)),
+            ("Projects", projects, total(rows::Kind::Project)),
+        ]
+        .into_iter()
+        .filter(|(_, rows, _)| !rows.is_empty())
+        .map(|(title, rows, total)| Group { title, rows, total })
+        .collect(),
     )
 }
 
@@ -130,7 +156,21 @@ impl Controller {
             action: sel!(grant:),
             enabled: can_add,
         };
-        let actions = if meta.dispatch_paused {
+        let actions = if troubled(status) && !meta.dispatch_paused {
+            vec![
+                Action {
+                    title: "Reconnect",
+                    symbol: Some("arrow.clockwise"),
+                    kind: Kind::Primary,
+                    action: sel!(reconnect:),
+                    enabled: true,
+                },
+                Action {
+                    kind: Kind::Secondary,
+                    ..add
+                },
+            ]
+        } else if meta.dispatch_paused {
             vec![
                 Action {
                     title: "Resume forwarding",
@@ -183,21 +223,31 @@ impl Controller {
                         );
                     }
                 }
-                rule(view, rect(area.x + 1., area.top() - COLUMNS, area.w - 2., 1.));
+                rule(
+                    view,
+                    rect(area.x + 1., area.top() - COLUMNS, area.w - 2., 1.),
+                );
                 let rows_h: f64 = groups
                     .iter()
-                    .map(|(_, rows)| GROUP + ROW * rows.len() as f64)
+                    .map(|g| GROUP + ROW * g.rows.len() as f64)
                     .sum::<f64>()
                     + 6.;
-                let scroll = Frame::new(area.x + 1., area.y + 4., area.w - 2., area.h - COLUMNS - 5.);
+                let scroll =
+                    Frame::new(area.x + 1., area.y + 4., area.w - 2., area.h - COLUMNS - 5.);
                 let (doc, width) = self.scroll_area(view, scroll, rows_h);
                 let c = layout::columns(width);
                 let mut y = doc.frame().size.height;
-                for (title, rows) in &groups {
+                let searching = !query.trim().is_empty();
+                for Group { title, rows, total } in &groups {
                     y -= GROUP;
+                    let count = if searching {
+                        hits(rows.len(), *total, true)
+                    } else {
+                        total.to_string()
+                    };
                     widgets::label(
                         &doc,
-                        &format!("{}  {}", tr(title), rows.len()),
+                        &format!("{}  {count}", tr(title)),
                         rect(16., y + 7., width - 32., 18.),
                         Type::Heading,
                         p.text,
@@ -216,7 +266,7 @@ impl Controller {
                 area,
                 "tray",
                 tr("No shared chats yet"),
-                tr("Use Add chat to share one Codex chat, or Share project for a whole project. Everything else stays private."),
+                tr("Add a chat or share a project. Everything else stays private."),
                 None,
             ),
             Content::NoMatches => {

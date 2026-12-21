@@ -12,13 +12,15 @@ mod localization;
 mod notifications;
 mod pairing;
 mod settings;
+mod sheet;
 mod window;
 
 use access::{project_picker::ProjectSlot, projects::InventorySlot};
 use app::readiness;
-use localization::{ns, tr};
+use localization::{ns, say, tr};
 use pairing::window::PairingState;
 use settings::login_item::{login_enabled, set_login};
+use sheet::{Answer, Intent, Sheet, Tone};
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -29,8 +31,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSButton, NSImageView, NSScrollView, NSStatusItem, NSTextField, NSWindow, NSWindowDelegate,
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton,
+    NSImageView, NSScrollView, NSStatusItem, NSTextField, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSTimer,
@@ -38,8 +40,6 @@ use objc2_foundation::{
 
 use crate::desktop::worker::{Health, Worker};
 use crate::desktop::{Profile, ProfileStore};
-
-const FIRST_BUTTON: isize = 1000;
 
 struct AppState {
     desktop: ProfileStore,
@@ -263,6 +263,14 @@ define_class!(
             self.start_worker();
         }
 
+        /// Reconnect from a failed or offline state: a fresh start with the
+        /// saved settings, never a change of access.
+        #[unsafe(method(reconnect:))]
+        fn reconnect_action(&self, _sender: Option<&AnyObject>) {
+            self.stop_worker();
+            self.start_worker();
+        }
+
         #[unsafe(method(stopWorker:))]
         fn stop_worker_action(&self, _sender: Option<&AnyObject>) {
             self.stop_worker();
@@ -277,6 +285,13 @@ define_class!(
         fn retry_pairing(&self, _sender: Option<&AnyObject>) {
             self.end_pairing();
             self.begin_pairing();
+        }
+
+        /// "Add a Chat…" in the pairing window after a saved pairing.
+        #[unsafe(method(addAfterPairing:))]
+        fn add_after_pairing(&self, _sender: Option<&AnyObject>) {
+            self.end_pairing();
+            self.begin_grant();
         }
 
         #[unsafe(method(cancelPairing:))]
@@ -305,14 +320,19 @@ define_class!(
         #[unsafe(method(toggleKeepAwake:))]
         fn toggle_keep_awake(&self, _sender: Option<&AnyObject>) {
             let meta = self.meta();
-            let r = self.core().desktop.set_flags(None, Some(!meta.keep_awake));
-            if r.is_ok() && self.worker_running() {
-                let applied = self.core_mut().worker.as_mut()
-                    .is_some_and(|worker| worker.set_awake(!meta.keep_awake));
-                if !applied {
-                    self.alert("Could not keep Mac awake", "The system power helper could not start.", false);
-                }
+            let want = !meta.keep_awake;
+            let mut r = self.core().desktop.set_flags(None, Some(want));
+            let applied = r.is_err()
+                || !self.worker_running()
+                || self.core_mut().worker.as_mut().is_some_and(|worker| worker.set_awake(want));
+            if !applied {
+                // Put the saved switch back so it shows what the Mac does.
+                r = self.core().desktop.set_flags(None, Some(meta.keep_awake));
             }
+            self.ivars().ui.borrow_mut().settings_note = (!applied).then(|| say(
+                "Keep Mac awake was not changed. Try again, or check System Settings › Battery › Options.",
+                "未能更改保持唤醒，请重试，或检查「系统设置 › 电池 › 选项」。",
+            ).to_owned());
             self.report(r);
             self.refresh_menu(true);
         }
@@ -320,9 +340,13 @@ define_class!(
         #[unsafe(method(toggleLogin:))]
         fn toggle_login(&self, _sender: Option<&AnyObject>) {
             let want = !login_enabled();
-            if !set_login(want) || login_enabled() != want {
-                self.alert("Could not change the login item", "macOS refused the change. Check System Settings > General > Login Items.", false);
-            }
+            // The switch is redrawn from what macOS reports, so a refusal
+            // leaves it where it was, with the reason under the group.
+            let refused = !set_login(want) || login_enabled() != want;
+            self.ivars().ui.borrow_mut().settings_note = refused.then(|| say(
+                "macOS did not change it. Check System Settings › General › Login Items, then retry.",
+                "macOS 未更改登录项，请检查「系统设置 › 通用 › 登录项」后重试。",
+            ).to_owned());
             self.refresh_menu(true);
         }
 
@@ -375,33 +399,19 @@ impl Controller {
         obj
     }
 
+    /// Shows why a change could not be saved; nothing else changed.
     fn report(&self, r: Result<(), &'static str>) {
         if let Err(e) = r {
-            self.alert("wx2gpt", e, false);
+            self.inform(
+                Tone::Warning,
+                say("Not saved", "没有保存"),
+                tr(e),
+                say(
+                    "Nothing else changed. Retry, or check access to ~/.wx2gpt/desktop.",
+                    "其他设置未变。请重试，或检查 ~/.wx2gpt/desktop 的访问权限。",
+                ),
+            );
         }
-    }
-
-    /// Modal alert; returns true for the first button.
-    fn alert(&self, title: &str, text: &str, confirm: bool) -> bool {
-        let mtm = self.mtm();
-        let a = NSAlert::new(mtm);
-        a.setMessageText(&ns(title));
-        a.setInformativeText(&ns(text));
-        if confirm {
-            a.setAlertStyle(NSAlertStyle::Critical);
-            a.addButtonWithTitle(&ns("Continue"));
-            a.addButtonWithTitle(&ns("Cancel"));
-        }
-        self.run_modal(&a) == FIRST_BUTTON
-    }
-
-    fn run_modal(&self, a: &NSAlert) -> isize {
-        self.ivars().in_modal.set(true);
-        #[allow(deprecated)]
-        NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
-        let r = a.runModal();
-        self.ivars().in_modal.set(false);
-        r
     }
 
     fn is_main_window(&self, window: &NSWindow) -> bool {
@@ -447,7 +457,21 @@ impl Controller {
                 core.notice = None;
             }
             Err(e) => {
-                self.alert("Could not start", e, false);
+                let sheet = Sheet::new(say("Could not connect", "无法开始连接"))
+                    .callout(
+                        Tone::Warning,
+                        tr(e),
+                        say(
+                            "wx2gpt stays stopped. Nothing was sent.",
+                            "连接仍未开始，未发送任何内容。",
+                        ),
+                    )
+                    .safe(say("Close", "关闭"))
+                    .primary(say("Try Again", "重试"), Intent::Confirm);
+                self.refresh_menu(true);
+                if self.show(sheet) == Answer::Primary {
+                    return self.start_worker();
+                }
             }
         }
         self.refresh_menu(true);
@@ -578,7 +602,7 @@ pub fn run() -> Result<(), String> {
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&ns("Cannot open wx2gpt"));
             alert.setInformativeText(&ns(
-                "Check the menu bar and the Dock for another wx2gpt, and check access to ~/.wx2gpt/desktop.",
+                "Another wx2gpt may be running, or ~/.wx2gpt/desktop is not accessible.",
             ));
             alert.runModal();
             return Err(reason.to_owned());

@@ -2,6 +2,7 @@
 //! lasts and what WeChat receives. Permanent and status-only are the
 //! defaults; a selection that cannot be read grants nothing.
 
+use crate::desktop::macos::localization::say;
 use crate::desktop::macos::tr;
 use crate::desktop::{self, Expiry, GrantOptions};
 use crate::gateway::config;
@@ -106,25 +107,38 @@ impl Terms {
         })
     }
 
-    /// The review lines: alias, reply mode, duration (always, permanent
-    /// included) and the nickname if one was given.
-    pub fn summary(&self) -> String {
-        let mode = if self.text_replies {
-            "Filtered text replies"
-        } else {
-            "Status only"
-        };
-        let mut out = format!(
-            "/use {}  ·  {}\n{} {}",
-            self.alias,
-            tr(mode),
-            tr("Access lasts:"),
-            tr(duration_title(self.expiry))
-        );
+    /// The review facts, labeled: the WeChat command, the nickname if one
+    /// was given, what WeChat receives and the duration (always, permanent
+    /// included). The command is exact, so it can be checked and copied.
+    pub fn facts(&self) -> Vec<(String, String, bool)> {
+        let mut out = vec![(
+            say("Command", "指令").to_owned(),
+            format!("/use {}", self.alias),
+            true,
+        )];
         if let Some(label) = &self.options.label {
-            out.push_str(&format!("\n{} {label}", tr("Nickname")));
+            out.push((say("Nickname", "昵称").to_owned(), label.clone(), false));
         }
+        out.push((
+            say("Replies", "回复").to_owned(),
+            reply_mode(self.text_replies).to_owned(),
+            false,
+        ));
+        out.push((
+            say("Lasts", "期限").to_owned(),
+            tr(duration_title(self.expiry)).to_owned(),
+            false,
+        ));
         out
+    }
+}
+
+/// What WeChat receives, in words.
+pub fn reply_mode(text_replies: bool) -> &'static str {
+    if text_replies {
+        say("Filtered text", "过滤后的文字")
+    } else {
+        say("Status only", "仅状态")
     }
 }
 
@@ -173,14 +187,22 @@ mod tests {
         assert_eq!(terms.alias, "shop", "no alias typed: the automatic one");
         assert_eq!(terms.expiry, Expiry::Never);
         assert!(!terms.text_replies);
-        let summary = terms.summary();
+        let facts = terms.facts();
+        let values: Vec<&str> = facts.iter().map(|(_, v, _)| v.as_str()).collect();
         assert!(
-            summary.contains(tr(duration_title(Expiry::Never))),
-            "{summary}"
+            values.contains(&tr(duration_title(Expiry::Never))),
+            "{values:?}"
         );
-        assert!(summary.contains("/use shop"));
+        assert!(facts.contains(&(
+            say("Command", "指令").to_owned(),
+            "/use shop".to_owned(),
+            true
+        )));
+        assert!(values.contains(&"支付"), "the nickname is shown");
         let week = Terms::read(&draft(Some(2), Some(1)), "shop", &[]).unwrap();
-        assert!(week.summary().contains(tr(duration_title(Expiry::Week))));
+        let values: Vec<String> = week.facts().into_iter().map(|(_, v, _)| v).collect();
+        assert!(values.contains(&tr(duration_title(Expiry::Week)).to_owned()));
+        assert!(values.contains(&reply_mode(true).to_owned()));
         assert!(week.text_replies);
     }
 

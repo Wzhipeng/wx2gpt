@@ -15,8 +15,11 @@ use crate::platform::{self, lock};
 use crate::redaction;
 
 use super::grant_options::id_tail;
-use super::picker::{Choice, Request, Terms};
+use super::picker::{Choice, Request, Reviewed, Terms};
+use super::{impact, sheets};
 
+use crate::desktop::macos::localization::say;
+use crate::desktop::macos::sheet::{Answer, Intent, Sheet, Tone};
 use crate::desktop::macos::{tr, Controller};
 
 const MAX_CONVERSATIONS: usize = 2000;
@@ -146,10 +149,17 @@ impl Controller {
             return;
         }
         if profile.active_grants().len() >= desktop::MAX_GRANTS {
-            self.alert(
-                "Conversation limit reached",
-                "Revoke one of the 16 conversations to add another.",
-                false,
+            self.inform(
+                Tone::Info,
+                say("All 16 chat grants are in use", "16 个会话授权已用完"),
+                say(
+                    "Remove a chat on the Conversations page to add another.",
+                    "请先在「会话」页面移除一个会话，再添加新的。",
+                ),
+                say(
+                    "Grants waiting for a review count too. Shared projects have their own limit.",
+                    "待复核的授权也计算在内。共享项目有单独的上限。",
+                ),
             );
             return;
         }
@@ -190,7 +200,14 @@ impl Controller {
         } = match result {
             Ok(found) => found,
             Err(e) => {
-                self.alert("Could not load conversations", e, false);
+                if self
+                    .codex_unreadable(say("Could not read Codex chats", "无法读取 Codex 会话"), e)
+                {
+                    match slot.wanted {
+                        Wanted::Add => self.begin_grant(),
+                        Wanted::Review(alias) => self.begin_review(&alias),
+                    }
+                }
                 return;
             }
         };
@@ -206,10 +223,38 @@ impl Controller {
                 .any(|g| g.thread_id == c.id && !g.needs_review())
         });
         if list.is_empty() {
-            self.alert("No conversations to add", "Open a local, non-archived conversation in Codex. Already granted conversations are hidden.", false);
+            self.inform(
+                Tone::Info,
+                say("No chats to add", "没有可添加的会话"),
+                say(
+                    "Codex has no other local chat that accepts input",
+                    "Codex 没有其他可接收输入的本地会话",
+                ),
+                say(
+                    "Open a local chat in Codex, then retry. Shared chats are not listed.",
+                    "请在 Codex 中打开本地会话后重试。已共享的不会列出。",
+                ),
+            );
             return;
         }
         self.grant_dialog(list, &before, &account, complete);
+    }
+
+    /// Codex could not be read; nothing was shown or changed. True when
+    /// the user chose Try Again.
+    pub(super) fn codex_unreadable(&self, title: &str, why: &str) -> bool {
+        let sheet = Sheet::new(title)
+            .callout(
+                Tone::Warning,
+                tr(why),
+                say(
+                    "Nothing changed. Check that Codex is installed and signed in.",
+                    "未做更改。请确认已安装并登录 Codex。",
+                ),
+            )
+            .safe(say("Close", "关闭"))
+            .primary(say("Try Again", "重试"), Intent::Confirm);
+        self.show(sheet) == Answer::Primary
     }
 
     fn grant_dialog(
@@ -237,29 +282,40 @@ impl Controller {
             choices,
         };
         let taken = before.taken_aliases();
+        let waiting = |i: usize| {
+            before
+                .active_grants()
+                .into_iter()
+                .find(|g| g.thread_id == list[i].id && g.needs_review())
+                .map(|g| g.alias.clone())
+        };
+        // `None` picks a grant waiting for a review: it is reviewed as it is.
         let picked = self.pick(request, |i, draft| {
-            Terms::read(draft, &before.available_alias(&list[i].project), &taken)
+            if waiting(i).is_some() {
+                return Reviewed::Accept(None);
+            }
+            let terms = match Terms::read(draft, &before.available_alias(&list[i].project), &taken)
+            {
+                Ok(terms) => terms,
+                Err(why) => return Reviewed::Refuse(why),
+            };
+            let c = &list[i];
+            match self.review_sheet(sheets::grant_chat(&c.name, &c.id, &c.cwd, &terms)) {
+                Answer::Primary => Reviewed::Accept(Some(terms)),
+                _ => Reviewed::Back,
+            }
         });
         let Some((index, terms)) = picked else {
             return;
         };
+        let Some(terms) = terms else {
+            if let Some(alias) = waiting(index) {
+                self.review_dialog(before, &alias, &list[index..=index], account);
+            }
+            return;
+        };
         let conv = &list[index];
-        if let Some(waiting) = before
-            .active_grants()
-            .into_iter()
-            .find(|g| g.thread_id == conv.id && g.needs_review())
-        {
-            return self.review_dialog(before, &waiting.alias, &list[index..=index], account);
-        }
-        let description = format!(
-            "{}  ({})\n{}\n\n{}\n\n{}",
-            conv.name,
-            id_tail(&conv.id),
-            redaction::terminal_safe(&conv.cwd, 260),
-            terms.summary(),
-            tr("Messages from your WeChat account will run with this conversation’s full Codex permissions, including any tools and file writes. Status-only mode still runs the task.")
-        );
-        self.change_access(before, "Grant this conversation?", &description, |store| {
+        self.apply_access(before, |store| {
             store.add_grant(
                 &terms.alias,
                 &conv.id,
@@ -282,11 +338,7 @@ impl Controller {
         };
         if !still_current(&self.meta(), &key) {
             self.refresh_menu(true);
-            self.alert(
-                "Access changed",
-                "Review the current settings and try again.",
-                false,
-            );
+            self.access_changed();
             return;
         }
         let alias = key.alias;
@@ -301,74 +353,48 @@ impl Controller {
             .find(|g| g.alias == alias)
             .cloned()
         else {
-            self.alert(
-                "Access changed",
-                "Review the current settings and try again.",
-                false,
-            );
+            self.access_changed();
             return;
         };
-        let surviving: Vec<_> = before
-            .active_project_grants()
-            .into_iter()
-            .filter(|p| p.root == grant.cwd)
-            .collect();
-        let mut details = format!("/use {alias}\n\n");
-        if surviving.is_empty() {
-            details.push_str(tr(
-                "WeChat will lose access to this conversation. Tasks already submitted to Codex can still run.",
-            ));
+        let impact = impact::chat_revoke(&before, &grant);
+        let left = impact::remaining(&before, Some(&alias), None);
+        self.change_access(
+            &before,
+            sheets::revoke_chat(&grant, &impact, &left),
+            |store| store.revoke_grant(&alias),
+        );
+    }
+
+    /// Shows a review sheet, with a reconnect note if the connection runs.
+    pub(in crate::desktop::macos) fn review_sheet(&self, sheet: Sheet) -> Answer {
+        let sheet = if self.worker_running() {
+            sheet.note(sheets::reconnect_note())
         } else {
-            details.push_str(tr(
-                "This removes only the individual grant. The conversation STAYS reachable through the shared project:",
-            ));
-            for p in &surviving {
-                let mode = if p.allow_text_reply {
-                    "Filtered replies"
-                } else {
-                    "Status only"
-                };
-                details.push_str(&format!(
-                    "\n/use {}  ·  {}  ·  {}",
-                    p.alias,
-                    p.name,
-                    tr(mode)
-                ));
-                if p.allow_text_reply && !grant.allow_text_reply {
-                    details.push('\n');
-                    details.push_str(tr(
-                        "Warning: its replies change from status only to filtered text, because the project allows text replies. Revoke the project too to prevent this.",
-                    ));
-                }
-            }
+            sheet
+        };
+        self.show(sheet)
+    }
+
+    /// Reviews `sheet`; only its primary action applies `change`.
+    pub(in crate::desktop::macos) fn change_access(
+        &self,
+        before: &desktop::Profile,
+        sheet: Sheet,
+        change: impl FnOnce(&desktop::ProfileStore) -> Result<(), &'static str>,
+    ) {
+        if self.review_sheet(sheet) == Answer::Primary {
+            self.apply_access(before, change);
         }
-        details.push_str(&remaining_access(&before, Some(&alias), None));
-        self.change_access(&before, "Revoke access?", &details, |store| {
-            store.revoke_grant(&alias)
-        });
     }
 
     // Leave the current worker untouched while searching or cancelling. Only
     // reconnect if it was running and its permissions still match the review.
-    pub(in crate::desktop::macos) fn change_access(
+    pub(in crate::desktop::macos) fn apply_access(
         &self,
         before: &desktop::Profile,
-        title: &str,
-        details: &str,
         change: impl FnOnce(&desktop::ProfileStore) -> Result<(), &'static str>,
     ) {
-        let running = self.worker_running();
-        let mut info = details.to_owned();
-        if running {
-            info.push_str("\n\n");
-            info.push_str(tr(
-                "Continuing reconnects WeChat, clears /use and may interrupt pending replies.",
-            ));
-        }
-        if !self.alert(title, &info, true) {
-            return;
-        }
-        let restart = running && self.worker_running();
+        let restart = self.worker_running();
         if !before.same_access(&self.meta())
             || (restart
                 && self
@@ -378,27 +404,27 @@ impl Controller {
                     .is_some_and(|w| !before.same_access(&w.started_with)))
         {
             self.refresh_menu(true);
-            self.alert(
-                "Access changed",
-                "Review the current settings and try again.",
-                false,
-            );
+            self.access_changed();
             return;
         }
         if restart {
             self.stop_worker();
         }
         if !before.same_access(&self.meta()) {
-            self.alert(
-                "Access changed",
-                "Review the current settings before starting.",
-                false,
+            self.not_applied(
+                say("Access changed meanwhile", "访问设置已变化"),
+                changed_why(),
+                restart,
             );
             return;
         }
         let result = change(&self.core().desktop);
         if let Err(e) = result {
-            self.alert("Could not update access", e, false);
+            self.not_applied(
+                say("Access not updated", "访问权限没有更新"),
+                tr(e),
+                restart,
+            );
         } else {
             if restart {
                 self.start_worker();
@@ -407,44 +433,45 @@ impl Controller {
         }
         self.refresh_menu(true);
     }
+
+    /// The settings changed since a review was shown; nothing was applied.
+    pub(in crate::desktop::macos) fn access_changed(&self) {
+        self.not_applied(
+            say("Access changed meanwhile", "访问设置已变化"),
+            changed_why(),
+            false,
+        );
+    }
+
+    /// Nothing was granted or removed. If the connection was stopped for
+    /// the change, the sheet says so and offers Reconnect with the saved
+    /// settings; the change itself is never retried.
+    fn not_applied(&self, title: &str, why: &str, stopped: bool) {
+        let sheet = Sheet::new(title).callout(
+            Tone::Warning,
+            why,
+            say("Nothing was granted or removed.", "未授予或移除任何访问。"),
+        );
+        let sheet = if stopped {
+            sheet
+                .note(say(
+                    "The connection is stopped. Reconnect uses the saved settings.",
+                    "连接已停止，重新连接将使用已保存的设置。",
+                ))
+                .safe(say("Close", "关闭"))
+                .primary(say("Reconnect", "重新连接"), Intent::Confirm)
+        } else {
+            sheet.primary(say("OK", "好"), Intent::Confirm)
+        };
+        if self.show(sheet) == Answer::Primary && stopped {
+            self.start_worker();
+        }
+    }
 }
 
-/// Everything that stays reachable after removing one grant.
-pub(in crate::desktop::macos) fn remaining_access(
-    profile: &desktop::Profile,
-    removed_grant: Option<&str>,
-    removed_project: Option<&str>,
-) -> String {
-    let mut out = format!(
-        "\n\n{}\n/use safe  ·  {}",
-        tr("Remaining WeChat access:"),
-        tr("Read-only, no tools")
-    );
-    for g in profile.active_grants() {
-        if Some(g.alias.as_str()) != removed_grant {
-            let mode = if g.allow_text_reply {
-                "Filtered replies"
-            } else {
-                "Status only"
-            };
-            out.push_str(&format!("\n/use {}  ·  {}", g.alias, tr(mode)));
-        }
-    }
-    for p in profile.active_project_grants() {
-        if Some(p.alias.as_str()) != removed_project {
-            let mode = if p.allow_text_reply {
-                "Filtered replies"
-            } else {
-                "Status only"
-            };
-            out.push_str(&format!(
-                "\n/use {}  ·  {} {}  ·  {}",
-                p.alias,
-                tr("project"),
-                p.name,
-                tr(mode)
-            ));
-        }
-    }
-    out
+fn changed_why() -> &'static str {
+    say(
+        "It changed while this was open. Review the list and try again.",
+        "此窗口打开期间设置已变化，请查看列表后重试。",
+    )
 }

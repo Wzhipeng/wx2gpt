@@ -10,7 +10,9 @@ pub use keychain::Secrets;
 pub use keychain::{DotKeychain, Keychain};
 #[cfg(target_os = "macos")]
 pub use macos::run;
+#[cfg(test)]
+pub use profile::BindingMeta;
 pub use profile::{
-    valid_label, Expiry, GrantOptions, NewProject, NotifyGate, NotifyPolicy, Profile, ProfileStore,
-    MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS,
+    valid_label, Expiry, Grant, GrantOptions, NewProject, NotifyGate, NotifyPolicy, Profile,
+    ProfileStore, ProjectGrant, MAX_GRANTS, MAX_PROJECT_GRANTS, SAFE_ALIAS,
 };

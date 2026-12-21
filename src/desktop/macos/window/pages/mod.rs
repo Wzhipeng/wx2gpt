@@ -8,15 +8,13 @@ mod settings;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{sel, DefinedClass, MainThreadOnly, Message};
-use objc2_app_kit::{
-    NSAccessibility, NSButton, NSPasteboard, NSPasteboardTypeString, NSSwitch, NSView,
-};
+use objc2_app_kit::{NSButton, NSPasteboard, NSPasteboardTypeString, NSView};
 use objc2_foundation::{NSRect, NSString};
 
 use super::controls::rect;
-use super::widgets::{Button, Kind};
+use super::widgets::{inputs, Button, Kind};
 use super::COPY_TAG;
-use crate::desktop::macos::{localization, ns, Controller};
+use crate::desktop::macos::{localization, ns, tr, Controller};
 
 pub(in crate::desktop::macos) use conversations::rows::{
     key_at, still_current, Counts, GrantKey, Kind as GrantKind, Scope,
@@ -92,10 +90,13 @@ impl Controller {
         enabled: bool,
         checked: bool,
     ) {
-        let toggle = NSSwitch::initWithFrame(self.mtm().alloc(), rect(x, y, 42., 24.));
-        toggle.setState(isize::from(checked));
-        toggle.setEnabled(enabled);
-        toggle.setAccessibilityLabel(Some(&ns(title)));
+        let toggle = inputs::switch(
+            self.mtm(),
+            rect(x, y, 42., 24.),
+            checked,
+            enabled,
+            tr(title),
+        );
         unsafe {
             toggle.setTarget(Some(self.target()));
             toggle.setAction(Some(action));

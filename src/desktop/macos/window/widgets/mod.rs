@@ -2,6 +2,7 @@
 
 mod button;
 mod draw;
+pub mod inputs;
 mod label;
 mod surface;
 

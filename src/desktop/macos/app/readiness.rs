@@ -31,7 +31,7 @@ impl Status {
 
     pub fn guidance(self) -> &'static str {
         match self {
-            Self::Checking => "Checking the local Codex account. No messages will be sent.",
+            Self::Checking => "Checking Codex. Nothing is sent.",
             Self::Missing => {
                 "Install an up-to-date ChatGPT app in Applications, then sign in to Codex."
             }

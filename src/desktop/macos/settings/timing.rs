@@ -1,25 +1,51 @@
 //! Conversation timing preferences (Settings → Timing…). Saving never
 //! changes access and never restarts running work: a running worker gets
 //! the new values on its stdin and applies them from the next use.
+//!
+//! Every field shows its unit; a value out of range is named under its own
+//! field. Reset puts the defaults into the form only: nothing is saved
+//! until Save.
 
-use objc2::rc::Retained;
-use objc2::MainThreadOnly;
-use objc2_app_kit::{NSAccessibility, NSAlert, NSTextField, NSView};
-
-use crate::desktop::macos::window::{caption, rect, text};
-use crate::desktop::macos::{ns, tr, Controller, FIRST_BUTTON};
+use crate::desktop::macos::localization::say;
+use crate::desktop::macos::sheet::{Field, Intent, Invalid, Sheet, Tone};
+use crate::desktop::macos::Controller;
 use crate::gateway::timing::{IDLE_MINUTES, MENU_MINUTES, NOTICE_MINUTES, PAGE_SIZE};
 use crate::gateway::Timing;
 
-const WIDTH: f64 = 470.;
-const ROW: f64 = 34.;
+/// One timing field: English and Chinese label and unit, the range as
+/// (low, default, high), and whether 0 turns it off.
+struct Row {
+    label: (&'static str, &'static str),
+    unit: (&'static str, &'static str),
+    range: (u32, u32, u32),
+    zero_off: bool,
+}
 
-/// Labels and range captions; English keys, translated with `tr`.
-const ROWS: [(&str, &str); 4] = [
-    ("Conversation idle timeout", "minutes (1–240)"),
-    ("Menu and input timeout", "minutes (1–15)"),
-    ("Conversations per menu page", "conversations (3–12)"),
-    ("Still-working notice after", "minutes (0 = off, 5–120)"),
+const ROWS: [Row; 4] = [
+    Row {
+        label: ("Idle timeout", "空闲超时"),
+        unit: ("min", "分钟"),
+        range: IDLE_MINUTES,
+        zero_off: false,
+    },
+    Row {
+        label: ("Menu expires", "菜单有效期"),
+        unit: ("min", "分钟"),
+        range: MENU_MINUTES,
+        zero_off: false,
+    },
+    Row {
+        label: ("Chats per page", "每页会话"),
+        unit: ("chats", "个"),
+        range: PAGE_SIZE,
+        zero_off: false,
+    },
+    Row {
+        label: ("Long task notice", "长任务提醒"),
+        unit: ("min", "分钟"),
+        range: NOTICE_MINUTES,
+        zero_off: true,
+    },
 ];
 
 fn values(t: &Timing) -> [u32; 4] {
@@ -31,16 +57,48 @@ fn values(t: &Timing) -> [u32; 4] {
     ]
 }
 
-/// Parses the four fields. `None` names nothing: the caller shows the ranges.
-pub(in crate::desktop::macos) fn parse(fields: [&str; 4]) -> Option<Timing> {
+/// The unit beside the field, with the off value where there is one.
+fn unit_text(row: &Row) -> String {
+    let unit = say(row.unit.0, row.unit.1);
+    if row.zero_off {
+        format!("{unit}{}", say(", 0 = off", "，0 关闭"))
+    } else {
+        unit.to_owned()
+    }
+}
+
+/// "1–240 min", or "0 (off) or 5–120 min".
+fn range_text(row: &Row) -> String {
+    let (lo, _, hi) = row.range;
+    let span = format!("{lo}–{hi} {}", say(row.unit.0, row.unit.1));
+    if row.zero_off {
+        format!("{}{span}", say("0 (off) or ", "0（关闭）或 "))
+    } else {
+        span
+    }
+}
+
+/// Reads the four fields. The first one that is not a whole number in its
+/// range is named, with what it accepts.
+pub(in crate::desktop::macos) fn check(fields: &[String]) -> Result<Timing, Invalid> {
     let mut v = [0u32; 4];
-    for (slot, raw) in v.iter_mut().zip(fields) {
-        let raw = raw.trim();
-        *slot = if raw.is_empty() {
-            None
-        } else {
-            raw.parse().ok()
-        }?;
+    for (i, row) in ROWS.iter().enumerate() {
+        let raw = fields.get(i).map_or("", |s| s.trim());
+        let (lo, _, hi) = row.range;
+        let ok = raw
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (lo..=hi).contains(n) || (row.zero_off && *n == 0));
+        v[i] = ok.ok_or_else(|| {
+            Invalid::at(
+                i,
+                format!(
+                    "{} {}",
+                    say("Whole number:", "请输入整数："),
+                    range_text(row)
+                ),
+            )
+        })?;
     }
     let t = Timing {
         idle_minutes: v[0],
@@ -48,42 +106,52 @@ pub(in crate::desktop::macos) fn parse(fields: [&str; 4]) -> Option<Timing> {
         page_size: v[2],
         notice_minutes: v[3],
     };
-    t.valid().then_some(t)
+    // The ranges above are the gateway's own, so this always holds.
+    t.valid().then_some(t).ok_or(Invalid {
+        field: None,
+        why: say("These values cannot be saved.", "这些值无法保存。").to_owned(),
+    })
 }
 
 impl Controller {
     pub(in crate::desktop::macos) fn edit_timing(&self) {
-        let mut shown = self.meta().timing.sanitized();
-        loop {
-            let (alert, fields) = self.timing_dialog(&shown);
-            let choice = self.run_modal(&alert);
-            let typed: Vec<String> = fields.iter().map(|f| f.stringValue().to_string()).collect();
-            match choice {
-                c if c == FIRST_BUTTON => {
-                    let Some(timing) = parse([&typed[0], &typed[1], &typed[2], &typed[3]]) else {
-                        self.alert(
-                            "Check the values",
-                            "Use whole numbers within the ranges shown. Enter 0 to turn the notice off.",
-                            false,
-                        );
-                        // Keep what the user typed where it parses.
-                        shown = Timing {
-                            idle_minutes: typed[0].trim().parse().unwrap_or(shown.idle_minutes),
-                            menu_minutes: typed[1].trim().parse().unwrap_or(shown.menu_minutes),
-                            page_size: typed[2].trim().parse().unwrap_or(shown.page_size),
-                            notice_minutes: typed[3].trim().parse().unwrap_or(shown.notice_minutes),
-                        };
-                        continue;
-                    };
-                    self.save_timing(timing);
-                    return;
-                }
-                c if c == FIRST_BUTTON + 2 => {
-                    shown = Timing::default();
-                    continue;
-                }
-                _ => return,
-            }
+        let shown = values(&self.meta().timing.sanitized());
+        let defaults = values(&Timing::default());
+        let mut sheet = Sheet::new(say("Conversation timing", "会话时间设置")).subtitle(say(
+            "Applies from the next use. Running tasks continue.",
+            "下次使用时生效，运行中的任务不受影响。",
+        ));
+        for ((row, value), default) in ROWS.iter().zip(shown).zip(defaults) {
+            sheet = sheet.field(Field::number(
+                say(row.label.0, row.label.1),
+                value,
+                default,
+                &unit_text(row),
+            ));
+        }
+        let ranges: Vec<String> = ROWS
+            .iter()
+            .zip(defaults)
+            .map(|(row, d)| {
+                format!(
+                    "{}: {}  ({} {d})",
+                    say(row.label.0, row.label.1),
+                    range_text(row),
+                    say("default", "默认")
+                )
+            })
+            .collect();
+        let sheet = sheet
+            .note(say(
+                "Running, queued and approval time is not idle.",
+                "运行、排队和等待审批不计入空闲时间。",
+            ))
+            .details(say("Allowed values", "取值范围"), ranges)
+            .reset(say("Reset to Defaults", "恢复默认值"))
+            .safe(say("Cancel", "取消"))
+            .primary(say("Save Settings", "保存设置"), Intent::Confirm);
+        if let (_, Some(timing)) = self.form(sheet, check) {
+            self.save_timing(timing);
         }
     }
 
@@ -97,46 +165,21 @@ impl Controller {
                 .as_mut()
                 .is_some_and(|w| w.is_running() && !w.send_timing(&timing));
             if missed {
-                self.alert(
-                    "Saved",
-                    "The new timing applies after the next Start.",
-                    false,
+                self.inform(
+                    Tone::Ok,
+                    say("Timing saved", "时间设置已保存"),
+                    say("Not applied to this connection", "本次连接未应用"),
+                    say("Applies after the next Start.", "下次开始连接后生效。"),
                 );
             }
         }
         self.report(r);
         self.refresh_menu(true);
     }
-
-    fn timing_dialog(&self, t: &Timing) -> (Retained<NSAlert>, Vec<Retained<NSTextField>>) {
-        let mtm = self.mtm();
-        let height = ROW * ROWS.len() as f64;
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., WIDTH, height));
-        let mut fields = Vec::new();
-        for (i, ((label, unit), value)) in ROWS.iter().zip(values(t)).enumerate() {
-            let y = height - ROW * (i as f64 + 1.) + 5.;
-            text(&view, tr(label), rect(0., y + 2., 210., 20.), 13., 0.);
-            let field = NSTextField::new(mtm);
-            field.setFrame(rect(216., y, 56., 24.));
-            field.setStringValue(&ns(&value.to_string()));
-            field.setAccessibilityLabel(Some(&ns(label)));
-            view.addSubview(&field);
-            caption(&view, tr(unit), rect(280., y + 3., WIDTH - 280., 18.));
-            fields.push(field);
-        }
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&ns("Conversation timing"));
-        alert.setInformativeText(&ns("Changes apply to new menus, new selections and the next finished request. Running work continues. Time while a request runs, waits in the queue or waits for approval does not count as idle. Rename confirmations last at most 5 minutes."));
-        alert.addButtonWithTitle(&ns("Save"));
-        alert.addButtonWithTitle(&ns("Cancel"));
-        alert.addButtonWithTitle(&ns("Reset to Defaults"));
-        alert.setAccessoryView(Some(&view));
-        (alert, fields)
-    }
 }
 
 /// Defaults and ranges are shared with the gateway; checked here so the
-/// captions above never drift from the enforced limits.
+/// texts above never drift from the enforced limits.
 const _: () = {
     assert!(IDLE_MINUTES.0 == 1 && IDLE_MINUTES.2 == 240);
     assert!(MENU_MINUTES.0 == 1 && MENU_MINUTES.2 == 15);
@@ -148,23 +191,41 @@ const _: () = {
 mod tests {
     use super::*;
 
+    fn typed(v: [&str; 4]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn fields_parse_within_ranges_only() {
-        assert_eq!(parse(["15", "5", "8", "0"]), Some(Timing::default()));
+        assert_eq!(check(&typed(["15", "5", "8", "0"])), Ok(Timing::default()));
         assert_eq!(
-            parse([" 240 ", "15", "12", "120"]).map(|t| t.idle_minutes),
-            Some(240)
+            check(&typed([" 240 ", "15", "12", "120"])).map(|t| t.idle_minutes),
+            Ok(240)
         );
-        for bad in [
-            ["0", "5", "8", "0"],
-            ["15", "16", "8", "0"],
-            ["15", "5", "2", "0"],
-            ["15", "5", "8", "3"],
-            ["15", "5", "8", ""],
-            ["1.5", "5", "8", "0"],
-            ["-1", "5", "8", "0"],
+        for (bad, field) in [
+            (["0", "5", "8", "0"], 0),
+            (["15", "16", "8", "0"], 1),
+            (["15", "5", "2", "0"], 2),
+            (["15", "5", "8", "3"], 3),
+            (["15", "5", "8", ""], 3),
+            (["1.5", "5", "8", "0"], 0),
+            (["-1", "5", "8", "0"], 0),
         ] {
-            assert_eq!(parse(bad), None, "{bad:?}");
+            assert_eq!(
+                check(&typed(bad)).map_err(|e| e.field),
+                Err(Some(field)),
+                "{bad:?}"
+            );
         }
+        assert!(check(&[]).is_err(), "missing fields never save");
+    }
+
+    #[test]
+    fn the_form_starts_from_the_saved_values_and_resets_to_defaults() {
+        assert_eq!(values(&Timing::default()), [15, 5, 8, 0]);
+        assert_eq!(ROWS.len(), values(&Timing::default()).len());
+        assert!(range_text(&ROWS[3]).contains("120"));
+        assert!(unit_text(&ROWS[3]).contains('0'), "the off value is shown");
+        assert_eq!(unit_text(&ROWS[0]), say("min", "分钟"));
     }
 }

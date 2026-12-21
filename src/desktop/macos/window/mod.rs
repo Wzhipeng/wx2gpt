@@ -15,7 +15,7 @@ pub(super) mod style;
 mod toolbar;
 pub(super) mod widgets;
 use controls::*;
-pub(super) use controls::{caption, rect, text};
+pub(super) use controls::{caption, rect};
 pub(super) use pages::CopiedButton;
 pub(super) use pages::{key_at, still_current, Counts, GrantKey, GrantKind, Scope};
 pub(super) use toolbar::Toolbar;
@@ -29,7 +29,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use super::{app::readiness::Status, ns, tr, Controller};
+use super::{app::readiness::Status, localization::say, ns, tr, Controller};
 use crate::desktop::Profile;
 use layout::{Frame, Layout};
 use style::{Palette, Type};
@@ -73,6 +73,8 @@ pub(super) struct Ui {
     pub grants: Vec<GrantKey>,
     /// Whether the last render used the dark palette.
     pub dark: bool,
+    /// Why the last settings switch did not take, shown on the Settings page.
+    pub settings_note: Option<String>,
 }
 
 /// Tags of copy buttons start here; revoke buttons use the grant index.
@@ -360,13 +362,15 @@ impl Controller {
             Type::Title,
             p.text,
         );
+        // Below the actions, so it can use the whole width and wrap once
+        // in a narrow window instead of losing its end.
         widgets::wrapping(
             view,
             subtitle,
-            rect(h.x, h.y, (right - h.x).max(h.w * 0.5), 22.),
+            rect(h.x, h.y - 12., h.w, 34.),
             Type::Body,
             p.body,
-            1,
+            2,
         );
         buttons
     }
@@ -429,91 +433,147 @@ impl Controller {
         );
         paragraph(
             view,
-            tr("wx2gpt cannot read its settings in ~/.wx2gpt/desktop. Nothing is sent until this is fixed."),
+            tr("Cannot read settings in ~/.wx2gpt/desktop. Nothing is sent until fixed."),
             rect(b.x + 72., b.top() - 96., b.w - 92., 72.),
         );
     }
 
     /// Before pairing: two numbered steps on one surface, the next one
-    /// carrying the page's only primary action.
+    /// carrying the page's only primary action. The subtitle says which
+    /// step is next. In a narrow window each button moves below its text,
+    /// so the steps wrap instead of being cut.
     fn welcome(&self, view: &NSView, l: &Layout) {
         let status = self.core().check.status;
         let ready = status == Status::Ready;
         let idle = self.core().pairing.is_none();
         let p = style::current();
-        self.header(
-            view,
-            l,
-            tr("Welcome"),
-            tr("Two steps: check Codex on this Mac, then scan with WeChat."),
-            &[],
-        );
+        let subtitle = match status {
+            Status::Ready => say(
+                "Codex is ready. Pair your WeChat next.",
+                "Codex 已就绪，请绑定微信。",
+            ),
+            Status::Checking => say(
+                "Checking Codex on this Mac…",
+                "正在检查这台 Mac 上的 Codex…",
+            ),
+            _ => say(
+                "First get Codex ready on this Mac, then pair WeChat.",
+                "请先让这台 Mac 上的 Codex 就绪，再绑定微信。",
+            ),
+        };
+        self.header(view, l, tr("Welcome"), subtitle, &[]);
         let b = l.body;
-        let card_h = 220.;
-        let top = b.top();
-        card(view, rect(b.x, top - card_h, b.w, card_h));
         let button_w = 156.;
+        let narrow = b.w < 600.;
         let text_x = b.x + 72.;
-        let text_w = b.w - 72. - button_w - 36.;
+        let text_w = if narrow {
+            b.w - 92.
+        } else {
+            b.w - 72. - button_w - 36.
+        };
+        let codex_hint = if ready {
+            say(
+                "Signed in. Nothing is shared yet.",
+                "已登录，尚未共享任何内容。",
+            )
+        } else {
+            tr(status.guidance())
+        };
+        struct Step<'a> {
+            icon: &'static str,
+            role: Role,
+            title: String,
+            hint: &'a str,
+            button: (Kind, &'static str, &'static str, objc2::runtime::Sel, bool),
+        }
         let steps = [
-            (
-                if ready {
+            Step {
+                icon: if ready {
                     "checkmark.circle.fill"
                 } else {
                     "desktopcomputer"
                 },
-                if ready { Role::Accent } else { Role::Warning },
-                format!("1  {}", tr(status.label())),
-                tr(status.guidance()),
-            ),
-            (
-                "qrcode.viewfinder",
-                Role::Accent,
-                format!("2  {}", tr("Pair your own WeChat account")),
-                tr("Scan with your phone. New conversations start with read-only access."),
-            ),
+                role: if ready { Role::Accent } else { Role::Warning },
+                title: format!("1  {}", tr(status.label())),
+                hint: codex_hint,
+                button: (
+                    if ready {
+                        Kind::Secondary
+                    } else {
+                        Kind::Primary
+                    },
+                    "Check again",
+                    "arrow.clockwise",
+                    objc2::sel!(checkCodex:),
+                    status != Status::Checking,
+                ),
+            },
+            Step {
+                icon: "qrcode.viewfinder",
+                role: Role::Accent,
+                title: format!("2  {}", tr("Pair your own WeChat account")),
+                hint: tr("Scan with your phone. WeChat starts read-only."),
+                button: (
+                    if ready {
+                        Kind::Primary
+                    } else {
+                        Kind::Secondary
+                    },
+                    if idle { "Pair WeChat…" } else { "Pairing..." },
+                    "qrcode",
+                    objc2::sel!(pair:),
+                    idle && ready,
+                ),
+            },
         ];
-        for (i, (icon, role, title, hint)) in steps.iter().enumerate() {
-            let y = top - 26. - 100. * i as f64;
-            tile(view, icon, b.x + 20., y - 40., *role);
+        let mtm = self.mtm();
+        let heights: Vec<f64> = steps
+            .iter()
+            .map(|s| {
+                let hint = text_height(mtm, s.hint, Type::Body, text_w).max(18.);
+                let below = if narrow { 14. + 36. } else { 0. };
+                (24. + 6. + hint + below).max(if narrow { 0. } else { 56. })
+            })
+            .collect();
+        let card_h = 26. + heights.iter().sum::<f64>() + 28. * (steps.len() - 1) as f64 + 24.;
+        let top = b.top();
+        card(view, rect(b.x, top - card_h, b.w, card_h));
+        let mut y = top - 26.;
+        for (i, (step, h)) in steps.iter().zip(&heights).enumerate() {
+            if i > 0 {
+                y -= 14.;
+                rule(view, rect(text_x, y, b.w - 92., 1.));
+                y -= 14.;
+            }
+            tile(view, step.icon, b.x + 20., y - 38., step.role);
             widgets::label(
                 view,
-                title,
-                rect(text_x, y - 24., text_w, 22.),
+                &step.title,
+                rect(text_x, y - 22., text_w, 22.),
                 Type::Name,
                 p.text,
             );
-            paragraph(view, hint, rect(text_x, y - 72., text_w, 44.));
-        }
-        rule(view, rect(text_x, top - 116., b.w - 92., 1.));
-        self.styled_button(
-            view,
-            if ready {
-                Kind::Secondary
+            let hint_h = text_height(mtm, step.hint, Type::Body, text_w).max(18.);
+            widgets::wrapping(
+                view,
+                step.hint,
+                rect(text_x, y - 28. - hint_h, text_w, hint_h),
+                Type::Body,
+                p.body,
+                0,
+            );
+            let (kind, title, symbol, action, enabled) = step.button;
+            let frame = if narrow {
+                rect(text_x, y - h, button_w, 36.)
             } else {
-                Kind::Primary
-            },
-            "Check again",
-            Some("arrow.clockwise"),
-            objc2::sel!(checkCodex:),
-            rect(b.right() - button_w - 20., top - 64., button_w, 36.),
-            status != Status::Checking,
-        );
-        let pair = self.styled_button(
-            view,
-            if ready {
-                Kind::Primary
-            } else {
-                Kind::Secondary
-            },
-            if idle { "Pair WeChat…" } else { "Pairing..." },
-            Some("qrcode"),
-            objc2::sel!(pair:),
-            rect(b.right() - button_w - 20., top - 164., button_w, 36.),
-            idle && ready,
-        );
-        if idle && ready {
-            pair.setKeyEquivalent(&ns("\r"));
+                rect(b.right() - button_w - 20., y - 40., button_w, 36.)
+            };
+            let button =
+                self.styled_button(view, kind, title, Some(symbol), action, frame, enabled);
+            if kind == Kind::Primary && enabled && action == objc2::sel!(pair:) {
+                button.setKeyEquivalent(&ns("\r"));
+            }
+            y -= h;
         }
         let below = top - card_h - 16.;
         if crate::platform::private_fs::home_dir().is_ok_and(|dir| {
@@ -530,10 +590,15 @@ impl Controller {
                 idle && ready,
             );
         } else {
-            caption(
+            let text = tr("No OpenClaw required. Credentials stay in macOS Keychain.");
+            let h = text_height(mtm, text, Type::Caption, b.w).max(16.);
+            widgets::wrapping(
                 view,
-                tr("No OpenClaw required. Credentials stay in macOS Keychain."),
-                rect(b.x, below - 20., b.w, 18.),
+                text,
+                rect(b.x, below - h, b.w, h),
+                Type::Caption,
+                p.body,
+                0,
             );
         }
     }

@@ -27,6 +27,9 @@ pub enum Fill {
     SidebarPanel,
     /// A soft wash of a color role, for icon tiles.
     Wash(Role, f64),
+    /// A sheet callout: pale amber or red with a stronger border.
+    Caution,
+    Alarm,
 }
 
 /// Palette roles a wash can use.
@@ -82,6 +85,14 @@ define_class!(
                 Fill::Sidebar => (style::color(p.sidebar), None),
                 Fill::SidebarPanel => (style::color(p.sidebar_panel), None),
                 Fill::Wash(role, a) => (style::alpha(role.rgb(&p), a), None),
+                Fill::Caution => (
+                    style::color(p.warning_tint),
+                    Some(blend(p.warning_tint, p.warning)),
+                ),
+                Fill::Alarm => (
+                    style::color(p.danger_tint),
+                    Some(blend(p.danger_tint, p.danger)),
+                ),
             };
             draw::fill(frame, radius, &fill);
             if let Some(border) = border {

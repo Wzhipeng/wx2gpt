@@ -10,6 +10,7 @@ use super::super::style::{self, Type};
 use super::super::widgets::{self, Kind, Role};
 use crate::desktop::macos::access::grant_options::phone_command;
 use crate::desktop::macos::app::readiness::Status;
+use crate::desktop::macos::localization::say;
 use crate::desktop::macos::{tr, Controller};
 use crate::desktop::{Profile, SAFE_ALIAS};
 
@@ -26,7 +27,7 @@ struct Section {
 /// a conversation that is actually shared (the shortest name, so it fits),
 /// or the safe chat.
 fn sections(meta: &Profile) -> [Section; 4] {
-    let say = |zh: &str, en: &str| if meta.phone_english { en } else { zh }.to_owned();
+    let phone = |zh: &str, en: &str| if meta.phone_english { en } else { zh }.to_owned();
     let shared = meta
         .active_grants()
         .into_iter()
@@ -40,35 +41,35 @@ fn sections(meta: &Profile) -> [Section; 4] {
         .min_by_key(|(_, name)| name.chars().count());
     let switch_to = match shared {
         Some((_, name)) => phone_command(meta.phone_english, name),
-        None => say("切换", "switch"),
+        None => phone("切换", "switch"),
     };
     let alias = shared.map_or(SAFE_ALIAS, |(alias, _)| alias);
     [
         Section {
             title: "Everyday",
             steps: vec![
-                (say("切换", "switch"), "Pick a chat by number."),
+                (phone("切换", "switch"), "Pick a chat by number."),
                 (switch_to, "Switch while a task runs."),
-                (say("只问", "ask once"), "Ask another chat once."),
+                (phone("只问", "ask once"), "Ask another chat once."),
             ],
         },
         Section {
             title: "Ways out",
             steps: vec![
-                (say("取消", "cancel"), "Close a menu. Tasks keep running."),
-                (say("退出", "exit"), "Back to the read-only chat."),
-                (say("任务", "tasks"), "Stop read-only tasks only."),
-                (say("暂停", "pause"), "Pause all. Resume on this Mac."),
+                (phone("取消", "cancel"), "Close a menu. Tasks keep running."),
+                (phone("退出", "exit"), "Back to the read-only chat."),
+                (phone("任务", "tasks"), "Stop read-only tasks only."),
+                (phone("暂停", "pause"), "Pause all. Resume on this Mac."),
             ],
         },
         Section {
             title: "How long things are kept",
             steps: vec![
-                (say("收藏", "favorite"), "Save the current chat."),
-                (say("常用", "favorites"), "Favorites, kept until restart."),
-                (say("今日", "today"), "Tasks reset on restart too."),
+                (phone("收藏", "favorite"), "Save the current chat."),
+                (phone("常用", "favorites"), "Favorites, kept until restart."),
+                (phone("今日", "today"), "Tasks reset on restart too."),
                 (
-                    say("今日消息", "dot inbox"),
+                    phone("今日消息", "dot inbox"),
                     "Dot excerpts, cleared at midnight.",
                 ),
             ],
@@ -78,7 +79,7 @@ fn sections(meta: &Profile) -> [Section; 4] {
             steps: vec![
                 (format!("/use {alias}"), "Switch by alias."),
                 (
-                    format!("/ask {SAFE_ALIAS} {}", say("回复 OK", "Reply OK")),
+                    format!("/ask {SAFE_ALIAS} {}", phone("回复 OK", "Reply OK")),
                     "Ask the read-only chat once.",
                 ),
             ],
@@ -92,13 +93,22 @@ const AFTER: f64 = 18.;
 
 impl Controller {
     pub(in crate::desktop::macos) fn guide_page(&self, view: &NSView, l: &Layout, meta: &Profile) {
-        self.header(
-            view,
-            l,
-            tr("Guide"),
-            tr("Send these in WeChat; click one to copy. They follow the phone language set in Settings, not this window's."),
-            &[],
+        // The commands follow the phone's language, which is separate from
+        // this window's; the subtitle names it so the two are not confused.
+        let language = if meta.phone_english {
+            "English"
+        } else {
+            "中文"
+        };
+        let subtitle = format!(
+            "{} · {language}. {}",
+            say("WeChat command language", "微信指令语言"),
+            say(
+                "Click a command to copy it; change the language in Settings.",
+                "点击指令即可拷贝；可在「设置」中更改语言。",
+            )
         );
+        self.header(view, l, tr("Guide"), &subtitle, &[]);
         let sections = sections(meta);
         let check = self.core().check.status;
         let p = style::current();
@@ -129,12 +139,13 @@ impl Controller {
                     rule(&doc, rect(16., row_y + ROW, inner - 32., 1.));
                 }
                 self.command(&doc, send, rect(12., row_y + 8., command_w, 34.));
-                widgets::label(
+                widgets::wrapping(
                     &doc,
                     tr(meaning),
-                    rect(text_x, row_y + 16., inner - text_x - 14., 18.),
+                    rect(text_x, row_y + 7., inner - text_x - 14., 36.),
                     Type::Body,
                     p.text,
+                    2,
                 );
             }
             y -= AFTER;
@@ -176,12 +187,13 @@ impl Controller {
         } else {
             tr(check.guidance())
         };
-        widgets::label(
+        widgets::wrapping(
             &doc,
             next,
-            rect(66., y + 17., text_w, 17.),
+            rect(66., y + 6., text_w, 30.),
             Type::Caption,
             p.body,
+            2,
         );
         self.styled_button(
             &doc,

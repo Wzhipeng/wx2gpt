@@ -8,7 +8,7 @@ The **Dot** page lets Dot answer text you send with `/dot TEXT` or **menu → Do
 
 ### Set up
 
-1. Pair WeChat. On the **Dot** page choose **Turn On Dot…** and confirm. Choose **Start**.
+1. Pair WeChat. On the **Dot** page choose **Turn On Dot…** and confirm with **Turn On Local Access**. This only opens the event service on this Mac; the cloud side is yours to set up below. Choose **Start**.
 2. In your OpenAI Tunnel, add a stdio MCP server that runs
 
    ```sh

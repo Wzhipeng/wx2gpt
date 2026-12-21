@@ -28,35 +28,60 @@ Use the [source installer](../../README.md#install) or a trusted signed release.
 
 The sidebar shows the connection status as an icon and text, a **Start** / **Stop** button and four pages:
 
-- **Conversations** shows the read-only safe chat, then one list of shared chats and projects. A search field (⌘F, Esc clears) and **All / Chats / Projects** (with counts of real grants) filter it without contacting Codex or changing access. A chat inside a shared project is also found by that project's name. Each row shows its reply mode, a temporary end date first when there is one, its folder or project and any nickname. The command button shows what to send on the phone, in the phone's language (`切到 支付` or `switch to 支付`); click it to copy. It never switches anything on the Mac. The nickname is the name you say on the phone; the alias is only for typed `/use` shortcuts. The quiet ⊖ button at the end of a row revokes that grant after a review; it acts only if the exact grant it showed (kind, alias and ID) still exists. **Add chat** and **Share project** open the picker described under [Routes](#routes).
+- **Conversations** shows the read-only safe chat, then one list of shared chats and projects. A search field (⌘F, Esc clears) and **All / Chats / Projects** (with counts of real grants) filter it without contacting Codex or changing access. A chat inside a shared project is also found by that project's name. Each row shows its reply mode, a temporary end date first when there is one, its folder or project and any nickname. The command button shows what to send on the phone, in the phone's language (`切到 支付` or `switch to 支付`); click it to copy. It never switches anything on the Mac. The nickname is the name you say on the phone; the alias is only for typed `/use` shortcuts. The quiet ⊖ button at the end of a row revokes that grant after a review; it acts only if the exact grant it showed (kind, alias and ID) still exists. The review says whether WeChat loses the chat or may still reach it through a shared project with the same folder (a folder match is not proof that Codex lists the chat in that project), counts what stays usable without counting grants that wait for review, and lists it behind **Show what stays**. If removing a status-only grant would let a project's text replies through, the sheet says so in red, shows the reply now and after removal, advises stopping the project share first, and the action reads **Remove and Allow Text**; this applies to a status-only grant waiting for review too, because it still keeps replies at status only. Stopping a project share says how many individually granted chats in its folder are not affected. While searching, each group heading reads "Found N of M". If the connection is offline or stopped after an error, **Reconnect** starts it again with the saved settings. **Add chat** and **Share project** open the picker described under [Routes](#routes).
 - **Dot** is the opt-in setup for Dot through MCP Events. See [Dot](dot.md).
-- **Settings** is grouped into titled panels. **Startup and connection**: open at login, connect automatically and keep the Mac awake, all off by default; enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat**: Mac name on the phone, reply language and conversation timing. **Notifications**: [local notifications](notifications.md) (off by default) and their limits. **Pairing**: **Forget Pairing…**, kept apart at the end. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Conversation timing → Edit** sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
+- **Settings** is grouped into titled panels. **Startup and connection**: open at login, connect automatically and keep the Mac awake, all off by default; enable both login and automatic connection to reconnect after signing in to your Mac. **WeChat**: Mac name on the phone, reply language and conversation timing. **Notifications**: [local notifications](notifications.md) (off by default) and their limits. **Pairing**: **Forget Pairing…**, kept apart at the end. If macOS refuses the login item or the power helper does not respond, the switch shows the real state again and the reason appears at the top of Settings with the System Settings path. **WeChat replies in English** switches phone menus and replies from Simplified Chinese. **Name on the phone** is edited in one step: up to 16 plain characters, empty for none, with problems shown under the field; a running connection reconnects to show it. **Conversation timing → Edit** opens a form with short labels (**Idle timeout**, **Menu expires**, **Chats per page**, **Long task notice**), a unit after each field and **Allowed values**; a value out of range is named under its own field, and **Reset to Defaults** changes the form only, until **Save Settings**. It sets the idle timeout (default 15 min, 1–240), the menu and input timeout (5, 1–15; rename confirmations at most 5), conversations per page (8, 3–12) and an optional one-time still-working notice (off, or 5–120 min). It is saved in `desktop.json` under `timing`; missing or out-of-range values use the defaults. Saving never changes access and never restarts the worker: a running gateway receives the values and applies them to new menus, new selections and the next finished request. See [commands](commands.md) for how idle time is counted.
 - **Guide** starts with what to type in WeChat: `菜单` (or `/menu` in English), a number to choose, `/ask safe Reply OK`, `/status` and `/leave`. Below that it repeats the Codex check for this Mac. Wait for the final answer.
+
+## Confirmations
+
+Every confirmation, form and notice in the app is a sheet: a title and a
+subtitle that name the target, a colored callout with the key consequence,
+labeled facts (paths and commands in a monospaced font, never cut), optional
+details behind a disclosure and the actions at the bottom right. Long
+content scrolls; the actions stay visible. **Esc always takes the safe way
+out** (Cancel or Back to Edit) in both languages. Return confirms only
+harmless actions such as Save; it never grants, widens, removes or unpairs,
+and those sheets start with the focus on the safe button. Removals use a red
+button. A running connection is reconnected only after you confirm, and the
+sheet says so first. Wording is short: each fact appears once. When Codex
+cannot be read or the connection cannot start, the sheet says nothing changed
+and offers **Try Again**. Sheets and pickers stay visible while wx2gpt is in
+the background and never take focus from another app; the Dock icon bounces
+once instead. The only system alert left appears when wx2gpt cannot open at
+all.
 
 ## Pairing
 
 Choose **Pair WeChat…** in the window to show a QR code. Scan it
 with WeChat on your phone and confirm there. If WeChat asks for a
-verification code, enter it in the secure prompt. Before anything is saved,
-wx2gpt asks for a final local confirmation with a safety warning. Choosing
-**Discard** saves nothing.
+verification code, enter it in the secure field; a wrong format is
+explained under the field, and the code is cleared when the sheet closes.
+Before anything is saved, wx2gpt asks for a final local confirmation that
+lists what the account can do. **Confirm Pairing** saves; **Discard**, Esc
+and Return save nothing. After saving, the same window shows the next step:
+**Done** or **Add a Chat…**.
 
 - The QR code is drawn in memory. It is never written to disk, logged or
   opened in a browser. Only an HTTPS `liteapp.weixin.qq.com` QR is accepted.
-  Codes expire after 5 minutes. Temporary network failures retry. Use
-  **New QR code** if the code expires or cannot load. Scan only the latest
-  code. Redirects are refused.
+  Codes expire after 5 minutes. Temporary network failures retry. The
+  window offers **Retry Connection** after a network failure and **New QR
+  code** for an expired code. Scan only the latest code. Redirects are
+  refused. Without Codex, pairing does not start; the welcome page says
+  what to install or sign in to.
 - The bot token is stored only in the macOS Keychain (service
   `org.wx2gpt.desktop.ilink`). There is no plaintext fallback.
 - A new pairing never replaces an existing one silently. Use **Forget
-  Pairing...** first. Forgetting deletes the Keychain item, all project
-  grants and the message state. A newly paired account starts clean and
+  Pairing…** first. Its sheet lists what goes and confirms with a red
+  **Unpair**. Unpairing deletes the Keychain item, all grants, the Dot
+  subscription and the message state. A newly paired account starts clean and
   never inherits grants or state from a previous one.
 - WeChat is polled only while the gateway is started. Nothing polls while
   the app is unpaired, except the QR status during pairing.
 
 If a local OpenClaw account index exists, **Use Existing Bot…** offers a one-time
-import. Stop other consumers first. After local confirmation the app validates
+import. Stop other consumers first. After local confirmation (**Import
+Pairing**) the app validates
 the single account, locks the binding and saves the token to Keychain. It leaves
 the original files alone. It never imports a project grant or CLI checkpoint.
 Forgetting a pairing does not remove those original files.
@@ -78,8 +103,15 @@ Forgetting a pairing does not remove those original files.
   only for a result chosen under the current search. Fill in an optional
   nickname, keep the automatic alias or type one, and choose **Access lasts**
   (**Never expires** by default; 1, 7 or 30 days) and **WeChat receives**
-  (**Status only** by default). The confirmation always names the duration.
-  Esc clears the search first, then cancels. **A granted
+  (**Status only** by default). **Review…** opens a review over the picker:
+  the title and subtitle name the chat or project with its folder and the
+  end of its ID, the full folder path is shown uncut, and the permissions,
+  WeChat command, reply mode and duration are listed. **Back to Edit** (or
+  Esc) returns to the picker with the search, the chosen row, the scroll
+  position and every option as they were; nothing is granted until you
+  choose **Grant Access** or **Share Project**. Return never grants. In the
+  picker, Esc clears the search first, then cancels; while searching, the
+  count reads "Found N of M". **A granted
   conversation keeps its ORIGINAL Codex
   permissions, including tool use and file writes.** Grants are status-only
   unless you choose filtered text. The app lists up to
@@ -140,8 +172,8 @@ mode) and the Dot consent it started with. If any of those is changed on
 disk while it runs, it stops sending at once, including menus and status,
 and the status shows **Settings changed elsewhere**. Choose **Start** to
 reconnect with the saved settings. Changes made in this app reconnect for
-you. Timing, notification limits and the Mac name apply without
-reconnecting. A grant that simply reaches its end date is removed from
+you, after a sheet that says so. Timing and notification limits apply
+without reconnecting; a new Mac name reconnects a running connection. A grant that simply reaches its end date is removed from
 phone lists and blocks further sends without a reconnect. If it ends while
 a list is loading or between pages, the list is dropped and no further
 titles are shown; tasks of an ended grant are listed without their title.

@@ -7,13 +7,13 @@
 use objc2::rc::Retained;
 use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSControlSize, NSSearchField, NSSegmentDistribution, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSView, NSWindowOrderingMode,
+    NSAccessibility, NSSearchField, NSSegmentedControl, NSView, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSArray, NSString};
+use objc2_foundation::NSString;
 
 use super::layout::Layout;
 use super::pages::Scope;
+use super::widgets::inputs;
 use super::{frame, rect};
 use crate::desktop::macos::{ns, tr, Controller};
 
@@ -35,27 +35,18 @@ impl Controller {
     fn make_toolbar(&self) -> Toolbar {
         let mtm = self.mtm();
         let view = NSView::initWithFrame(mtm.alloc(), rect(0., 0., 400., 36.));
-        let search = NSSearchField::initWithFrame(mtm.alloc(), rect(0., 0., 200., 30.));
-        search.setControlSize(NSControlSize::Large);
-        search.setSendsWholeSearchString(false);
+        let search = inputs::search(mtm, rect(0., 0., 200., 30.), tr(FULL_HINT));
         search.setSendsSearchStringImmediately(true);
         unsafe {
             search.setTarget(Some(self.target()));
             search.setAction(Some(sel!(searchConversations:)));
         }
-        let labels: Vec<Retained<NSString>> =
-            Scope::ALL.iter().map(|s| ns(scope_title(*s))).collect();
-        let scope = unsafe {
-            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-                &NSArray::from_retained_slice(&labels),
-                NSSegmentSwitchTracking::SelectOne,
-                Some(self.target()),
-                Some(sel!(scopeConversations:)),
-                mtm,
-            )
-        };
-        scope.setControlSize(NSControlSize::Large);
-        scope.setSegmentDistribution(NSSegmentDistribution::FillEqually);
+        let titles: Vec<&str> = Scope::ALL.iter().map(|s| tr(scope_title(*s))).collect();
+        let scope = inputs::segments(mtm, &titles, tr("Show"));
+        unsafe {
+            scope.setTarget(Some(self.target()));
+            scope.setAction(Some(sel!(scopeConversations:)));
+        }
         view.addSubview(&search);
         view.addSubview(&scope);
         Toolbar {
@@ -86,7 +77,8 @@ impl Controller {
         let bar = l.toolbar;
         t.view.setFrame(frame(bar));
         let scope_w = (bar.w * 0.42).clamp(228., 330.).round();
-        t.search.setFrame(rect(0., 3., bar.w - scope_w - 12., 30.));
+        let search_w = bar.w - scope_w - 12.;
+        t.search.setFrame(rect(0., 3., search_w, 30.));
         t.scope.setFrame(rect(bar.w - scope_w, 2., scope_w, 32.));
         for scope in Scope::ALL {
             let title = format!("{} {}", tr(scope_title(scope)), ui.counts.get(scope));
@@ -94,11 +86,12 @@ impl Controller {
                 .setLabel_forSegment(&NSString::from_str(&title), scope.index());
         }
         t.scope.setSelectedSegment(ui.scope.index());
+        // Jade in light and dark alike, after an appearance change too.
+        inputs::tint(&t.scope);
         // Localized each time, so a language switch reaches them; the
-        // typed text is left alone.
-        let placeholder = ns("Search chats, projects or nicknames");
-        t.search.setPlaceholderString(Some(&placeholder));
-        t.search.setAccessibilityLabel(Some(&placeholder));
+        // typed text is left alone. A narrow field gets the short hint;
+        // the full one is always its spoken name.
+        inputs::set_search_hint(&t.search, tr(search_hint(search_w)), tr(FULL_HINT));
         t.search
             .setToolTip(Some(&ns("Filter the list (⌘F). Esc clears.")));
         t.scope.setAccessibilityLabel(Some(&ns("Show")));
@@ -169,5 +162,31 @@ impl Controller {
         self.reset_scroll();
         self.render();
         self.find();
+    }
+}
+
+const FULL_HINT: &str = "Search chats, projects or nicknames";
+
+/// The search placeholder that fits a field `width` points wide, in
+/// either language.
+fn search_hint(width: f64) -> &'static str {
+    if width >= 300. {
+        FULL_HINT
+    } else {
+        "Search"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::macos::window::layout::{layout, MIN_SIZE};
+
+    #[test]
+    fn the_narrowest_window_uses_the_short_search_hint() {
+        let l = layout(MIN_SIZE.0, MIN_SIZE.1);
+        let scope_w = (l.toolbar.w * 0.42).clamp(228., 330.).round();
+        assert_eq!(search_hint(l.toolbar.w - scope_w - 12.), "Search");
+        assert_eq!(search_hint(420.), FULL_HINT);
     }
 }

@@ -1,4 +1,6 @@
-//! Pairing state machine and owner confirmation dialogs.
+//! Pairing state machine, the pairing window and the owner's confirmations.
+//! The window shows the code, every failure with its retry, and the result:
+//! a saved pairing is reported in the same window, with the next step.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -8,25 +10,25 @@ use std::time::Duration;
 use objc2::AnyThread;
 use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSImage, NSImageScaling,
-    NSImageSymbolConfiguration, NSImageView, NSSecureTextField, NSTextAlignment, NSWindow,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAppearanceCustomization, NSApplication, NSBackingStoreType, NSColor, NSImage, NSImageScaling,
+    NSImageSymbolConfiguration, NSImageView, NSTextAlignment, NSWindow, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
+use objc2_foundation::NSData;
 
 use crate::codex;
 use crate::desktop::Keychain;
 use crate::platform::{self, lock};
 use crate::wechat::pairing::{self, Confirmed, Pairing, Status};
 
+use crate::desktop::macos::localization::say;
+use crate::desktop::macos::sheet::{Answer, Field, Intent, Invalid, Sheet, Tone};
 use crate::desktop::macos::window::style::{self, Type};
 use crate::desktop::macos::window::widgets::{label, surface, wrapping, Fill, Kind, Surface};
-use crate::desktop::macos::{ns, pairing::qr_image, tr, window::rect, Controller, FIRST_BUTTON};
+use crate::desktop::macos::{ns, pairing::qr_image, tr, window, window::rect, Controller};
 
-pub(in crate::desktop::macos) const PAIR_WARNING: &str = "The WeChat account that scanned the code will be able to send messages to Codex on this Mac.\n\n\
-By default it can only talk to a new read-only \"safe\" assistant that has no tools. \
-Existing Codex conversations are reachable only after you grant them here, one by one.\n\n\
-Only pair your own WeChat account. You can forget the pairing at any time from the menu.";
+/// Pairing size of the window.
+const WINDOW: (f64, f64) = (400., 520.);
 
 #[derive(Clone)]
 enum PairingPhase {
@@ -135,23 +137,51 @@ fn pairing_thread(shared: Arc<Mutex<PairingState>>) {
 }
 
 impl Controller {
+    /// Without Codex there is nothing to pair for: the welcome page shows
+    /// what is missing and how to fix it.
+    fn codex_ready(&self) -> bool {
+        if Path::new(codex::CODEX_BIN).is_file() {
+            return true;
+        }
+        self.check_codex();
+        self.show_page(window::PAGE_CONVERSATIONS);
+        false
+    }
+
     pub(in crate::desktop::macos) fn import_binding(&self) {
-        if self.meta().binding.is_some() || self.core().pairing.is_some() {
+        if self.meta().binding.is_some() || self.core().pairing.is_some() || !self.codex_ready() {
             return;
         }
-        if !Path::new(codex::CODEX_BIN).is_file() {
-            self.alert(
-                "Codex is missing",
-                "Install ChatGPT in Applications and sign in to Codex before connecting.",
-                false,
-            );
-            return;
-        }
-        if !self.alert(
+        let sheet = Sheet::new(say(
             "Use your existing WeChat bot?",
-            "Stop the old gateway first. This copies the single local OpenClaw bot token into macOS Keychain. The original files stay on this Mac. No project permissions are copied. Only continue if this is your own account.",
-            true,
-        ) {
+            "导入现有的微信机器人？",
+        ))
+        .subtitle(say(
+            "Uses the bot of OpenClaw on this Mac, without scanning.",
+            "使用本机 OpenClaw 的机器人，无需扫码。",
+        ))
+        .callout(
+            Tone::Warning,
+            say("Only for your own WeChat account", "只用于你自己的微信账号"),
+            say(
+                "It can then message Codex here. Stop the old gateway first.",
+                "该账号将能向本机 Codex 发消息。请先停止旧网关。",
+            ),
+        )
+        .fact(
+            say("Copied", "复制内容"),
+            say("The bot token, into the Keychain", "机器人令牌，存入钥匙串"),
+        )
+        .fact(
+            say("Not copied", "不复制"),
+            say(
+                "Permissions; original files stay unchanged",
+                "权限；原文件保持不变",
+            ),
+        )
+        .safe(say("Cancel", "取消"))
+        .primary(say("Import Pairing", "导入绑定"), Intent::Grant);
+        if self.show(sheet) != Answer::Primary {
             return;
         }
         let result = crate::wechat::load_account().and_then(|account| {
@@ -163,19 +193,21 @@ impl Controller {
         });
         match result {
             Ok(()) => self.start_worker(),
-            Err(e) => {
-                self.alert("Could not use this bot", e, false);
-            }
+            Err(e) => self.inform(
+                Tone::Warning,
+                say("Could not import this bot", "无法导入这个机器人"),
+                tr(e),
+                say(
+                    "Nothing was saved. You can pair by scanning a QR code instead.",
+                    "没有保存任何内容。你也可以改用扫码绑定。",
+                ),
+            ),
         }
         self.refresh_menu(true);
     }
 
     pub(in crate::desktop::macos) fn begin_pairing(&self) {
-        if self.meta().binding.is_some() || self.core().pairing.is_some() {
-            return;
-        }
-        if !Path::new(codex::CODEX_BIN).is_file() {
-            self.alert("Codex is missing", "Install the ChatGPT desktop app in Applications and sign in to Codex. Then choose Pair WeChat from the WX menu.", false);
+        if self.meta().binding.is_some() || self.core().pairing.is_some() || !self.codex_ready() {
             return;
         }
         let shared = Arc::new(Mutex::new(PairingState {
@@ -191,7 +223,7 @@ impl Controller {
 
     fn show_pair_window(&self) {
         let mtm = self.mtm();
-        let (w, h) = (400., 520.);
+        let (w, h) = WINDOW;
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
@@ -343,15 +375,28 @@ impl Controller {
                     | PairingPhase::NetworkDelay
                     | PairingPhase::Showing(_)
             ));
+            // A failure retries the connection; otherwise a new code helps.
+            let title = if matches!(phase, PairingPhase::Failed(_) | PairingPhase::NetworkDelay) {
+                say("Retry Connection", "重试连接")
+            } else {
+                say("New QR code", "刷新二维码")
+            };
+            if retry.title().to_string() != title {
+                retry.setTitle(&ns(title));
+            }
         }
         match phase {
-            PairingPhase::NetworkDelay => self.set_pair_label("WeChat is unreachable. Retrying with the same code. Check your network or request a new code."),
+            PairingPhase::NetworkDelay => {
+                self.set_pair_label("WeChat is unreachable. Retrying; check the network.")
+            }
             PairingPhase::Starting => self.set_pair_label("Contacting WeChat..."),
             PairingPhase::Showing(content) => {
                 if !self.show_qr(&content) {
                     return;
                 }
-                self.set_pair_label("Scan this code with WeChat on your phone, then confirm there. The code expires in 5 minutes.");
+                self.set_pair_label(
+                    "Scan with WeChat, then confirm on the phone. Expires in 5 minutes.",
+                );
             }
             PairingPhase::Scanned => self.set_pair_label("Scanned. Confirm on your phone..."),
             PairingPhase::CodeRequested => self.set_pair_label("Checking the verification code..."),
@@ -364,57 +409,73 @@ impl Controller {
             }
             PairingPhase::Confirmed(c) => {
                 lock(&shared).phase = PairingPhase::Done;
-                self.end_pairing();
+                self.set_pair_label("Scanned. Confirm on your phone...");
                 self.confirm_and_save(c);
             }
             PairingPhase::Failed(msg) => self.set_pair_label(msg),
-            PairingPhase::Expired => self.set_pair_label(
-                "This code expired. Select New QR code and scan again.",
-            ),
+            PairingPhase::Expired => {
+                self.set_pair_label("This code expired. Select New QR code and scan again.")
+            }
             PairingPhase::Done => {}
         }
     }
 
     fn ask_verify_code(&self) -> Option<String> {
-        let mtm = self.mtm();
-        loop {
-            let a = NSAlert::new(mtm);
-            a.setMessageText(&ns("Verification code"));
-            a.setInformativeText(&ns(
-                "Enter the verification code shown in WeChat on your phone.",
-            ));
-            a.addButtonWithTitle(&ns("Continue"));
-            a.addButtonWithTitle(&ns("Cancel"));
-            let field = NSSecureTextField::new(mtm);
-            field.setFrame(NSRect::new(
-                NSPoint::new(0.0, 0.0),
-                NSSize::new(220.0, 24.0),
-            ));
-            a.setAccessoryView(Some(&field));
-            if self.run_modal(&a) != FIRST_BUTTON {
-                return None;
+        let sheet = Sheet::new(say("Enter the verification code", "输入验证码"))
+            .subtitle(say(
+                "Enter the code shown in WeChat on your phone.",
+                "输入手机微信显示的验证码。",
+            ))
+            .field(Field::secure(say("Verification code", "验证码")))
+            .note(say("The code is not saved.", "验证码不会保存。"))
+            .safe(say("Cancel Pairing", "取消绑定"))
+            .primary(say("Verify", "验证"), Intent::Confirm);
+        self.form(sheet, |v| {
+            let code = v.first().map_or("", |c| c.trim());
+            if pairing::verify_code_ok(code) {
+                Ok(code.to_owned())
+            } else {
+                Err(Invalid::at(
+                    0,
+                    say(
+                        "Use the 4–16 letters or digits shown in WeChat.",
+                        "请输入微信中显示的 4–16 位字母或数字。",
+                    ),
+                ))
             }
-            let code = field.stringValue().to_string().trim().to_owned();
-            if pairing::verify_code_ok(&code) {
-                return Some(code);
-            }
-            self.alert(
-                "Invalid code",
-                "Use the 4-16 letters or digits shown in WeChat.",
-                false,
-            );
-        }
+        })
+        .1
     }
 
     fn confirm_and_save(&self, c: Confirmed) {
-        let mtm = self.mtm();
-        let a = NSAlert::new(mtm);
-        a.setAlertStyle(NSAlertStyle::Critical);
-        a.setMessageText(&ns("Pair this WeChat account with wx2gpt?"));
-        a.setInformativeText(&ns(PAIR_WARNING));
-        a.addButtonWithTitle(&ns("Pair"));
-        a.addButtonWithTitle(&ns("Discard"));
-        if self.run_modal(&a) != FIRST_BUTTON {
+        let sheet = Sheet::new(say("Pair this WeChat account?", "绑定这个微信账号？"))
+            .callout(
+                Tone::Warning,
+                say(
+                    "Only pair your own WeChat account",
+                    "只绑定你自己的微信账号",
+                ),
+                say(
+                    "Whoever controls it can use what you share here.",
+                    "控制该账号的人可使用你在本机共享的内容。",
+                ),
+            )
+            .fact(
+                say("At first", "初始权限"),
+                say("A read-only chat, no tools", "只读聊天，不使用工具"),
+            )
+            .fact(
+                say("Codex chats", "Codex 会话"),
+                say("Private until you add them", "添加前保持私密"),
+            )
+            .note(say(
+                "Unpair any time in Settings.",
+                "可随时在设置中解除绑定。",
+            ))
+            .safe(say("Discard", "放弃"))
+            .primary(say("Confirm Pairing", "确认绑定"), Intent::Grant);
+        if self.show(sheet) != Answer::Primary {
+            self.end_pairing();
             return;
         }
         let saved = self
@@ -426,29 +487,130 @@ impl Controller {
             Ok(()) => {
                 self.ivars().page.set(0);
                 self.start_worker();
-                let welcome = NSAlert::new(mtm);
-                welcome.setMessageText(&ns("WeChat paired"));
-                welcome.setInformativeText(&ns(
-                    "Once online, send a message to ClawBot for read-only chat. You can add a conversation now or later in the wx2gpt window."
-                ));
-                welcome.addButtonWithTitle(&ns("Done"));
-                welcome.addButtonWithTitle(&ns("Add Conversation"));
-                if self.run_modal(&welcome) == FIRST_BUTTON + 1 {
-                    self.begin_grant();
-                }
+                self.show_paired();
             }
             Err(e) => {
-                self.alert("Pairing not saved", e, false);
+                self.end_pairing();
+                self.inform(
+                    Tone::Warning,
+                    say("Pairing not saved", "绑定没有保存"),
+                    tr(e),
+                    say(
+                        "Nothing was changed. Pair again to retry.",
+                        "没有做任何更改。请重新绑定。",
+                    ),
+                );
             }
         }
     }
 
-    pub(in crate::desktop::macos) fn forget(&self) {
-        if !self.alert(
-            "Forget the WeChat pairing?",
-            "This stops wx2gpt, deletes the bot token from the Keychain, and removes all grants, the Dot subscription and message state. You will need to scan again to use wx2gpt.",
+    /// The pairing window after a saved pairing: what works now and the
+    /// next step. Closing it ends the pairing session.
+    fn show_paired(&self) {
+        let Some(window) = self.ivars().pair_window.borrow().clone() else {
+            return;
+        };
+        let mtm = self.mtm();
+        let (w, h) = WINDOW;
+        let p = style::palette_for(&window.effectiveAppearance());
+        style::set_current(p);
+        let root = Surface::new(mtm, rect(0., 0., w, h), Fill::Canvas, 0.);
+        label(
+            &root,
+            say("WeChat paired", "微信已绑定"),
+            rect(28., h - 68., w - 56., 30.),
+            Type::Title,
+            p.text,
+        );
+        let image = NSImageView::new(mtm);
+        image.setFrame(rect(w / 2. - 50., 290., 100., 100.));
+        placeholder(&image, "checkmark.circle.fill", &style::color(p.accent));
+        root.addSubview(&image);
+        // One next step, with the menu word in the phone's language.
+        let menu = if self.meta().phone_english {
+            "/menu"
+        } else {
+            "「菜单」"
+        };
+        let next = say(
+            "Once connected, send {} to ClawBot in WeChat.\nChats stay private until you share them.",
+            "连接后，在微信给 ClawBot 发{}。\n默认只读，未授权的会话不会共享。",
+        )
+        .replacen("{}", menu, 1);
+        let text = wrapping(
+            &root,
+            &next,
+            rect(28., 120., w - 56., 140.),
+            Type::Body,
+            p.text,
+            7,
+        );
+        text.setAlignment(NSTextAlignment::Center);
+        self.styled_button(
+            &root,
+            Kind::Secondary,
+            say("Done", "完成"),
+            None,
+            sel!(cancelPairing:),
+            rect(28., 20., 130., 36.),
             true,
-        ) {
+        );
+        self.styled_button(
+            &root,
+            Kind::Primary,
+            say("Add a Chat…", "添加会话…"),
+            Some("plus"),
+            sel!(addAfterPairing:),
+            rect(170., 20., w - 198., 36.),
+            true,
+        );
+        window.setContentView(Some(&root));
+        *self.ivars().pair_image.borrow_mut() = None;
+        *self.ivars().pair_label.borrow_mut() = None;
+        *self.ivars().retry.borrow_mut() = None;
+        *self.ivars().shown_qr.borrow_mut() = None;
+        window.makeKeyAndOrderFront(None);
+    }
+
+    pub(in crate::desktop::macos) fn forget(&self) {
+        let meta = self.meta();
+        if meta.binding.is_none() {
+            return;
+        }
+        let shared = if english_counts() {
+            format!(
+                "{} chats and {} projects",
+                meta.active_grants().len(),
+                meta.active_project_grants().len()
+            )
+        } else {
+            format!(
+                "{} 个会话和 {} 个项目",
+                meta.active_grants().len(),
+                meta.active_project_grants().len()
+            )
+        };
+        let mut sheet = Sheet::new(say("Unpair WeChat?", "解除微信绑定？"))
+            .callout(
+                Tone::Danger,
+                say("Using wx2gpt again needs a new scan", "之后需重新扫码"),
+                say(
+                    "The bot token and every grant are deleted. Tasks already sent may still finish.",
+                    "删除机器人令牌和所有授权。已发出的任务可能仍会完成。",
+                ),
+            )
+            .fact(say("Grants removed", "移除的授权"), shared)
+            .fact(say("Also removed", "同时移除"), say(
+                "Message state and the Dot subscription",
+                "消息状态和 Dot 订阅",
+            ));
+        if self.worker_running() {
+            sheet = sheet.note(say("The connection stops now.", "连接会立即停止。"));
+        }
+        let sheet = sheet
+            .safe(say("Cancel", "取消"))
+            .primary(say("Unpair", "解除绑定"), Intent::Destructive);
+        if self.show(sheet) != Answer::Primary {
             return;
         }
         self.stop_worker();
@@ -463,4 +625,8 @@ impl Controller {
         self.core_mut().notice = None;
         self.refresh_menu(true);
     }
+}
+
+fn english_counts() -> bool {
+    crate::desktop::macos::localization::english()
 }

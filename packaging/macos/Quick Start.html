@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>wx2gpt · Quick Start / 快速上手</title>
 <style>
-  :root {font: 16px/1.58 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; color:#172925; background:#f7faf8; --accent:#006849; --line:#d7e4de; --sub:#425950; --soft:#e4f2eb}
+  :root {font: 16px/1.58 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; color:#122237; background:#f5f8fb; --accent:#087563; --line:#dee6ee; --sub:#55697f; --soft:#e5f7f1}
   * {box-sizing:border-box}
   body {max-width:760px; padding:0 26px 36px; margin:auto}
   article {padding-top:28px}
@@ -27,7 +27,7 @@
   pre {margin:10px 0; border-left:3px solid var(--accent); padding:9px 14px; background:var(--soft); white-space:pre-wrap}
   footer {border-top:1px solid var(--line); margin-top:24px; padding-top:12px; font-size:14px}
   @media(prefers-color-scheme: dark) {
-    :root {color:#edf8f2; background:#14231e; --accent:#7ce5bc; --line:#395247; --sub:#c5d9cf; --soft:#203e32}
+    :root {color:#eaf0f6; background:#0f1822; --accent:#5fd9b6; --line:#2a3846; --sub:#a2b2c3; --soft:#143129}
   }
   @media(max-width:490px) {body {padding:0 16px 26px} li {padding-left:34px} header span {display:none}}
 </style>
@@ -39,11 +39,11 @@
 <h1>Chat with Codex from WeChat</h1>
 <p>Use an Apple silicon Mac with a compatible ChatGPT desktop app. Sign in to Codex and pair your own WeChat account. No other bridge or server is needed.</p>
 <ol>
-<li><h2>Install and pair</h2><p>Drag wx2gpt into Applications. For updates, quit the old app first and choose <strong>Replace</strong>. Eject the DMG and open the installed copy. Choose <strong>English</strong> at the bottom of the sidebar. Wait for <strong>Codex ready</strong> and click <strong>Pair WeChat…</strong>. Scan with WeChat, confirm on your phone and choose <strong>Pair → Done</strong> on the Mac. Wait for the sidebar to show <strong>Online</strong>. Stop any other app listening to the same bot first. For expired codes choose <strong>New QR code</strong>. Check Codex again under <strong>Guide</strong>.</p></li>
+<li><h2>Install and pair</h2><p>Drag wx2gpt into Applications. For updates, quit the old app first and choose <strong>Replace</strong>. Eject the DMG and open the installed copy. Choose <strong>English</strong> at the bottom of the sidebar. Wait for <strong>Codex ready</strong> and click <strong>Pair WeChat…</strong>. Scan with WeChat, confirm on your phone and choose <strong>Confirm Pairing</strong> on the Mac; the pairing window then shows <strong>Done</strong>. Wait for the sidebar to show <strong>Online</strong>. Stop any other app listening to the same bot first. For expired codes choose <strong>New QR code</strong>; after a network failure, <strong>Retry Connection</strong>. Check Codex again under <strong>Guide</strong>.</p></li>
 <li><h2>Check the default read-only chat</h2><p>Send these as two separate direct texts to ClawBot. Avoid quoted replies. Look for the numbered menu, then wait for the final answer containing READY. Phone replies are in Chinese unless you turn on <strong>Settings → WeChat replies in English</strong>.</p>
 <pre><code>切换
 /ask safe Reply with only READY</code></pre></li>
-<li><h2>Optional · Connect a project conversation</h2><p>Choose <strong>Add chat</strong>. Type to search, click the chat and enter the nickname <strong>web</strong>. Under <strong>WeChat receives</strong> choose <strong>Filtered text</strong> to see answers. Access is permanent unless you pick 1, 7 or 30 days. Click <strong>Review… → Continue</strong> and wait for reconnection. Choose carefully. Existing permissions for tools and writes stay in effect. Updating from 0.9.0? Chats shared earlier show <strong>Needs review</strong>: click <strong>Review…</strong> on the row and confirm before using them from WeChat; nothing else about them changes.</p>
+<li><h2>Optional · Connect a project conversation</h2><p>Choose <strong>Add chat</strong>. Type to search, click the chat and enter the nickname <strong>web</strong>. Under <strong>WeChat receives</strong> choose <strong>Filtered text</strong> to see answers. Access is permanent unless you pick 1, 7 or 30 days. Click <strong>Review…</strong>, check the folder and permissions, then <strong>Grant Access</strong> and wait for reconnection. <strong>Back to Edit</strong> keeps your choices; Esc never grants. Choose carefully. Existing permissions for tools and writes stay in effect. Updating from 0.9.0? Chats shared earlier show <strong>Needs review</strong>: click <strong>Review…</strong> on the row and confirm before using them from WeChat; nothing else about them changes.</p>
 <pre><code>切到 web</code></pre><p>Send it, wait for the confirmation, then ask in plain words. Text keeps going to <strong>web</strong> until it has been idle for 15 minutes (adjustable in <strong>Settings → Conversation timing</strong>). <code>switch to web</code> works too. Send <code>只问</code> (<code>ask once</code>) to send just one message elsewhere, <code>退出</code> (<code>exit</code>) to return to read-only chat, and <code>暂停</code> (<code>pause</code>) to stop all forwarding until you click <strong>Resume forwarding</strong> on the Mac; the pause is saved first and survives reconnects and restarts. Each result arrives as its own message: where it came from, its state, then the answer.</p><p>To share a whole project, choose <strong>Share project</strong>. It includes conversations you create there later. In WeChat send <code>切换</code> (<code>switch</code>), reply with a number, or send <code>新建</code> (<code>new</code>) inside a project to start one. A project lists about 200 conversations at a time; <code>下一页</code> (<code>next</code>) on the last page loads more, up to 2000, and after opening a project <code>切到 NAME</code> also finds its older conversations by title. Menus expire after 5 minutes by default. Use <code>原文：1</code> to send a lone number as text. The <strong>Guide</strong> page lists every word.</p></li>
 <li><h2>Test with the displays off</h2><p>Keep the Mac online. Plug it in and turn on <strong>Keep Mac awake on power adapter</strong> in Settings. Lock the Mac or turn off the displays. Leave the lid open and the system awake. Send this message from your phone and check the final answer.</p>
 <pre><code>/ask safe Reply with only SCREENOK</code></pre></li>
@@ -55,11 +55,11 @@
 <h1>在微信里继续 Codex 会话</h1>
 <p>准备一台 Apple 芯片 Mac，安装兼容的 ChatGPT 桌面版并登录 Codex。每人使用自己的微信绑定，无需安装其他桥接程序或服务器。</p>
 <ol>
-<li><h2>安装并扫码</h2><p>把 wx2gpt 拖到“应用程序”。更新时请先退出旧版，选择<strong>替换</strong>，弹出 DMG 后从“应用程序”启动。等显示 <strong>Codex 已就绪</strong> 后点击 <strong>绑定微信</strong>，用微信扫码，手机上确认，Mac 上点 <strong>绑定 → 完成</strong>。等左侧栏显示 <strong>已连接</strong>。请先停止接收同一 Bot 消息的其他程序。二维码过期时点 <strong>刷新二维码</strong>。登录异常时到 <strong>使用指南</strong> 点击 <strong>重新检查</strong>。</p></li>
+<li><h2>安装并扫码</h2><p>把 wx2gpt 拖到“应用程序”。更新时请先退出旧版，选择<strong>替换</strong>，弹出 DMG 后从“应用程序”启动。等显示 <strong>Codex 已就绪，请绑定微信</strong> 后点击 <strong>绑定微信…</strong>，用微信扫码，手机上确认，Mac 上点 <strong>确认绑定</strong>，绑定窗口随后显示 <strong>完成</strong>。等左侧栏显示 <strong>已连接</strong>。请先停止接收同一 Bot 消息的其他程序。二维码过期时点 <strong>刷新二维码</strong>，网络失败时点 <strong>重试连接</strong>。登录异常时到 <strong>使用指南</strong> 点击 <strong>重新检查</strong>。</p></li>
 <li><h2>验证默认只读对话</h2><p>打开微信 ClawBot 私聊，分别发两条文字，不要引用消息。先确认收到编号菜单，再等最终回复包含 READY。</p>
 <pre><code>切换
 /ask safe 只回复 READY</code></pre></li>
-<li><h2>可选步骤 · 连接一条项目会话</h2><p>点 <strong>添加会话</strong>，输入关键词搜索并点选目标会话，昵称填 <strong>web</strong>。在 <strong>微信收到</strong> 中选 <strong>过滤后的文字</strong> 才能看到回答。授权默认永久，也可选 1、7 或 30 天。点 <strong>核对授权… → 继续</strong>，等待重连。只授权信任的会话，原有的工具和写入权限依然有效。从 0.9.0 升级时，之前共享的会话会显示 <strong>待核对</strong>：在微信使用前，请点该行的 <strong>核对授权…</strong> 并确认，其余设置保持不变。</p>
+<li><h2>可选步骤 · 连接一条项目会话</h2><p>点 <strong>添加会话</strong>，输入关键词搜索并点选目标会话，昵称填 <strong>web</strong>。在 <strong>微信收到</strong> 中选 <strong>过滤后的文字</strong> 才能看到回答。授权默认永久，也可选 1、7 或 30 天。点 <strong>核对授权…</strong>，核对目录和权限后点 <strong>授权会话</strong>，等待重连。<strong>返回修改</strong> 会保留已填内容，按 Esc 不会授权。只授权信任的会话，原有的工具和写入权限依然有效。从 0.9.0 升级时，之前共享的会话会显示 <strong>待核对</strong>：在微信使用前，请点该行的 <strong>核对授权…</strong> 并确认，其余设置保持不变。</p>
 <pre><code>切到 web</code></pre><p>发出后等确认，再直接用文字提问。之后的文字都会发到 <strong>web</strong>，空闲 15 分钟后结束（可在 <strong>设置 → 会话时间设置</strong> 中调整）。发 <code>只问</code> 只把下一条发到别处，发 <code>退出</code> 回到只读对话，发 <code>暂停</code> 停止全部转发，直到在 Mac 上点 <strong>恢复转发</strong>；暂停会先保存，重连和重启后仍然有效。每个结果单独一条：先写来源和状态，再写回答。</p><p>想共享整个项目，点 <strong>共享项目</strong>，以后在该项目新建的会话也包括在内。在微信发 <code>切换</code>，回复编号；在项目里发 <code>新建</code> 开始新会话。项目每次列出约 200 个会话，在最后一页发 <code>下一页</code> 继续加载，最多 2000 个；打开项目后，<code>切到 名称</code> 也会按标题查找较早的会话。菜单默认 5 分钟后失效。要把单独的数字当作文字发送，请用 <code>原文：1</code>。全部用法见 <strong>使用指南</strong> 页。</p></li>
 <li><h2>出门前，关屏再试一次</h2><p>保持网络连接，接上电源，在设置中开启 <strong>接通电源时保持 Mac 唤醒</strong>。锁屏或关闭显示器，保持 Mac 清醒，不要合盖。在微信发送下方消息，检查是否收到最终答案。</p>
 <pre><code>/ask safe 只回复 SCREENOK</code></pre></li>

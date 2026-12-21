@@ -2,10 +2,10 @@
 //! notifications), then the pairing itself, kept apart at the end.
 
 use objc2::runtime::Sel;
-use objc2::sel;
+use objc2::{sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{NSAccessibility, NSView};
 
-use super::super::controls::{button_width, card, rect, rule, symbol};
+use super::super::controls::{button_width, card, rect, rule, symbol, text_height};
 use super::super::layout::Layout;
 use super::super::style::{self, Type};
 use super::super::widgets::{self, Kind};
@@ -99,15 +99,51 @@ impl Controller {
             &[],
         );
         let groups = groups(profile, login);
-        let doc_h: f64 = groups
+        let note = self.ivars().ui.borrow().settings_note.clone();
+        let full = l.body.w - 4.;
+        let note_h = note.as_ref().map_or(0., |n| {
+            text_height(self.mtm(), n, Type::Body, full - 64.).max(18.) + 28. + AFTER
+        });
+        let heights: Vec<Vec<f64>> = groups
             .iter()
-            .map(|g| HEADING + ROW * g.rows.len() as f64 + AFTER)
-            .sum();
+            .map(|g| g.rows.iter().map(|r| self.row_height(r, full)).collect())
+            .collect();
+        let doc_h: f64 = note_h
+            + heights
+                .iter()
+                .map(|rows| HEADING + rows.iter().sum::<f64>() + AFTER)
+                .sum::<f64>();
         let (doc, width) = self.scroll_area(view, l.body, doc_h);
         let p = style::current();
         let mut y = doc.frame().size.height;
         let inner = width - 4.;
-        for group in &groups {
+        if let Some(note) = note {
+            let h = note_h - AFTER;
+            y -= h;
+            widgets::surface(
+                &doc,
+                rect(2., y, inner, h),
+                widgets::Fill::Caution,
+                style::SURFACE_RADIUS,
+            );
+            symbol(
+                &doc,
+                "exclamationmark.triangle.fill",
+                rect(16., y + h - 34., 20., 20.),
+                13.,
+                &style::color(p.warning),
+            );
+            widgets::wrapping(
+                &doc,
+                &note,
+                rect(48., y + 14., inner - 64., h - 28.),
+                Type::Body,
+                p.text,
+                0,
+            );
+            y -= AFTER;
+        }
+        for (group, rows) in groups.iter().zip(&heights) {
             y -= HEADING;
             widgets::label(
                 &doc,
@@ -116,57 +152,61 @@ impl Controller {
                 Type::Heading,
                 p.text,
             );
-            let panel_h = ROW * group.rows.len() as f64;
+            let panel_h: f64 = rows.iter().sum();
             y -= panel_h;
             card(&doc, rect(2., y, inner, panel_h));
             let mut row_y = y + panel_h;
-            for (i, row) in group.rows.iter().enumerate() {
-                row_y -= ROW;
+            for (i, (row, h)) in group.rows.iter().zip(rows).enumerate() {
+                row_y -= h;
                 if i > 0 {
-                    rule(&doc, rect(54., row_y + ROW, inner - 70., 1.));
+                    rule(&doc, rect(54., row_y + h, inner - 70., 1.));
                 }
-                self.settings_row(&doc, row, row_y, inner);
+                self.settings_row(&doc, row, row_y, *h, inner);
             }
             y -= AFTER;
         }
     }
 
-    fn settings_row(&self, doc: &NSView, row: &Row, y: f64, width: f64) {
+    /// Room for the title and the hint wrapped beside the control: hints
+    /// wrap instead of being cut in a narrow window.
+    fn row_height(&self, row: &Row, width: f64) -> f64 {
+        let hint = text_height(self.mtm(), &row.hint, Type::Caption, text_width(row, width));
+        (ROW - 17. + hint).clamp(ROW, ROW + 34.)
+    }
+
+    fn settings_row(&self, doc: &NSView, row: &Row, y: f64, h: f64, width: f64) {
         let p = style::current();
-        let control_w = match &row.control {
-            Control::Switch { .. } => 44.,
-            Control::Value { value, .. } => {
-                (value.chars().count() as f64 * 8. + 44.).clamp(70., 190.)
-            }
-            Control::Button { title, symbol, .. } => button_width(title, symbol.is_some()),
-        };
+        let control_w = control_width(row);
         let right = width - 16.;
         let text_x = 54.;
-        let text_w = (right - control_w - 16. - text_x).max(80.);
+        let text_w = text_width(row, width);
+        let top = y + h;
         symbol(
             doc,
             row.icon,
-            rect(18., y + 19., 22., 22.),
+            rect(18., top - 41., 22., 22.),
             14.,
             &style::color(p.body),
         );
         widgets::label(
             doc,
             tr(row.title),
-            rect(text_x, y + 31., text_w, 20.),
+            rect(text_x, top - 29., text_w, 20.),
             Type::Name,
             p.text,
         )
         .setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
             13.5, 0.3,
         )));
-        widgets::label(
+        widgets::wrapping(
             doc,
             &row.hint,
-            rect(text_x, y + 11., text_w, 17.),
+            rect(text_x, y + 11., text_w, h - 42.),
             Type::Caption,
             p.body,
+            3,
         );
+        let mid = y + h / 2.;
         match &row.control {
             Control::Switch {
                 action,
@@ -175,7 +215,7 @@ impl Controller {
             } => {
                 self.switch(
                     doc,
-                    (right - 42., y + 18.),
+                    (right - 42., mid - 12.),
                     row.title,
                     *action,
                     *enabled,
@@ -189,7 +229,7 @@ impl Controller {
                     value,
                     Some("chevron.right"),
                     *action,
-                    rect(right - control_w, y + 13., control_w, 34.),
+                    rect(right - control_w, mid - 17., control_w, 34.),
                     true,
                 );
                 button.setAccessibilityLabel(Some(&objc2_foundation::NSString::from_str(
@@ -209,7 +249,7 @@ impl Controller {
                     title,
                     *symbol,
                     *action,
-                    rect(right - control_w, y + 12., control_w, 36.),
+                    rect(right - control_w, mid - 18., control_w, 36.),
                     true,
                 );
                 if let Some(value) = copy {
@@ -218,6 +258,19 @@ impl Controller {
             }
         }
     }
+}
+
+fn control_width(row: &Row) -> f64 {
+    match &row.control {
+        Control::Switch { .. } => 44.,
+        Control::Value { value, .. } => (value.chars().count() as f64 * 8. + 44.).clamp(70., 190.),
+        Control::Button { title, symbol, .. } => button_width(title, symbol.is_some()),
+    }
+}
+
+/// The width left for a row's title and hint beside its control.
+fn text_width(row: &Row, width: f64) -> f64 {
+    (width - 16. - control_width(row) - 16. - 54.).max(80.)
 }
 
 /// Every settings group, in order. Only rows that apply are present.

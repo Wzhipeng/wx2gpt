@@ -6,7 +6,7 @@ Use WeChat to talk to Codex on your Mac. Start with a private, read-only chat or
 
 ## Install
 
-**v0.9.1 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.9.2 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -21,7 +21,7 @@ Already cloned? Run `./install.sh`. It checks prerequisites, builds, verifies an
 ## Get your first reply
 
 1. Choose **English** at the bottom of the sidebar if needed. The interface starts in Simplified Chinese and remembers your choice. Wait for **Codex ready**.
-2. Stop other programs using the same bot. Click **Pair WeChat…**, scan with your phone and confirm in WeChat. Enter a verification code only if prompted. Confirm **Pair → Done** on the Mac.
+2. Stop other programs using the same bot. Click **Pair WeChat…**, scan with your phone and confirm in WeChat. Enter a verification code only if prompted. On the Mac, choose **Confirm Pairing**; the pairing window then shows the next step (**Done** or **Add a Chat…**).
 3. Wait for **Online**. In a direct chat with ClawBot, send `menu` (or `菜单`). Always send fresh, unquoted text, not a reply or quote. You get a short numbered menu.
 4. Send `/ask safe Reply OK`. Wait for the **final** reply containing `OK`. This checks the model too. Plain text now goes to the read-only chat with no tools.
 
@@ -34,11 +34,11 @@ Nothing is shared by default. On the Mac, open **Conversations** and choose one 
 - **Add chat** shares one local conversation. Type to filter the list, then click a result (or use ↑/↓). Sub-agent, temporary and remote chats are not offered.
 - **Share project** shares a Codex project. The review shows its name, exact folder and current conversation count. **It also covers conversations you create in that project later.** Only projects with one local folder, that do not overlap other projects, are offered.
 
-Both pickers take an optional phone nickname. The alias such as `web` is filled in for you. **Access lasts** starts at **Never expires**; pick 1, 7 or 30 days for temporary access. **WeChat receives** starts at **Status only**; choose **Filtered text** to see answers. Choose **Review…**, check the summary (it always names the duration), then **Continue**, and wait for reconnection.
+Both pickers take an optional phone nickname. The alias such as `web` is filled in for you. **Access lasts** starts at **Never expires**; pick 1, 7 or 30 days for temporary access. **WeChat receives** starts at **Status only**; choose **Filtered text** to see answers. Choose **Review…** and check the review over the picker: the full folder, the permissions, the WeChat command, the reply mode and the duration. Choose **Grant Access** or **Share Project**; **Back to Edit** returns to the picker with your search and choices intact. Esc always goes back, and Return never grants. If the connection runs, it reconnects.
 
 The page lists the read-only chat first, then your grants. Search (⌘F) and **All / Chats / Projects** only filter the list; they never change access. Click a command to copy what to send in WeChat.
 
-**Existing conversations keep their original tools and write permissions.** Status-only mode still runs tasks. Share only what you trust. Revoke under **Conversations**. The dialog lists any access that remains. Tasks already submitted can continue.
+**Existing conversations keep their original tools and write permissions.** Status-only mode still runs tasks. Share only what you trust. Revoke under **Conversations**. The review says whether the chat is lost or may stay reachable through a shared project with the same folder, counts what stays usable (grants waiting for review are not counted) and asks separately, in red, if removing a status-only grant would let a project's text replies through. Tasks already submitted can continue.
 
 **Updating from 0.9.0:** shared chats are now tied to the Codex account and workspace they were added with. Chats shared with 0.9.0 show **Needs review** and cannot be used from WeChat until you click **Review…** on the row and confirm; the nickname, reply mode and end date stay as they were. Shared projects are not affected.
 
