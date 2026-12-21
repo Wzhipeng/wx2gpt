@@ -2,22 +2,15 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Pick up where you left off on your Mac, right from WeChat.**
+**Use WeChat to send tasks to Codex on your Mac, check progress, and get results.**
 
-wx2gpt connects WeChat to Codex, the AI assistant on your Mac. Say you’re on your way to meet a client, but your notes are back on your computer. Open WeChat and ask:
+You don’t need ChatGPT on your phone or a remote desktop. Your Mac can stay locked as long as it’s awake, online, and connected through wx2gpt.
 
-> **You** Check yesterday’s meeting notes. What did I promise to send the client this week?
->
-> **Codex** A quote by Wednesday and a revised proposal by Friday.
-
-There’s no need to install ChatGPT on your phone or use a remote desktop. Your Mac can stay locked as long as it’s awake, online, and connected through wx2gpt.
-
-- **[Continue a conversation](#continue-a-project-conversation)** · Open a chat you shared from your Mac and ask “What was the budget for the second option?” You can also line up the next request while Codex is still working.
-- **[Get files back](#get-changes-and-files-back)** · Turn on file delivery and ask Codex to send a finished report or a screenshot to WeChat.
-- **[Get alerts](#send-mac-alerts-to-wechat)** · Connect your backup tool to wx2gpt and your Mac can message you if a backup fails.
-- **[Chat with Dot](#ask-dot-in-wechat)** · Ask Dot a question. Enable history to follow up on today’s replies. Cloud setup is experimental.
-
-You can also [send photos, audio, and video from your Mac](docs/usage/share.md) after confirming on your phone.
+- [**Continue a project**](#continue-a-project-conversation) · Switch between shared projects and chats, or queue the next task while Codex is working.
+- [**Receive files**](#get-changes-and-files-back) · Enable file delivery to get screenshots, reports, and code changes in WeChat.
+- [**Set up custom alerts**](#send-mac-alerts-to-wechat) · Connect a script or monitoring tool to send alerts from your Mac to WeChat.
+- [**Chat with Dot**](#ask-dot-in-wechat) · Connect to Dot in the cloud and turn on history for follow-ups on today’s replies. Experimental.
+- [**Send photos, audio, and video**](docs/usage/share.md) · Select files in Terminal on your Mac and confirm on your phone.
 
 ## Install
 
