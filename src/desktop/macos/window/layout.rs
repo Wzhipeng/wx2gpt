@@ -2,8 +2,13 @@
 //! bottom left). Every frame derives from the current content size, so a
 //! resize or zoom only recomputes numbers and never reads settings again.
 
-/// The opening size on a roomy display.
-pub const DEFAULT_SIZE: (f64, f64) = (1120., 780.);
+/// The window size before it scales with the screen (0.9 to 0.9.3); the
+/// opening size is at least this where the screen has room.
+pub const OPENING_FLOOR: (f64, f64) = (1120., 780.);
+/// The opening size on very large displays.
+const OPENING_MAX: (f64, f64) = (1920., 1200.);
+/// The share of the screen's visible area the window opens at, per side.
+const OPENING_SHARE: (f64, f64) = (0.72, 0.76);
 /// The opening size never takes more of the screen than this, per side.
 const SCREEN_SHARE: f64 = 0.92;
 pub const MIN_SIZE: (f64, f64) = (660., 510.);
@@ -145,30 +150,59 @@ pub fn columns(w: f64) -> Columns {
     }
 }
 
-/// Moves a restored window onto the nearest screen and shrinks it if a
-/// display became smaller. `screens` are visible frames.
-/// The first size: the default, capped to a share of the screen's visible
-/// area, but never under the minimum.
+/// The first size: a share of the screen's visible area, at least the
+/// floor where it fits, at most the maximum, never under the minimum.
 pub fn opening_size(screen: Frame) -> (f64, f64) {
-    let side =
-        |default: f64, room: f64, min: f64| (default.min(room * SCREEN_SHARE)).max(min).round();
+    let side = |room: f64, share: f64, floor: f64, max: f64, min: f64| {
+        let cap = (room * SCREEN_SHARE).floor();
+        (room * share).floor().max(floor.min(cap)).min(max).max(min)
+    };
     (
-        side(DEFAULT_SIZE.0, screen.w, MIN_SIZE.0),
-        side(DEFAULT_SIZE.1, screen.h, MIN_SIZE.1),
+        side(
+            screen.w,
+            OPENING_SHARE.0,
+            OPENING_FLOOR.0,
+            OPENING_MAX.0,
+            MIN_SIZE.0,
+        ),
+        side(
+            screen.h,
+            OPENING_SHARE.1,
+            OPENING_FLOOR.1,
+            OPENING_MAX.1,
+            MIN_SIZE.1,
+        ),
     )
 }
 
-/// The size for a first start of this version, or `None` to keep a frame
-/// saved by an earlier version. Only a legacy frame at least as large as
-/// the opening size on both sides is kept; a small one is not carried over.
-pub fn first_start_size(legacy: Option<(f64, f64)>, screen: Frame) -> Option<(f64, f64)> {
-    let size = opening_size(screen);
-    match legacy {
-        Some((w, h)) if w >= size.0 && h >= size.1 => None,
-        _ => Some(size),
+/// Where the window starts. A frame saved by this version is used as is,
+/// even one the user made smaller. A frame from an earlier version is
+/// enlarged once to the opening size where it is smaller, keeping its
+/// larger sides and its place on `screen`, the display it was restored to.
+/// Otherwise the opening size, centered. `fit_onscreen` runs afterwards.
+pub fn start_frame(saved: Option<Frame>, older: Option<Frame>, screen: Frame) -> Frame {
+    let (open_w, open_h) = opening_size(screen);
+    match (saved, older) {
+        (Some(saved), _) => saved,
+        (None, Some(old)) => {
+            let w = old.w.max(open_w).min(screen.w);
+            let h = old.h.max(open_h).min(screen.h);
+            let centre = (old.x + old.w / 2., old.y + old.h / 2.);
+            let x = (centre.0 - w / 2.).min(screen.right() - w).max(screen.x);
+            let y = (centre.1 - h / 2.).min(screen.top() - h).max(screen.y);
+            Frame::new(x, y, w, h)
+        }
+        (None, None) => Frame::new(
+            (screen.x + (screen.w - open_w) / 2.).round(),
+            (screen.y + (screen.h - open_h) / 2.).round(),
+            open_w,
+            open_h,
+        ),
     }
 }
 
+/// Moves a restored window onto the nearest screen and shrinks it if a
+/// display became smaller. `screens` are visible frames.
 pub fn fit_onscreen(window: Frame, screens: &[Frame]) -> Frame {
     if screens.is_empty() || screens.iter().any(|s| s.contains(&window)) {
         return window;
@@ -218,7 +252,7 @@ mod tests {
         (w / 7.5).floor().max(8.) as usize
     }
 
-    const SIZES: [(f64, f64); 4] = [MIN_SIZE, DEFAULT_SIZE, (1280., 860.), (2560., 1400.)];
+    const SIZES: [(f64, f64); 4] = [MIN_SIZE, OPENING_FLOOR, (1280., 860.), (2560., 1400.)];
 
     #[test]
     fn regions_fit_without_overlap() {
@@ -252,7 +286,7 @@ mod tests {
     #[test]
     fn the_sidebar_is_wide_by_default_and_compact_when_narrow() {
         assert_eq!(
-            layout(DEFAULT_SIZE.0, DEFAULT_SIZE.1).sidebar.w,
+            layout(OPENING_FLOOR.0, OPENING_FLOOR.1).sidebar.w,
             SIDEBAR_MAX
         );
         assert_eq!(layout(MIN_SIZE.0, MIN_SIZE.1).sidebar.w, SIDEBAR_MIN);
@@ -306,27 +340,77 @@ mod tests {
     }
 
     #[test]
-    fn the_window_opens_large_but_fits_the_screen() {
+    fn the_window_opens_at_a_share_of_the_screen() {
+        // A 14" laptop at its default scaling.
+        assert_eq!(
+            opening_size(Frame::new(0., 0., 2056., 1290.)),
+            (1480., 980.)
+        );
+        // A wide monitor reaches the maximum.
+        assert_eq!(
+            opening_size(Frame::new(0., 0., 3008., 1692.)),
+            (1920., 1200.)
+        );
         let roomy = Frame::new(0., 0., 1728., 1080.);
-        assert_eq!(opening_size(roomy), DEFAULT_SIZE);
-        let laptop = Frame::new(0., 0., 1280., 775.);
-        assert_eq!(opening_size(laptop), (1120., 713.));
-        let tiny = Frame::new(0., 0., 640., 480.);
-        assert_eq!(opening_size(tiny), MIN_SIZE, "never under the minimum");
+        assert_eq!(opening_size(roomy), (1244., 820.));
+        // Small screens keep the former size where it fits, under 92%.
+        assert_eq!(opening_size(Frame::new(0., 0., 1440., 875.)), (1120., 780.));
+        assert_eq!(opening_size(Frame::new(0., 0., 1280., 775.)), (1120., 713.));
+        assert_eq!(
+            opening_size(Frame::new(0., 0., 640., 480.)),
+            MIN_SIZE,
+            "never under the minimum"
+        );
+        for screen in [
+            Frame::new(0., 0., 2056., 1290.),
+            Frame::new(0., 0., 1280., 775.),
+            roomy,
+        ] {
+            let (w, h) = opening_size(screen);
+            assert!(w <= screen.w * SCREEN_SHARE && h <= screen.h * SCREEN_SHARE);
+        }
     }
 
     #[test]
-    fn an_old_small_frame_is_replaced_once_and_a_large_one_kept() {
-        let roomy = Frame::new(0., 0., 1728., 1080.);
-        assert_eq!(first_start_size(None, roomy), Some(DEFAULT_SIZE));
-        assert_eq!(
-            first_start_size(Some((820., 590.)), roomy),
-            Some(DEFAULT_SIZE)
-        );
-        assert_eq!(
-            first_start_size(Some((1200., 760.)), roomy),
-            Some(DEFAULT_SIZE)
-        );
-        assert_eq!(first_start_size(Some((1300., 900.)), roomy), None);
+    fn a_new_start_is_centered_at_the_opening_size() {
+        let laptop = Frame::new(0., 25., 2056., 1290.);
+        let start = start_frame(None, None, laptop);
+        assert_eq!((start.w, start.h), (1480., 980.));
+        assert!(laptop.contains(&start), "{start:?}");
+        assert_eq!(start.x, ((2056. - 1480.) / 2_f64).round());
+    }
+
+    #[test]
+    fn an_older_frame_is_enlarged_once_on_its_own_display() {
+        let main = Frame::new(0., 0., 2056., 1290.);
+        // A small 0.9.3 frame grows around its centre and stays on screen.
+        let small = Frame::new(100., 100., 1120., 780.);
+        let grown = start_frame(None, Some(small), main);
+        assert_eq!((grown.w, grown.h), (1480., 980.));
+        assert!(main.contains(&grown), "{grown:?}");
+        // Sides already larger are kept.
+        let wide = Frame::new(0., 0., 1900., 900.);
+        let grown = start_frame(None, Some(wide), main);
+        assert_eq!((grown.w, grown.h), (1900., 980.));
+        // On a second display to the left, it stays there.
+        let side = Frame::new(-3008., 0., 3008., 1692.);
+        let there = Frame::new(-2000., 200., 1120., 780.);
+        let grown = start_frame(None, Some(there), side);
+        assert_eq!((grown.w, grown.h), (1920., 1200.));
+        assert!(side.contains(&grown), "{grown:?}");
+        // Never larger than the display.
+        let huge = Frame::new(0., 0., 4000., 3000.);
+        let grown = start_frame(None, Some(huge), main);
+        assert!(main.contains(&grown), "{grown:?}");
+    }
+
+    #[test]
+    fn a_frame_saved_by_this_version_is_kept_even_if_smaller() {
+        let main = Frame::new(0., 0., 2056., 1290.);
+        let dragged = Frame::new(300., 200., 700., 520.);
+        let older = Frame::new(0., 0., 1120., 780.);
+        assert_eq!(start_frame(Some(dragged), Some(older), main), dragged);
+        let large = Frame::new(0., 0., 2000., 1250.);
+        assert_eq!(start_frame(Some(large), None, main), large);
     }
 }

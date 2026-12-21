@@ -103,6 +103,7 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         #[allow(non_snake_case)]
         fn applicationWillTerminate(&self, _notification: &NSNotification) {
+            self.save_frame();
             self.stop_for_quit();
         }
     }
@@ -114,6 +115,7 @@ define_class!(
         fn windowShouldClose(&self, sender: &NSWindow) -> bool {
             let main = self.is_main_window(sender);
             if main {
+                self.save_frame();
                 sender.orderOut(None);
             }
             !main
@@ -128,6 +130,7 @@ define_class!(
         #[unsafe(method(windowDidEndLiveResize:))]
         #[allow(non_snake_case)]
         fn windowDidEndLiveResize(&self, _notification: &NSNotification) {
+            self.save_frame();
             self.relayout();
         }
     }

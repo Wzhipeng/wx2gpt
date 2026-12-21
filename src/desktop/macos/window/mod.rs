@@ -35,11 +35,11 @@ use layout::{Frame, Layout};
 use style::{Palette, Type};
 use widgets::{Fill, Kind, Role};
 
-/// Where the window frame is saved. 0.9 uses a new name so a small frame
-/// saved by an earlier version does not survive the larger default; that
-/// one is only read, never changed.
-const AUTOSAVE: &str = "wx2gpt.main.spacious";
-const LEGACY_AUTOSAVE: &str = "wx2gpt.main";
+/// Where the window frame is saved. 0.9.4 uses a new name so a frame saved
+/// by an earlier version is enlarged once to the screen-scaled size; the
+/// older names, newest first, are only read, never changed.
+const AUTOSAVE: &str = "wx2gpt.main.roomy";
+const OLDER_AUTOSAVES: [&str; 2] = ["wx2gpt.main.spacious", "wx2gpt.main"];
 
 pub(super) const PAGE_CONVERSATIONS: isize = 0;
 pub(super) const PAGE_DOT: isize = 1;
@@ -91,7 +91,7 @@ fn to_frame(r: NSRect) -> Frame {
 impl Controller {
     fn create_window(&self) -> Retained<NSWindow> {
         let mtm = self.mtm();
-        let (w, h) = layout::DEFAULT_SIZE;
+        let (w, h) = layout::OPENING_FLOOR;
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
@@ -111,13 +111,11 @@ impl Controller {
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setContentMinSize(NSSize::new(layout::MIN_SIZE.0, layout::MIN_SIZE.1));
         window.setTabbingMode(NSWindowTabbingMode::Disallowed);
-        let name = NSString::from_str(AUTOSAVE);
-        if !window.setFrameUsingName(&name) {
-            self.first_start_frame(&window);
-        }
-        window.setFrameAutosaveName(&name);
-        self.keep_onscreen(&window);
-        let root = NSView::initWithFrame(mtm.alloc(), rect(0., 0., w, h));
+        self.start_frame(&window);
+        // The content view starts at the real size, so the first render
+        // lays out for it.
+        let size = window.contentRectForFrameRect(window.frame()).size;
+        let root = NSView::initWithFrame(mtm.alloc(), rect(0., 0., size.width, size.height));
         root.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -127,23 +125,43 @@ impl Controller {
         window
     }
 
-    /// The first start of this version: the large default, centered, unless
-    /// an earlier version saved a frame at least that large. Later starts
-    /// use the saved frame, compact or not.
-    fn first_start_frame(&self, window: &NSWindow) {
+    /// The saved frame, an older one enlarged once, or the opening size;
+    /// then saved under this version's name and kept on a screen.
+    fn start_frame(&self, window: &NSWindow) {
+        let name = NSString::from_str(AUTOSAVE);
+        let restore = |n: &NSString| {
+            window
+                .setFrameUsingName(n)
+                .then(|| to_frame(window.frame()))
+        };
+        let saved = restore(&name);
+        let older = match saved {
+            Some(_) => None,
+            None => OLDER_AUTOSAVES
+                .iter()
+                .find_map(|n| restore(&NSString::from_str(n))),
+        };
+        // The display the frame was restored to, if it still exists.
         let screen = window
             .screen()
             .or_else(|| NSScreen::mainScreen(self.mtm()))
             .map_or(Frame::new(0., 0., 1440., 900.), |s| {
                 to_frame(s.visibleFrame())
             });
-        let legacy = window
-            .setFrameUsingName(&NSString::from_str(LEGACY_AUTOSAVE))
-            .then(|| window.contentRectForFrameRect(window.frame()).size)
-            .map(|s| (s.width, s.height));
-        if let Some((w, h)) = layout::first_start_size(legacy, screen) {
-            window.setContentSize(NSSize::new(w, h));
-            window.center();
+        let start = layout::start_frame(saved, older, screen);
+        if Some(start) != saved {
+            window.setFrame_display(frame(start), false);
+        }
+        window.setFrameAutosaveName(&name);
+        self.keep_onscreen(window);
+    }
+
+    /// Saves the main window's final frame. Called once a resize ends, when
+    /// the window is hidden and on quit, so an intermediate size from a
+    /// live resize is never what reopens.
+    pub(super) fn save_frame(&self) {
+        if let Some(window) = self.ivars().window.borrow().as_ref() {
+            window.saveFrameUsingName(&NSString::from_str(AUTOSAVE));
         }
     }
 

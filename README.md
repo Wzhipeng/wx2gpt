@@ -6,7 +6,7 @@ Use WeChat to talk to Codex on your Mac. Plain text goes to a default chat whose
 
 ## Install
 
-**v0.9.3 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
+**v0.9.4 · Apple silicon · macOS 13+**. Install ChatGPT in Applications and sign in to Codex. Your ChatGPT build must include its Codex CLI and may require a newer macOS. You also need a WeChat account eligible for ClawBot.
 
 For a source install, get Apple Command Line Tools (`xcode-select --install`) and [Rust 1.88+](https://rustup.rs/). Then run
 
@@ -129,7 +129,7 @@ The **Dot** page can let Dot answer text you send with `/dot TEXT` or **menu →
 | A number was refused | The menu expired or was replaced. Send `menu` again. |
 | Nothing is forwarded | Forwarding may be paused: click **Resume forwarding** on the Mac. If the status says **Settings changed elsewhere**, choose **Start** to reconnect. |
 
-Closing the window keeps wx2gpt running. Reopen it from the Dock or the menu bar item; quit with ⌘Q. Under **Settings**, enable both login and automatic connection for hands-free startup. Locking or turning off the display works while your Mac stays awake and online. On AC power, enable **Keep Mac awake** and leave the lid open. All three options start off.
+The window opens large, scaled to your screen, and remembers the size you give it. Closing the window keeps wx2gpt running. Reopen it from the Dock or the menu bar item; quit with ⌘Q. Under **Settings**, enable both login and automatic connection for hands-free startup. Locking or turning off the display works while your Mac stays awake and online. On AC power, enable **Keep Mac awake** and leave the lid open. All three options start off.
 
 ## Scope and privacy
 
