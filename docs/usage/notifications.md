@@ -21,9 +21,10 @@ for consent:
 
 It only works while wx2gpt runs and is paired. There is no network listener,
 no startup daemon, no Slack connection and no stored credential beyond the
-existing pairing. Notifications never reach Codex or Dot and do not change
-the phone's selected chat or its timers. Text sent from WeChat is never
-treated as a notification command.
+existing pairing. Notifications do not switch chats. For `--kind alert`, reply `investigate CODE`
+(`排查 CODE`) within two minutes for an optional analysis of the filtered text
+in a separate Codex chat without tools. No notification goes to Dot. The
+phone cannot issue local notification commands.
 
 ## Command
 

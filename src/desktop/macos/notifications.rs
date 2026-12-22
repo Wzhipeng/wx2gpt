@@ -32,6 +32,37 @@ fn consent() -> Sheet {
 }
 
 impl Controller {
+    pub(super) fn toggle_schedules(&self) {
+        let meta = self.meta();
+        let Some(binding) = meta.binding.as_ref() else {
+            return;
+        };
+        if !meta.schedules {
+            let sheet = Sheet::new(say("Enable daily tasks?", "允许自动运行定时任务？"))
+                .callout(
+                    Tone::Warning,
+                    say("Shared chats keep their permissions", "会沿用原会话权限"),
+                    say(
+                        "Tasks can run commands or change files without you present. Existing schedules will resume.",
+                        "任务可能执行命令或修改文件。已保存的定时任务也会恢复。",
+                    ),
+                )
+                .note(say(
+                    "Send “shortcuts” in WeChat to review or delete tasks. Missed runs are skipped.",
+                    "在微信发「快捷」查看或删除任务。离线错过的任务不会补跑。",
+                ))
+                .safe(say("Cancel", "取消"))
+                .primary(say("Enable", "开启"), Intent::Grant);
+            if self.show(sheet) != Answer::Primary {
+                self.refresh_menu(true);
+                return;
+            }
+        }
+        let r = self.core().desktop.set_schedules(binding, !meta.schedules);
+        self.report(r);
+        self.refresh_menu(true);
+    }
+
     pub(super) fn toggle_notifications(&self) {
         let meta = self.meta();
         let enable = !meta.notifications;

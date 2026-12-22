@@ -9,12 +9,13 @@ pub const FUTURE_SKEW_MS: u64 = 30_000;
 const REJECT_MSG_FIELDS: [&str; 5] = ["group_id", "room_id", "delete_time_ms", "ref_msg", "quote"];
 const REJECT_ITEM_FIELDS: [&str; 2] = ["ref_msg", "quote"];
 
-/// A validated direct text message from the owner.
+/// A validated direct message from the owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inbound {
     pub message_id: u64,
     pub create_ms: u64,
     pub text: String,
+    pub incoming: Option<super::Incoming>,
     pub oversize: bool,
     pub context: String,
 }
@@ -37,7 +38,7 @@ fn to_bot(to: &str, bot: &str) -> bool {
             .is_some_and(|p| to.strip_suffix("@im.bot") == Some(p))
 }
 
-/// Strict owner/bot, finalized, undeleted, unquoted, single direct text with context.
+/// Strict owner/bot, finalized, undeleted, unquoted, single direct message with context.
 pub fn parse_inbound(msg: &Value, owner: &str, bot: &str) -> Option<Inbound> {
     if str_at(msg, "from_user_id") != Some(owner) || !to_bot(str_at(msg, "to_user_id")?, bot) {
         return None;
@@ -51,17 +52,35 @@ pub fn parse_inbound(msg: &Value, owner: &str, bot: &str) -> Option<Inbound> {
     let [item] = msg.get("item_list")?.as_array()?.as_slice() else {
         return None;
     };
-    let text_item = item.get("text_item")?;
-    if item.get("type").and_then(Value::as_i64) != Some(1)
-        || item.get("is_completed") == Some(&Value::Bool(false))
+    let kind = item.get("type")?.as_u64()?;
+    let field = match kind {
+        1 => "text_item",
+        2 => "image_item",
+        3 => "voice_item",
+        4 => "file_item",
+        5 => "video_item",
+        _ => return None,
+    };
+    let data = item.get(field).filter(|v| v.is_object())?;
+    if [
+        "text_item",
+        "voice_item",
+        "image_item",
+        "file_item",
+        "video_item",
+    ]
+    .iter()
+    .any(|f| *f != field && truthy(item.get(*f)))
+        || item.get("is_completed").is_some_and(|v| v != true)
         || REJECT_ITEM_FIELDS
             .iter()
-            .any(|k| truthy(item.get(*k)) || truthy(text_item.get(*k)))
+            .any(|k| truthy(item.get(*k)) || truthy(data.get(*k)))
     {
         return None;
     }
-    let raw = str_at(text_item, "text")?;
-    if raw.trim().is_empty() {
+    let incoming = (kind != 1).then(|| super::Incoming::parse(kind, data));
+    let raw = if kind == 1 { str_at(data, "text")? } else { "" };
+    if kind == 1 && raw.trim().is_empty() {
         return None;
     }
     let oversize = raw.len() > MAX_INBOUND_TEXT;
@@ -73,6 +92,7 @@ pub fn parse_inbound(msg: &Value, owner: &str, bot: &str) -> Option<Inbound> {
         } else {
             raw.to_owned()
         },
+        incoming,
         oversize,
         context: str_at(msg, "context_token")
             .filter(|value| !value.trim().is_empty() && value.len() <= 16 * 1024)?

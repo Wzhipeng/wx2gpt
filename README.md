@@ -14,7 +14,7 @@ You don’t need ChatGPT on your phone or a remote desktop. Your Mac can stay lo
 
 ## Install
 
-**v0.9.11 · Apple silicon · macOS 13+**
+**v1.0.0 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
@@ -37,6 +37,8 @@ git clone https://github.com/Wzhipeng/wx2gpt.git && cd wx2gpt && ./install.sh
 
 For replies in English, turn on **Settings → WeChat replies in English**.
 
+Before heading out, run **Settings → Before you leave** to check WeChat, Codex, shared access and power. Plug in the Mac, leave the lid open, lock it and send `Reply with OK` again.
+
 ## Continue a project conversation
 
 **On your Mac**, open **Conversations**. Choose **Add chat** for one conversation or **Share project** to include current and future chats in a project.
@@ -52,8 +54,20 @@ For replies in English, turn on **Settings → WeChat replies in English**.
 | Search by name | `switch to checkout` |
 | See where your next message will go | `status` |
 | Check progress | `tasks` |
+| Find an answer after a restart | Send `tasks`, then `result 2` using the number shown. This never reruns a task. |
 | Start a read-only chat in the open project | `new` |
 | Return to the default chat | `exit` |
+
+### Save a task or run it daily
+
+Select a chat and send `shortcut review Check recent errors`. Confirm the chat and instructions. Use `run-task review` to repeat it, `shortcuts` to list saved tasks or `remove-task review` to delete it.
+
+For daily runs, enable **Settings → Automation → Daily tasks** on the Mac. Select a shared project conversation, send `daily 09:00 report Summarize yesterday’s work` and confirm. Tasks inherit the chat’s permissions and may edit files. Times are local to the Mac. Missed runs are skipped.
+
+### Send images, documents or voice messages
+
+- Send a JPEG or PNG up to 4 MiB, or a text file up to 32 KiB. Remove sensitive information first. After you confirm, Codex analyzes it in a separate read-only chat.
+- When WeChat supplies a voice transcript, check the text and destination before confirming. If no transcript is available, type your message.
 
 ### Get changes and files back
 
@@ -85,17 +99,17 @@ printf '%s\n' 'Build failed. Three tests need attention.' | \
   /Applications/wx2gpt.app/Contents/MacOS/wx2gpt notify --stdin --source CI --kind alert
 ```
 
-Use `--kind alert` for urgent messages even during quiet hours. Switch to `--kind recovered` when the service is back.
+Use `--kind alert` for urgent messages even during quiet hours. Switch to `--kind recovered` when the service is back. Reply with the alert’s `investigate CODE` within two minutes for a tool-free analysis of that alert alone.
 
 Any app running under your Mac account can send a short message to your paired WeChat. Send summaries only. Keep logs and credentials private. [Limits and delivery status](docs/usage/notifications.md)
 
 ## Common questions
 
-- **What can the bot see?** Only the direct text messages you send it. It has no access to your other WeChat conversations.
+- **What can the bot see?** Only the direct messages you send it. It has no access to your other WeChat conversations.
 - **Can I lock my Mac?** Yes. Keep it awake and online with wx2gpt connected. Closing the window leaves it running in the menu bar. Press ⌘Q to quit.
 - **Can I approve commands from WeChat?** Only for the default chat in **Follow Codex**, after you turn on **Settings → Approve on the phone**. Commands that need approval arrive with a one-time code. Reply `approve CODE` to run one once, or `deny CODE`. Anything unclear, late or interrupted is declined. Commands in shared desktop conversations still need the Mac.
 - **No reply?** Check that wx2gpt is **Online** and no other app is using the same bot. Send `menu` as a new, unquoted message.
-- **How do I update?** Quit wx2gpt, then run `git pull --ff-only && ./install.sh` in the project folder. Run `./install.sh --check` to check prerequisites.
+- **How do I update?** For source installs, quit wx2gpt, then run `git pull --ff-only && ./install.sh` in the project folder. Run `./install.sh --check` to check prerequisites.
 
 [Desktop guide](docs/usage/desktop.md) · [WeChat commands](docs/usage/commands.md) · [Security](docs/security.md)
 

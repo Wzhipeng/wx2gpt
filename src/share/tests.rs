@@ -11,6 +11,7 @@ fn request_is_exact_and_cannot_choose_a_path_or_recipient() {
             Inbound {
                 text: s.into(),
                 oversize: false,
+                incoming: None,
                 context: "fixture".into(),
                 message_id: 1,
                 create_ms: 1,

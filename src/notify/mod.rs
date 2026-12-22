@@ -10,8 +10,8 @@
 //! - The worker re-filters every text, rechecks the opt-in and binding, then
 //!   applies quiet hours (alerts pass), duplicate coalescing and the hourly
 //!   cap before one send without a reply context. Sends are never retried.
-//! - Notifications never reach Codex or Dot and do not change phone routing
-//!   or timers.
+//! - Only an explicit owner response can pass an alert to a separate,
+//!   tool-free Codex session. Notifications never change phone routing.
 
 pub mod cli;
 pub mod fields;

@@ -72,6 +72,10 @@ impl Gateway {
                     let mut runtime = lock(&slot.runtime);
                     if runtime.busy {
                         drop(runtime);
+                        if via == Via::Scheduled {
+                            return self
+                                .scheduled_result(&target, &Outcome::NotSent(NotSent::Busy));
+                        }
                         return self.say(
                             &context,
                             &Outcome::NotSent(NotSent::Busy).message(self.lang, &label),
@@ -96,7 +100,11 @@ impl Gateway {
             let outcome = gateway.runner.run(&gateway, &job, &work);
             work.finish(&outcome);
             drop(work);
-            gateway.deliver_result(&job.target, &outcome, &job.context);
+            if via == Via::Scheduled {
+                gateway.scheduled_result(&job.target, &outcome);
+            } else {
+                gateway.deliver_result(&job.target, &outcome, &job.context);
+            }
             if let Some(export) = export {
                 gateway.deliver_exports(&job.target, export, &outcome, &job.context);
             }
@@ -137,7 +145,7 @@ impl Gateway {
                     .line(NotSent::Revoked.line(self.lang)),
             );
         }
-        let paused = self.dispatch_paused();
+        let paused = self.dispatch_paused() || self.access.paused();
         let outcome = if paused {
             outcome.without_body()
         } else {

@@ -30,7 +30,7 @@ impl Gateway {
     pub(super) fn new(setup: &GatewaySetup, wiring: Wiring) -> Gateway {
         let started = platform::now_ms() / 1000;
         let remembers_topics = setup.dot_excerpts && wiring.events.is_some();
-        Gateway {
+        let mut gateway = Gateway {
             outbox: wiring.outbox,
             access: setup.access.clone(),
             runner: wiring.runner,
@@ -63,6 +63,8 @@ impl Gateway {
             default_since_ms: setup.default_since_ms,
             mac_label: setup.mac_label.clone(),
             phone: Mutex::new(PhoneState::default()),
+            actions: Mutex::default(),
+            storage: super::storage::Store::open(setup),
             tasks: Mutex::new(TaskBook::new(
                 started,
                 LocalTime::at(started).map(|t| t.day),
@@ -72,10 +74,15 @@ impl Gateway {
             busy_threads: Mutex::new(HashSet::new()),
             loading: AtomicBool::new(false),
             results_busy: AtomicBool::new(false),
+            reviewing: AtomicBool::new(false),
+            health_busy: AtomicBool::new(false),
             phone_approvals: setup.phone_approvals,
             approval: Mutex::new(None),
             access_revision: setup.access.revision(),
             stale: AtomicBool::new(false),
-        }
+        };
+        gateway.restore_tasks();
+        gateway.restore_actions();
+        gateway
     }
 }

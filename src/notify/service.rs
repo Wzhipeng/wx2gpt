@@ -46,6 +46,9 @@ pub trait Gate: Send + Sync {
 /// Sends one text to the paired owner. Never retried.
 pub trait Sender: Send + Sync {
     fn send(&self, text: &str) -> Delivery;
+    fn alert(&self, text: &str) -> Delivery {
+        self.send(text)
+    }
 }
 
 impl Sender for crate::wechat::Client {
@@ -129,7 +132,12 @@ impl Service {
             other => return error(other.code()),
         }
         let repeats = limiter.take_repeats(&digest);
-        let delivery = self.sender.send(&notice.render(kind, self.lang, repeats));
+        let message = notice.render(kind, self.lang, repeats);
+        let delivery = if kind == Kind::Alert {
+            self.sender.alert(&message)
+        } else {
+            self.sender.send(&message)
+        };
         let blocks_repeat = delivery != Delivery::Failed;
         limiter.record(blocks_repeat.then_some(digest), now);
         match delivery {

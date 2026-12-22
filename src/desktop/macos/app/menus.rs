@@ -52,6 +52,8 @@ impl Controller {
             &[
                 ("Open wx2gpt", Some(sel!(showWindow:)), "", true),
                 ("Settings…", Some(sel!(showSettings:)), ",", true),
+                ("Before you leave", Some(sel!(preflight:)), "", true),
+                ("Check for updates", Some(sel!(checkUpdates:)), "", true),
                 ("", None, "", false),
                 ("Hide wx2gpt", Some(sel!(hide:)), "h", false),
                 ("", None, "", false),
@@ -189,6 +191,8 @@ impl Controller {
                 !pairing && !unavailable && check == Status::Ready,
             ));
         }
+        menu.addItem(&self.item("Before you leave", Some(sel!(preflight:)), true));
+        menu.addItem(&self.item("Check for updates", Some(sel!(checkUpdates:)), true));
         let settings = self.item("Settings…", Some(sel!(showSettings:)), true);
         menu.addItem(&settings);
         menu.addItem(&NSMenuItem::separatorItem(mtm));

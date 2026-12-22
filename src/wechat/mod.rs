@@ -7,7 +7,10 @@ pub mod hosts;
 mod http;
 mod inbound;
 mod media;
-pub use media::{Attachment, MediaKind, UploadError, Uploaded, MAX_BYTES as MAX_MEDIA_BYTES};
+pub(crate) use media::Content;
+pub use media::{
+    Attachment, Incoming, MediaKind, UploadError, Uploaded, MAX_BYTES as MAX_MEDIA_BYTES,
+};
 pub mod pairing;
 #[cfg(test)]
 mod tests;

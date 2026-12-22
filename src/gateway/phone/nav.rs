@@ -293,6 +293,7 @@ impl Gateway {
     /// Drops what is pending and returns to the suspended destination after
     /// a fresh check.
     pub(super) fn cancel(&self, context: &str) {
+        let pending = self.cancel_actions();
         let (had, resume) = {
             let mut phone = lock(&self.phone);
             (phone.clear_pending(), phone.resume(Stamp::now()))
@@ -336,7 +337,7 @@ impl Gateway {
                     .line(self.t("转发仍暂停。", "Forwarding stays paused."))
                     .next(self.switch_or_exit()),
             ),
-            None if had => self.say(context, &Message::head(head)),
+            None if had || pending => self.say(context, &Message::head(head)),
             None => self.say(
                 context,
                 &Message::head(self.t("没有要取消的", "Nothing to cancel")),

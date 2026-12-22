@@ -2,6 +2,7 @@
 //! its state and times. Never a message body or an answer. Daily counts
 //! cover only this run of the gateway, and say since when.
 
+mod journal;
 #[cfg(test)]
 mod tests;
 pub(super) mod views;
@@ -14,7 +15,7 @@ use super::phone::Target;
 pub(super) const MAX_TASKS: usize = 50;
 
 /// How a request was addressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Via {
     /// Plain text to the selected or default conversation.
     Selected,
@@ -24,9 +25,11 @@ pub(super) enum Via {
     Command,
     /// The first message of a new conversation.
     New,
+    Shortcut,
+    Scheduled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum State {
     /// Being handed to Codex.
     Submitted,
@@ -67,7 +70,7 @@ impl State {
 
 /// The Codex message a queued task sent, so its own turn (and only that
 /// turn) can be found again for its changes. Not a body or an answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Sent {
     pub thread_id: String,
     pub client_id: String,
@@ -130,10 +133,10 @@ pub(super) struct Summary {
     pub started_today: Option<u64>,
 }
 
-#[derive(Debug)]
 pub(super) struct TaskBook {
     tasks: VecDeque<Task>,
     next_id: u64,
+    journal: Option<super::storage::Store>,
     started: u64,
     /// The local day the gateway started on.
     started_day: Option<i64>,
@@ -149,6 +152,7 @@ impl TaskBook {
         TaskBook {
             tasks: VecDeque::new(),
             next_id: 1,
+            journal: None,
             started,
             started_day,
             day: started_day,
@@ -181,6 +185,7 @@ impl TaskBook {
             control: None,
             sent: None,
         });
+        self.save();
         id
     }
 
@@ -203,6 +208,7 @@ impl TaskBook {
             self.roll_day(day);
             self.today.add(state);
         }
+        self.save();
     }
 
     pub fn set_control(&mut self, id: u64, control: Option<Control>) {
@@ -216,6 +222,7 @@ impl TaskBook {
     pub fn set_sent(&mut self, id: u64, sent: Sent) {
         if let Some(task) = self.task(id) {
             task.sent = Some(sent);
+            self.save();
         }
     }
 

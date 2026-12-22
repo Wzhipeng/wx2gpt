@@ -154,6 +154,7 @@ fn grants_are_owner_bound() {
         thread_id: "33333333-3333-4333-8333-333333333333".into(),
         cwd,
         allow_text_reply: true,
+        generation: 0,
         owner_tag: checkpoint::owner_tag("a-im-bot", "someone-else"),
         label: None,
         expires_ms: None,

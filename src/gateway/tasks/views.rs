@@ -29,6 +29,8 @@ impl Via {
             Via::Selected => lang.pick("当前会话", "current conversation"),
             Via::Once => lang.pick("只问一次", "one message"),
             Via::Command => lang.pick("指令", "command"),
+            Via::Shortcut => lang.pick("快捷任务", "shortcut"),
+            Via::Scheduled => lang.pick("定时任务", "scheduled"),
             Via::New => lang.pick("新会话", "new conversation"),
         }
     }
@@ -48,7 +50,7 @@ pub(in crate::gateway) fn list(lang: PhoneLanguage, numbered: &[(usize, &Task)])
     let head = Message::head(lang.pick("任务", "Tasks"));
     if numbered.is_empty() {
         return head
-            .line(lang.pick("这次启动后还没有任务。", "No tasks since wx2gpt started."))
+            .line(lang.pick("还没有任务记录。", "No recent tasks."))
             .render();
     }
     let lines: Vec<(usize, String)> = numbered.iter().map(|(n, t)| (*n, line(lang, t))).collect();
@@ -56,7 +58,10 @@ pub(in crate::gateway) fn list(lang: PhoneLanguage, numbered: &[(usize, &Task)])
         lang,
         lines.iter().map(|(n, s)| (*n, s.as_str())),
     ))
-    .next(lang.pick("回复编号看详情。", "Reply with a number for details."))
+    .next(lang.pick(
+        "回复编号看详情。发「取回 编号」查看共享会话的回答。",
+        "Reply with a number for details. Send result NUMBER for a shared chat’s answer.",
+    ))
     .render()
 }
 

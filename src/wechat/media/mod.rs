@@ -1,9 +1,12 @@
 //! Outbound iLink media. Only the bot API receives account authorization.
 //! The separate CDN request carries a single encrypted object and its upload ticket.
 
+mod download;
 #[cfg(test)]
 mod tests;
 mod upload;
+pub(crate) use download::Content;
+pub use download::Incoming;
 pub use upload::UploadError;
 
 use super::{Client, Delivery};

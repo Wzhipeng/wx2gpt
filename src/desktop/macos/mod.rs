@@ -49,6 +49,9 @@ struct AppState {
     _app_lock: File,
     worker: Option<Worker>,
     last_restart: Option<Instant>,
+    preflight: Option<std::sync::mpsc::Receiver<app::preflight::Report>>,
+    updater: Option<Retained<AnyObject>>,
+    version_check: Option<std::sync::mpsc::Receiver<Option<app::updates::Version>>>,
     pairing: Option<Arc<Mutex<PairingState>>>,
     inventory: Option<InventorySlot>,
     project_catalog: Option<ProjectSlot>,
@@ -170,6 +173,15 @@ define_class!(
         fn toggle_notifications_action(&self, _sender: Option<&AnyObject>) {
             self.toggle_notifications();
         }
+
+        #[unsafe(method(preflight:))]
+        fn preflight_action(&self,_sender:Option<&AnyObject>){self.show_window();self.start_preflight();}
+
+        #[unsafe(method(checkUpdates:))]
+        fn check_updates_action(&self,_sender:Option<&AnyObject>){self.show_window();self.check_updates();}
+
+        #[unsafe(method(toggleSchedules:))]
+        fn toggle_schedules_action(&self,_sender:Option<&AnyObject>){self.toggle_schedules();}
 
         #[unsafe(method(checkCodex:))]
         fn check_action(&self, _sender: Option<&AnyObject>) {
@@ -637,6 +649,8 @@ impl Controller {
     /// first; nothing connects until that is answered, and the answer (or
     /// any other change meanwhile) is read back before starting.
     fn finish_launch(&self) {
+        let updater = app::updates::start();
+        self.core_mut().updater = updater;
         let asks = self
             .meta()
             .binding
@@ -677,6 +691,8 @@ impl Controller {
         self.poll_phone_pause();
         self.keep_unsaved_pause();
         self.poll_check();
+        self.finish_preflight();
+        self.poll_updates();
         self.restore_copy_button(false);
         self.poll_pairing();
         self.poll_inventory();
@@ -715,6 +731,9 @@ pub fn run() -> Result<(), String> {
             _app_lock: app_lock,
             worker: None,
             last_restart: None,
+            preflight: None,
+            updater: None,
+            version_check: None,
             pairing: None,
             inventory: None,
             project_catalog: None,

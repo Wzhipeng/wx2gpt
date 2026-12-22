@@ -31,6 +31,7 @@ pub(in crate::gateway) enum Intent {
     Rename,
     Confirm,
     Tasks,
+    Recover(Option<usize>),
     Today,
     Check,
     Pause,
@@ -115,7 +116,7 @@ const WORDS: &[(&[&str], Intent)] = &[
     (&["新建", "new"], Intent::New),
     (&["改名", "重命名", "rename"], Intent::Rename),
     (&["确认", "confirm"], Intent::Confirm),
-    (&["任务", "tasks"], Intent::Tasks),
+    (&["任务", "进度", "tasks", "progress"], Intent::Tasks),
     (&["今日", "今天", "今日摘要", "today"], Intent::Today),
     (&["检查", "check"], Intent::Check),
     (&["暂停", "pause"], Intent::Pause),
@@ -164,7 +165,7 @@ fn number(text: &str) -> Option<usize> {
 
 /// Looks like an approval code: 4 to 8 ASCII letters and digits, with a
 /// digit or all in capitals ("K7Q2MX", "ABCDEF"), not an ordinary word.
-fn code_like(token: &str) -> bool {
+pub(in crate::gateway) fn code_like(token: &str) -> bool {
     (4..=8).contains(&token.len())
         && token.bytes().all(|b| b.is_ascii_alphanumeric())
         && (token.bytes().any(|b| b.is_ascii_digit())
@@ -180,6 +181,17 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// Parses one whole message. `None` means ordinary text.
 pub(in crate::gateway) fn parse(text: &str) -> Option<Intent> {
     let trimmed = text.trim_matches(space);
+    let word = bare(trimmed);
+    for key in ["取回", "result"] {
+        if let Some(rest) = strip_prefix_ci(word, key) {
+            if rest.is_empty() {
+                return Some(Intent::Recover(None));
+            }
+            if rest.starts_with(space) || number(rest).is_some() {
+                return Some(Intent::Recover(Some(number(rest.trim()).unwrap_or(0))));
+            }
+        }
+    }
     if let Some(rest) = LITERAL.iter().find_map(|p| strip_prefix_ci(trimmed, p)) {
         let rest = rest.trim_matches(space);
         return Some(if rest.is_empty() {
@@ -198,7 +210,6 @@ pub(in crate::gateway) fn parse(text: &str) -> Option<Intent> {
             Intent::Deliver(rest.to_owned())
         });
     }
-    let word = bare(trimmed);
     if ["验收", "deliver"]
         .iter()
         .any(|w| word.eq_ignore_ascii_case(w))

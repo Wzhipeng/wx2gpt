@@ -136,7 +136,7 @@ impl Gateway {
     }
 
     /// The conversation a target names now, to compare with the task's.
-    fn task_thread<'a>(&'a self, target: &'a Target) -> Option<&'a str> {
+    pub(super) fn task_thread<'a>(&'a self, target: &'a Target) -> Option<&'a str> {
         match target {
             Target::Route(alias) => self
                 .routes

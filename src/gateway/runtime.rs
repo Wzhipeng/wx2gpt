@@ -142,7 +142,7 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
     // (`wx2gpt notify --check` reports it) without stopping the gateway.
     let lang = gateway.lang;
     let _notify_socket = setup.notify.clone().and_then(|gate| {
-        let service = crate::notify::Service::new(gate, Arc::new(client.clone()), lang);
+        let service = crate::notify::Service::new(gate, gateway.clone(), lang);
         crate::notify::serve(dir, Arc::new(service)).ok()
     });
     health("starting");
@@ -196,6 +196,8 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
             break;
         }
         gateway.sweep_dot();
+        gateway.expire_actions();
+        gateway.run_due();
         if RESUME.swap(false, Ordering::SeqCst) {
             gateway.resume_dispatch();
         }

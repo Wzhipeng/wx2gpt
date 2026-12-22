@@ -52,9 +52,9 @@ fn list_and_detail_carry_no_bodies() {
     let numbered = vec![(1, tasks[1]), (2, tasks[0])];
     assert_eq!(
         list(ZH, &numbered),
-        "任务\n\n1  商城 · 支付异常　处理中\n2  数据平台 · 昨日报表　已排队\n\n回复编号看详情。"
+        "任务\n\n1  商城 · 支付异常　处理中\n2  数据平台 · 昨日报表　已排队\n\n回复编号看详情。发「取回 编号」查看共享会话的回答。"
     );
-    assert_eq!(list(ZH, &[]), "任务\n这次启动后还没有任务。");
+    assert_eq!(list(ZH, &[]), "任务\n还没有任务记录。");
     book.set_control(
         a,
         Some(Control {

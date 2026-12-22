@@ -71,12 +71,36 @@ fn allows(meta: &Profile, grant: GrantRef<'_>) -> bool {
 struct Loaded(Option<Profile>);
 
 impl AccessView for Loaded {
+    fn generation(&self, alias: &str) -> u64 {
+        let Some(p) = &self.0 else { return 0 };
+        if alias == DEFAULT_ALIAS {
+            return p.binding.as_ref().map_or(0, |b| b.chat_since_ms);
+        }
+        p.grants
+            .iter()
+            .find(|g| g.alias == alias)
+            .map(|g| g.generation)
+            .or_else(|| {
+                p.project_grants
+                    .iter()
+                    .find(|g| g.alias == alias)
+                    .map(|g| g.generation)
+            })
+            .unwrap_or(0)
+    }
     fn granted(&self, grant: GrantRef<'_>) -> bool {
         self.0.as_ref().is_some_and(|meta| allows(meta, grant))
     }
 }
 
 impl Access for DesktopAccess {
+    fn pairing_epoch(&self) -> u64 {
+        self.binding.paired_ms
+    }
+    fn schedules_enabled(&self) -> bool {
+        self.profile().is_some_and(|p| p.schedules)
+    }
+
     fn bound(&self) -> bool {
         self.profile().is_some()
     }

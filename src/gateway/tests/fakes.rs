@@ -424,6 +424,7 @@ impl Rig {
                 create_ms: platform::now_ms(),
                 text: (*text).to_owned(),
                 oversize: false,
+                incoming: None,
                 context: CONTEXT.into(),
             };
             let arrival = Arrival {
@@ -432,6 +433,16 @@ impl Rig {
             };
             self.gateway.dispatch(Envelope { message, arrival });
         }
+    }
+
+    pub fn voice(&self, text: &str) {
+        let created_ms = platform::now_ms();
+        let batch = self.intake.received(created_ms);
+        self.gateway.receive_media(
+            crate::wechat::Incoming::Voice(Some(text.into())),
+            CONTEXT,
+            Arrival { batch, created_ms },
+        );
     }
 
     pub fn send(&self, text: &str) {

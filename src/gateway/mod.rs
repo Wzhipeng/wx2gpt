@@ -5,6 +5,7 @@
 //! Delivery is at-most-once: each inbound message is durably claimed (with the
 //! advanced cursor) before any side effect, and nothing is replayed or retried.
 
+mod actions;
 mod approvals;
 mod commands;
 pub mod config;
@@ -21,6 +22,7 @@ mod ports;
 mod results;
 mod routes;
 mod runtime;
+mod storage;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -180,6 +182,8 @@ struct Gateway {
     mac_label: Option<String>,
     phone: Mutex<phone::PhoneState>,
     tasks: Mutex<tasks::TaskBook>,
+    storage: Option<storage::Store>,
+    actions: Mutex<actions::Actions>,
     /// Paused from the phone; only the Mac resumes it.
     dispatch_paused: AtomicBool,
     /// A pause from the phone could not be saved: the run ends and nothing
@@ -191,6 +195,8 @@ struct Gateway {
     loading: AtomicBool,
     /// One results request (changes or delivered files) at a time.
     results_busy: AtomicBool,
+    reviewing: AtomicBool,
+    health_busy: AtomicBool,
     /// Command approvals of the default chat in Follow Codex may be
     /// answered from the phone (opted in on the Mac).
     phone_approvals: bool,
@@ -324,7 +330,11 @@ impl Gateway {
         if runtime::stopping() || !self.access_current() {
             return Delivery::Failed;
         }
-        let d = self.outbox.send(context, &redaction::reply(text));
+        let body = redaction::reply(text);
+        if context.trim().is_empty() {
+            return Delivery::Failed;
+        }
+        let d = self.outbox.send(context, &body);
         println!("REPLY_{}", d.label().to_ascii_uppercase());
         d
     }

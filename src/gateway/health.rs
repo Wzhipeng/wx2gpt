@@ -19,9 +19,16 @@ const RECENT_POLL_MS: u64 = 2 * 60 * 1000;
 impl Gateway {
     /// Runs in the background: starting Codex can take a moment.
     pub(super) fn health_check(self: &Arc<Self>, context: String) {
+        if self.health_busy.swap(true, Ordering::SeqCst) {
+            return self.say(
+                &context,
+                &Message::head(self.t("正在检查，请稍候。", "Check in progress.")),
+            );
+        }
         let gateway = self.clone();
         thread::spawn(move || {
             let text = gateway.health_text(Connection::spawn(false).map(|c| c.kill()).is_ok());
+            gateway.health_busy.store(false, Ordering::SeqCst);
             let _ = gateway.reply(&context, &text);
         });
     }
@@ -80,6 +87,7 @@ impl Gateway {
     /// told. If saving fails it still holds, this run ends without an
     /// automatic restart, and both the phone and the Mac say so.
     pub(super) fn pause_dispatch(&self, context: &str) {
+        self.cancel_actions();
         lock(&self.phone).clear_pending();
         if !self.dispatch_paused.swap(true, Ordering::SeqCst) {
             println!("PHONE paused");

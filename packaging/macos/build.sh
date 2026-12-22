@@ -61,6 +61,9 @@ fi
 if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
     sign=(--sign "$DEVELOPER_ID_APPLICATION" --timestamp)
     suffix=unnotarized
+    if [[ -n "${WX2GPT_RELEASE_KIT:-}" ]]; then
+        "$pkg/updater.sh" "$app" "$WX2GPT_RELEASE_KIT"
+    fi
 else
     sign=(--sign - --timestamp=none)
     suffix=local

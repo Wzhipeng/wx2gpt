@@ -101,6 +101,9 @@ pub struct Grant {
     pub cwd: String,
     pub allow_text_reply: bool,
     pub owner_tag: String,
+    /// A new grant must never inherit a previously revoked schedule.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
     /// Optional short nickname shown on the phone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -143,6 +146,9 @@ pub struct ProjectGrant {
     pub name: String,
     pub allow_text_reply: bool,
     pub owner_tag: String,
+    /// A new grant must never inherit a previously revoked schedule.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
     /// Salted digest of the Codex user and workspace at grant time.
     pub codex_account: String,
     /// Optional short nickname shown on the phone.
@@ -223,6 +229,8 @@ pub struct Profile {
     /// for existing profiles and after every new pairing.
     #[serde(default)]
     pub notifications: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub schedules: bool,
     #[serde(default)]
     pub notify_policy: NotifyPolicy,
     /// Opt-in: remember short excerpts of today's Dot messages in memory.
@@ -285,6 +293,7 @@ impl Default for Profile {
             dot_events: false,
             timing: Timing::default(),
             notifications: false,
+            schedules: false,
             notify_policy: NotifyPolicy::default(),
             dot_excerpts: false,
             mac_label: None,
@@ -334,6 +343,7 @@ impl Profile {
                         && !self.dot_excerpts
                         && !self.dispatch_paused
                         && !self.notifications
+                        && !self.schedules
                         && self.grants.is_empty()
                         && self.project_grants.is_empty()
                 }
@@ -467,6 +477,8 @@ impl ProfileStore {
                 return Err("already paired; forget the current pairing first");
             }
             remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
+            remove_if_exists(&self.dir.join("tasks.json"))?;
+            remove_if_exists(&self.dir.join("shortcuts.json"))?;
             secrets.set(&c.bot, &c.token)?;
             stored.set(true);
             meta.binding = Some(BindingMeta {
@@ -482,6 +494,7 @@ impl ProfileStore {
             meta.auto_start = false;
             meta.dot_events = false;
             meta.dot_excerpts = false;
+            meta.schedules = false;
             meta.notifications = false;
             meta.dispatch_paused = false;
             meta.phone_approvals = false;
@@ -524,6 +537,8 @@ impl ProfileStore {
                 secrets.delete(&b.bot)?;
             }
             remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
+            remove_if_exists(&self.dir.join("tasks.json"))?;
+            remove_if_exists(&self.dir.join("shortcuts.json"))?;
             *meta = Profile {
                 keep_awake: meta.keep_awake,
                 phone_english: meta.phone_english,
@@ -531,6 +546,16 @@ impl ProfileStore {
                 mac_label: meta.mac_label.take(),
                 ..Profile::default()
             };
+            Ok(())
+        })
+    }
+
+    pub fn set_schedules(&self, expected: &BindingMeta, on: bool) -> Result<(), &'static str> {
+        self.update(|meta| {
+            if meta.binding.as_ref() != Some(expected) {
+                return Err("access changed");
+            }
+            meta.schedules = on;
             Ok(())
         })
     }

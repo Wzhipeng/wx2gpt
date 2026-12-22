@@ -42,7 +42,7 @@ impl Status {
     }
 }
 
-fn account_status(reply: &Value) -> Status {
+pub(super) fn account_status(reply: &Value) -> Status {
     if reply.get("account").is_some_and(Value::is_object) || reply["requiresOpenaiAuth"] == false {
         Status::Ready
     } else if reply["requiresOpenaiAuth"] == true {

@@ -93,6 +93,16 @@ impl Gateway {
             return Outcome::NotSent(NotSent::LocalError);
         };
         let params = json!({ "threadId": thread, "clientUserMessageId": client_id, "input": codex::input(text) });
+        // Keep the correlation ID even when the acknowledgement is lost.
+        if to.status_only.is_none() {
+            work.sent(thread, &client_id);
+        }
+        if let Err(why) = self.write_gate(to.grant) {
+            return Outcome::NotSent(why);
+        }
+        if to.context.is_empty() && !self.schedule_enabled() {
+            return Outcome::NotSent(NotSent::Revoked);
+        }
         let queued = connection.call("thread/queue/add", params, CALL_TIMEOUT);
         if !matches!(queued, Err(CallError::Rpc)) {
             work.accept();
@@ -103,9 +113,10 @@ impl Gateway {
             _ => return Outcome::Unknown(Unknown::NoAck),
         }
         println!("EXISTING_QUEUED");
-        work.sent(thread, &client_id);
         work.progress(State::Queued);
-        self.say(to.context, &self.accepted(to.label));
+        if !to.context.is_empty() {
+            self.say(to.context, &self.accepted(to.label));
+        }
         // Follow by activity, not by a fixed deadline. Only positive evidence
         // for our own request keeps it alive: its turn running, or its
         // submission still listed in the queue. Other turns never count.

@@ -420,6 +420,10 @@ impl Gateway {
                 self.t("任务和详情", "tasks and details"),
             ),
             row(
+                self.t("快捷", "shortcuts"),
+                self.t("快捷任务和定时任务", "shortcuts and schedules"),
+            ),
+            row(
                 self.t("今日", "today"),
                 self.t("今天的汇总", "today's summary"),
             ),
@@ -463,8 +467,8 @@ impl Gateway {
             .section(checking.join("\n"))
             .section(way_out.join("\n"))
             .next(self.t(
-                "取消和退出不会停止进行中的任务。图片和文件不会转发。",
-                "Cancel and exit do not stop running tasks. Images and files are not forwarded.",
+                "取消和退出不会停止进行中的任务。发送图片或文件后按提示操作。",
+                "Cancel and exit do not stop running tasks. Send a photo or file for options.",
             ))
             .render()
     }

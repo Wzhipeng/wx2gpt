@@ -373,6 +373,12 @@ impl Worker {
         matches!(self.child.try_wait(), Ok(Some(status)) if matches!(status.code(), None | Some(101)))
     }
 
+    pub fn awake_active(&mut self) -> bool {
+        self.awake
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
     pub fn set_awake(&mut self, enabled: bool) -> bool {
         if !enabled || !self.is_running() {
             if let Some(mut helper) = self.awake.take() {

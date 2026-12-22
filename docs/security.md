@@ -1,8 +1,9 @@
 # Security and delivery
 
 There is no network listener. wx2gpt sends WeChat API requests only to
-the fixed iLink endpoint (ilinkai.weixin.qq.com). Explicit media sharing
-also uploads encrypted objects to novac2c.cdn.weixin.qq.com. Only with Dot
+the fixed iLink endpoint (ilinkai.weixin.qq.com). Media transfers use
+novac2c.cdn.weixin.qq.com without the bot token. Update checks contact GitHub
+for release metadata and, in distribution builds, a signed update feed. Only with Dot
 turned on, it posts signed webhooks to the subscribed callback on an
 `openai.com` or `chatgpt.com` host. With Dot's cloud access set up, the bundled
 official OpenAI `tunnel-client` connects to OpenAI with your restricted key
@@ -15,7 +16,7 @@ conversation allows. wx2gpt does not control or limit that traffic.
 The following controls reduce risk. Review each grant before enabling it.
 
 - **Credentials**: OpenClaw account files are read-only. They must be private
-  regular files with one link, under private directories. wx2gpt uses the
+  regular files with one link, under private directories. wx2gpt sends the
   token only in the HTTPS `Authorization` header (TLS verified, no proxies,
   no redirects, no automatic retries, bounded responses). wx2gpt does not
   store or log it, or pass it to child processes. The desktop app keeps its
@@ -38,7 +39,20 @@ The following controls reduce risk. Review each grant before enabling it.
   atomically with fsync. The checkpoint contains a schema version, a tag for
   the bot and owner, the WeChat cursor, message hashes and claim timestamps.
   It contains no message bodies, contexts or credentials. Treat the
-  runtime directory as private. These files have no additional encryption.
+  runtime directory as private. The checkpoint has no additional encryption.
+- **Desktop history**: `tasks.json` holds up to 50 task references, labels,
+  IDs, times and states. `shortcuts.json` holds up to 12 saved instructions,
+  targets and optional schedules. Files use authenticated encryption with a
+  key derived locally from the Keychain token and pairing. Forgetting a
+  pairing deletes both. Anyone with the token and local state may read them.
+  Only recent references from the same grant are restored. Running a saved
+  task still requires current access. No answers, approval codes or queued
+  requests are restored. Do not put secrets in shortcut text.
+- **Incoming files and voice**: downloads require a matching owner reply
+  within two minutes. One supported file is analyzed in a fresh, tool-free
+  session. The app does not save it. Images can contain sensitive data.
+  Voice transcripts require a separate confirmation and inherit the target
+  chat's permissions. A transcript cannot approve a command or change chats.
 - **One consumer**: an exclusive lock in `~/.wx2gpt/locks/` allows one wx2gpt
   consumer per WeChat binding across all config directories, including
   the share command and live diagnostic tool. A separate `gateway.lock`
@@ -142,9 +156,11 @@ to the single paired owner with `wx2gpt notify --stdin`.
   submission is sent at most once, never retried, and an unclear result is
   reported as unknown (exit 6). These messages carry no reply context; the server accepting one
   does not prove it was shown.
-- **No traces**: output, logs and process arguments never contain the body.
-  Bodies are never stored; the limiter keeps only hashes in memory.
-- Notifications never reach Codex or Dot and never change phone routing.
+- Output, logs and process arguments omit the body. The limiter keeps only
+  hashes. Up to eight filtered alerts are held in memory for two minutes
+  for one-time, owner-confirmed analysis. Only that explicit response sends
+  the alert to an isolated Codex session without tools. No alert goes to
+  Dot or switches the selected chat.
 
 ## Shared projects
 

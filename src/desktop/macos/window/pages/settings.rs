@@ -299,6 +299,18 @@ fn groups(profile: &Profile, login: bool) -> Vec<Group> {
         title: "Startup and connection",
         rows: vec![
             Row {
+                icon: "checkmark.circle",
+                title: "Before you leave",
+                hint: tr("Check WeChat, Codex, shared access and power.").to_owned(),
+                control: Control::Button {
+                    kind: Kind::Secondary,
+                    title: "Run check",
+                    symbol: Some("stethoscope"),
+                    action: sel!(preflight:),
+                    copy: None,
+                },
+            },
+            Row {
                 icon: "power",
                 title: "Open wx2gpt at login",
                 hint: tr("Runs in the menu bar after you sign in.").to_owned(),
@@ -390,6 +402,19 @@ fn groups(profile: &Profile, login: bool) -> Vec<Group> {
             },
         ],
     });
+    groups.push(Group {
+        title: "Automation",
+        rows: vec![Row {
+            icon: "calendar.badge.clock",
+            title: "Daily tasks",
+            hint: tr("In WeChat, send shortcuts to manage daily runs in shared chats.").to_owned(),
+            control: Control::Switch {
+                action: sel!(toggleSchedules:),
+                on: profile.schedules,
+                enabled: paired,
+            },
+        }],
+    });
     let mut notify = vec![Row {
         icon: "bell",
         title: "Local notifications",
@@ -426,6 +451,21 @@ fn groups(profile: &Profile, login: bool) -> Vec<Group> {
     groups.push(Group {
         title: "Notifications",
         rows: notify,
+    });
+    groups.push(Group {
+        title: "Updates",
+        rows: vec![Row {
+            icon: "arrow.down.circle",
+            title: "wx2gpt",
+            hint: format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION")),
+            control: Control::Button {
+                kind: Kind::Secondary,
+                title: "Check for updates",
+                symbol: None,
+                action: sel!(checkUpdates:),
+                copy: None,
+            },
+        }],
     });
     if paired {
         groups.push(Group {

@@ -55,6 +55,21 @@ pub(super) fn tr(text: &str) -> &str {
 
 fn chinese(text: &str) -> &str {
     match text {
+        "Before you leave" => "出门检查",
+        "Run check" => "开始检查",
+        "Check WeChat, Codex, shared access and power." => "检查微信、Codex、会话授权和供电。",
+        "Checking this Mac…" => "正在检查本机…",
+        "Automation" => "自动化",
+        "Daily tasks" => "定时任务",
+        "In WeChat, send shortcuts to manage daily runs in shared chats." => "在微信发「快捷」，管理每天自动运行的任务。",
+        "Check for updates" => "检查更新",
+        "Updates" => "版本更新",
+        "Version" => "版本",
+        "Checking for updates…" => "正在检查更新…",
+        "Save commands or schedule daily work." => "保存常用指令或安排定时任务。",
+        "Retrieve the last answer in a shared chat." => "取回当前共享会话上次的回答。",
+        "Daily summary since launch." => "查看本次启动后的今日汇总。",
+        "See progress and retrieve a shared chat’s answer." => "查看进度或按编号取回回答。",
         "Waiting for Keychain" => "等待读取钥匙串",
         "Check for a macOS prompt for wx2gpt. Enter your password only in the system dialog." => "请检查 macOS 是否弹出 wx2gpt 的钥匙串授权请求。密码只在系统弹窗中输入。",
         "Keychain unavailable" => "无法读取钥匙串",

@@ -58,7 +58,10 @@ fn sections(meta: &Profile) -> [Section; 4] {
             steps: vec![
                 (phone("取消", "cancel"), "Close a menu. Tasks keep running."),
                 (phone("退出", "exit"), "Back to the default chat."),
-                (phone("任务", "tasks"), "Stop default or safe chat tasks."),
+                (
+                    phone("任务", "tasks"),
+                    "See progress and retrieve a shared chat’s answer.",
+                ),
                 (phone("暂停", "pause"), "Pause all. Resume on this Mac."),
             ],
         },
@@ -67,7 +70,7 @@ fn sections(meta: &Profile) -> [Section; 4] {
             steps: vec![
                 (phone("收藏", "favorite"), "Save the current chat."),
                 (phone("常用", "favorites"), "Favorites, kept until restart."),
-                (phone("今日", "today"), "Tasks reset on restart too."),
+                (phone("今日", "today"), "Daily summary since launch."),
                 (
                     phone("今日消息", "dot inbox"),
                     "Dot excerpts, cleared at midnight.",
@@ -77,6 +80,14 @@ fn sections(meta: &Profile) -> [Section; 4] {
         Section {
             title: "Advanced",
             steps: vec![
+                (
+                    phone("快捷", "shortcuts"),
+                    "Save commands or schedule daily work.",
+                ),
+                (
+                    phone("取回", "result"),
+                    "Retrieve the last answer in a shared chat.",
+                ),
                 (format!("/use {alias}"), "Switch by alias."),
                 (
                     format!("/ask {SAFE_ALIAS} {}", phone("回复 OK", "Reply OK")),

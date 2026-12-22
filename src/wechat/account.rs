@@ -18,6 +18,25 @@ pub struct Account {
 }
 
 impl Account {
+    /// Use a separate, domain-specific key for local state. No caller needs the bearer token.
+    pub(crate) fn local_key(&self, revision: u64) -> ring::aead::LessSafeKey {
+        use ring::{aead, hkdf};
+        let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"wx2gpt local state v1");
+        let secret = salt.extract(self.token.as_bytes());
+        let purpose = [
+            self.bot.as_bytes(),
+            b"\0",
+            self.owner.as_bytes(),
+            b"\0",
+            self.base.as_bytes(),
+            &revision.to_le_bytes(),
+        ];
+        let key = secret
+            .expand(&purpose, &aead::AES_256_GCM)
+            .expect("fixed key length");
+        aead::LessSafeKey::new(key.into())
+    }
+
     /// Transfer an explicitly selected local account directly to Keychain pairing.
     #[cfg(target_os = "macos")]
     pub(crate) fn into_pairing(self) -> super::pairing::Confirmed {

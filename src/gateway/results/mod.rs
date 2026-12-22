@@ -7,6 +7,7 @@
 mod changes;
 mod deliver;
 mod export;
+mod recover;
 
 pub(super) use export::ExportDir;
 
@@ -167,8 +168,8 @@ impl Gateway {
         };
         let Some(target @ (Target::Route(_) | Target::Thread(_))) = target else {
             return Err(self.t(
-                "先切到一个共享会话，或发「任务」后用「变更 编号」。",
-                "Switch to a shared conversation first, or send tasks and then diff NUMBER.",
+                "先切到一个共享会话，或发「任务」查看可用编号。",
+                "Switch to a shared chat or send tasks to see the available numbers.",
             ));
         };
         let task = lock(&self.tasks)
@@ -176,8 +177,8 @@ impl Gateway {
             .find(|t| t.target.as_ref() == Some(&target))
             .cloned()
             .ok_or(self.t(
-                "这个会话在本次运行中还没有任务。",
-                "This conversation has no task in this run yet.",
+                "没有找到这个会话的任务。",
+                "No recent task in this conversation.",
             ))?;
         if !task.state.finished() {
             return Err(self.t(

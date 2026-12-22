@@ -29,6 +29,7 @@ impl Gateway {
         lock(&self.phone).observe_clock(now);
         let context = message.context;
         if !wechat::fresh(message.create_ms, platform::now_ms(), 0) || message.oversize {
+            self.cancel_actions();
             // A slow send or sleep may have aged it, or it is too long. Its
             // meaning is unknown, so nothing that follows may act on a guess.
             {
@@ -72,6 +73,12 @@ impl Gateway {
                     "This was sent before the permission change; send it again.",
                 )),
             );
+        }
+        if let Some(media) = message.incoming {
+            return self.receive_media(media, &context, arrival);
+        }
+        if self.action_command(&message.text, &context, arrival) {
+            return;
         }
         match commands::parse(&message.text) {
             Command::Plain => match phone::parse(&message.text) {

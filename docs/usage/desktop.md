@@ -251,11 +251,9 @@ worker.
 
 ## Updating
 
-wx2gpt does not update itself. To update a source install, quit with ⌘Q,
-then run `git pull --ff-only && ./install.sh`. For a downloaded build,
-quit, replace the app in Applications and eject the image. Pairing, grants
-and settings are kept. Recents, favorites and tasks are in memory only and
-start empty after an update.
+Use **Check for updates** to look for a public release on GitHub. For a source install, quit with ⌘Q, then run `git pull --ff-only && ./install.sh`. Signed distribution builds with Sparkle can check automatically with your permission and ask before installing.
+
+Your pairing, settings and grants survive upgrades. The desktop worker restores [recent task references and saved shortcuts](commands.md#how-long-things-are-kept). No pending approvals, selections, favorites or unfinished requests are replayed.
 
 ## Menus
 
@@ -284,6 +282,8 @@ Settings in detail:
 | Keep Mac awake on power adapter | Opt-in. While the gateway runs, `/usr/bin/caffeinate -s -w PID` prevents idle system sleep on AC power only. Display sleep and screen lock still work. |
 | WeChat replies in English | Phone menus and replies in English instead of Simplified Chinese. A running gateway reconnects after confirmation. |
 | Conversation timing | Idle, menu, page size and notice preferences. Applies without a restart. |
+| Before you leave | Check connection, Codex account, access, folders and power. **Copy diagnostics** copies version and status fields without names, paths or chat content. Lock the Mac with the lid open and send `Reply OK` to confirm a real reply. |
+| Daily tasks | Off by default. Allows confirmed schedules in shared conversations. |
 | Local notifications | Opt-in, off by default and after every new pairing. See [notifications](notifications.md). Takes effect immediately without a restart. |
 | Approve on the phone | Opt-in, only for the default chat in Follow Codex while paired. Commands that need approval come to WeChat with a one-time code; anything else is declined as before. Off after leaving Follow Codex, a new pairing or Forget Pairing. Reconnects a running worker. |
 | Name on the phone | Optional short name for this Mac, shown at the top of the phone's `检查` (`check`) reply, useful with more than one Mac. |

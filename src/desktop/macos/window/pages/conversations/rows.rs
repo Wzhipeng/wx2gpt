@@ -247,6 +247,7 @@ mod tests {
                 format!("/work/{alias}-folder")
             },
             allow_text_reply: alias != "notice",
+            generation: 0,
             owner_tag: tag.clone(),
             label: label.map(str::to_owned),
             expires_ms,
@@ -266,6 +267,7 @@ mod tests {
             root: "/work/shop".into(),
             name: "商城".into(),
             allow_text_reply: false,
+            generation: 0,
             owner_tag: tag,
             codex_account: "acct".into(),
             label: None,

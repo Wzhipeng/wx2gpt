@@ -170,3 +170,27 @@ fn validates_ids_and_base() {
         !base_ok("http://ilinkai.weixin.qq.com") && !base_ok("https://ilinkai.weixin.qq.com.evil")
     );
 }
+
+#[test]
+fn media_must_be_a_single_direct_item_from_the_owner() {
+    let mut m = msg(22, "");
+    m["item_list"] = json!([{"type":3,"voice_item":{"text":"check tests"}}]);
+    let parsed = parse_inbound(&m, OWNER, BOT).unwrap();
+    assert!(parsed.text.is_empty());
+    assert_eq!(
+        parsed.incoming,
+        Some(Incoming::Voice(Some("check tests".into())))
+    );
+    assert!(parse_inbound(&m, "someone", BOT).is_none());
+    assert!(parse_inbound(&m, OWNER, "someone").is_none());
+    for (key, val) in [("group_id", json!(1)), ("quote", json!(true))] {
+        let mut other = m.clone();
+        other[key] = val;
+        assert!(parse_inbound(&other, OWNER, BOT).is_none());
+    }
+    let mut quoted = m.clone();
+    quoted["item_list"][0]["voice_item"]["ref_msg"] = json!({"id":1});
+    assert!(parse_inbound(&quoted, OWNER, BOT).is_none());
+    m["item_list"][0]["text_item"] = json!({"text":"switch"});
+    assert!(parse_inbound(&m, OWNER, BOT).is_none());
+}

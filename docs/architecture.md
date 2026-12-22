@@ -54,7 +54,9 @@ Only authorized titles and paths appear in the conversation list. Access decisio
    | [phone/nav.rs](../src/gateway/phone/nav.rs) | Offering, choosing, switching and refusing. A failed navigation pauses. |
    | [words.rs](../src/gateway/phone/words.rs), [lists.rs](../src/gateway/phone/lists.rs), [edits.rs](../src/gateway/phone/edits.rs), [reports.rs](../src/gateway/phone/reports.rs), [forms.rs](../src/gateway/phone/forms.rs), [views.rs](../src/gateway/phone/views.rs) | One file per kind of action: words, lists and pages, new and rename, tasks and today, one-message inputs, and the texts. |
    | [copy/](../src/gateway/copy/) | The one formatter for every phone message: source and state, blank line, result, one next step. Answers are screened before they are shortened. |
-   | [tasks/](../src/gateway/tasks/) | In-memory task book for `任务` and `今日`. |
+   | [tasks/](../src/gateway/tasks/) | Bounded task book and encrypted restart journal. Only task references are restored. |
+   | [actions/](../src/gateway/actions/) | Owner-confirmed shortcuts, scheduled dispatch, transcripts and tool-free reviews. |
+   | [storage.rs](../src/gateway/storage.rs) | Pairing-bound, authenticated storage for the task journal and shortcuts. |
    | [forward.rs](../src/gateway/forward.rs), [dot_link.rs](../src/gateway/dot_link.rs), [health.rs](../src/gateway/health.rs) | Sending text and results, Dot, and `检查` / `暂停`. |
    | [results/](../src/gateway/results/) | `变更` / `diff` (a task's reported changes as a `.diff`) and `验收` / `deliver` (the per-task export folder in [export.rs](../src/gateway/results/export.rs)), gated by the per-grant opt-in before every send. |
    | [approvals.rs](../src/gateway/approvals.rs) | Opt-in command approvals for the default chat in Follow Codex: prompt, one-time code, and declining on any change. |
@@ -106,7 +108,9 @@ owner-only socket in [service.rs](../src/notify/service.rs), using the line
 framing in [platform/ipc.rs](../src/platform/ipc.rs) shared with Dot. The
 worker filters again, rechecks the saved opt-in for the bot and owner it
 actually uses, applies the [limiter](../src/notify/limits.rs) and sends once
-with `Client::send_notification`, the only send without a reply context.
+with `Client::send_notification`. Daily task results also use this transport
+without a reply context. Only the paired owner's explicit confirmation can
+start an analysis of an alert.
 Nothing reaches Codex, Dot or the phone state.
 
 ## One-time outbound transfers

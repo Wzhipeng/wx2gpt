@@ -24,6 +24,9 @@ pub enum FileDelivery {
 /// One text, or one file, to the conversation behind `context`. Never
 /// retried.
 pub trait Outbox: Send + Sync {
+    fn push(&self, _text: &str) -> Delivery {
+        Delivery::Failed
+    }
     fn send(&self, context: &str, text: &str) -> Delivery;
     /// Uploads `file`, runs `still_allowed` (access is checked again after
     /// the slow upload), and only then sends it.
@@ -36,6 +39,9 @@ pub trait Outbox: Send + Sync {
 }
 
 impl Outbox for Client {
+    fn push(&self, text: &str) -> Delivery {
+        self.send_notification(text)
+    }
     fn send(&self, context: &str, text: &str) -> Delivery {
         Client::send(self, context, text)
     }
@@ -92,6 +98,12 @@ pub trait Access: Send + Sync {
     /// Changes whenever grants, binding or expiry change, so a menu issued
     /// under older access can be refused.
     fn revision(&self) -> u64;
+    fn pairing_epoch(&self) -> u64 {
+        self.revision()
+    }
+    fn schedules_enabled(&self) -> bool {
+        false
+    }
     /// Saves a pause from the phone durably, before the phone is told.
     fn pause(&self) -> Result<(), &'static str>;
     /// Whether the saved settings still hold a pause. Unreadable settings
@@ -104,6 +116,9 @@ pub trait Access: Send + Sync {
 
 /// Saved access as read once, answering `Access::granted` for it.
 pub trait AccessView {
+    fn generation(&self, _alias: &str) -> u64 {
+        0
+    }
     fn granted(&self, grant: GrantRef<'_>) -> bool;
 }
 

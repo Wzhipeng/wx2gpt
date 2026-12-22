@@ -138,8 +138,8 @@ impl Client {
     }
 
     /// One local notification text to the paired owner, without a reply
-    /// context. Only the opt-in notification service calls this; replies
-    /// always go through `send`. Never retried. The server may accept a
+    /// context. Used by opt-in notifications and daily task reports.
+    /// Direct replies always go through `send`. Never retried. The server may accept a
     /// message without context and still not show it, so even `Confirmed`
     /// is not proof of receipt.
     pub fn send_notification(&self, text: &str) -> Delivery {

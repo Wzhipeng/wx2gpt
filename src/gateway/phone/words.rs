@@ -18,6 +18,9 @@ impl Gateway {
         context: String,
         a: Arrival,
     ) {
+        if matches!(intent, Intent::Exit | Intent::Switch) {
+            self.cancel_actions();
+        }
         match intent {
             Intent::Switch => self.show_menu(Purpose::Switch, &context),
             Intent::Once => self.show_menu(Purpose::Once, &context),
@@ -42,6 +45,7 @@ impl Gateway {
             Intent::Help => {
                 let _ = self.reply(&context, &self.help_text());
             }
+            Intent::Recover(n) => self.recover(n, context, a),
             Intent::Tasks => self.show_tasks(&context),
             Intent::Today => self.show_today(&context),
             Intent::Check => self.health_check(context),

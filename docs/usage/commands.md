@@ -1,6 +1,6 @@
 # WeChat commands
 
-Only the bound owner's direct text messages are accepted. They must be
+Only the bound owner's direct messages are accepted. Text messages must be
 finalized, undeleted, unquoted, single-item, at most 4000 bytes, created at
 most 120 s ago and not before the gateway started. Group messages are
 ignored. Anything else that starts with `/` is answered "Unknown command".
@@ -150,17 +150,28 @@ other message cancels a search or a loading list.
 
 ### How long things are kept
 
-Recents, favorites, tasks and the today summary are kept in memory and
-cleared when wx2gpt restarts. Dot excerpts are kept only if you turn them on,
-at most 20, and are cleared at local midnight or when Dot is turned off.
-Ending a grant removes that chat from every list at once.
+Recents, favorites and today's counts start fresh on restart. Opt-in Dot excerpts stay in memory until local midnight or until Dot is turned off, up to 20.
 
-### Pictures and files
+The Mac app keeps up to 50 encrypted task references. On reconnect it restores entries updated in the past seven days under the same pairing and grant. An interrupted task has an unknown outcome. Send `任务` (`tasks`) for the latest nine. Send `取回 2` (`result 2`) with the number from that list, or `result` for the current chat. A shared conversation with answers enabled can return a matching answer from its last ten turns. If there is no exact match, no answer is sent. There is no automatic replay.
 
-Only text is forwarded. Pictures, voice, files, stickers, quotes and replies
-to a message are dropped without a reply, because WeChat gives the bot no
-safe way to read them; describe or paste the relevant text instead. Text
-longer than 4000 bytes is refused with a notice rather than cut.
+### Shortcuts and daily tasks
+
+| Send in Chinese | Send in English | Effect |
+| --- | --- | --- |
+| `添加快捷 巡检 检查最近的报错` | `shortcut check Review recent errors` | Preview a task for the current chat |
+| `每天 09:00 日报 汇总进度` | `daily 09:00 report Summarize progress` | Preview a daily task for a shared conversation |
+| `保存任务 CODE` | `save-task CODE` | Save the preview within two minutes |
+| `快捷` | `shortcuts` | Show names, destinations and times |
+| `运行快捷 巡检` | `run-task check` | Run in the saved chat without switching |
+| `删除快捷 巡检` | `remove-task check` | Remove the shortcut and its schedule |
+
+Up to 12 tasks, each with a unique name and one line of up to 500 characters. Choose a different time for each daily task. Enable **Daily tasks** on the Mac first. Times use the Mac clock. Keep wx2gpt running, connected and forwarding. A missed minute is skipped. Turning the switch off stops future daily runs, turning it back on resumes saved schedules. An already submitted task may finish.
+
+### Pictures, files and voice
+
+Send one JPEG or PNG (up to 4 MiB) or UTF-8 TXT, MD, LOG, CSV or JSON file (up to 32 KiB). Reply `分析附件 CODE` (`analyze CODE`) within two minutes, optionally followed by a question. The attachment is fetched only after confirmation and analyzed without tools in a separate chat. Send `取消` (`cancel`) to discard the preview.
+
+If WeChat supplies a transcript, review it and the destination. Reply `发送语音 CODE` (`send-voice CODE`) within two minutes to send it as a prompt in that chat. No transcription runs on your Mac. Use a new, unquoted text message for commands, approvals and chat selection.
 
 All commands:
 
