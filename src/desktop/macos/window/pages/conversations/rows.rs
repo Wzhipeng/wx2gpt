@@ -82,6 +82,17 @@ pub fn still_current(profile: &Profile, key: &GrantKey) -> bool {
     }
 }
 
+/// A desktop Codex link for the exact conversation in this row.
+pub(super) fn codex_url(profile: &Profile, key: &GrantKey) -> Option<String> {
+    if key.kind != Kind::Chat
+        || !crate::platform::canonical_uuid(&key.id)
+        || !still_current(profile, key)
+    {
+        return None;
+    }
+    Some(format!("codex://threads/{}", key.id))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub key: GrantKey,
@@ -153,7 +164,7 @@ pub fn rows(profile: &Profile, titles: &HashMap<String, String>) -> Vec<Row> {
             results: g.returns_results(),
             expires_ms: g.expires_ms,
             needs_review: g.needs_review(),
-            command: phone_command(english, g.label.as_deref().unwrap_or(&g.alias)),
+            command: phone_command(english, &g.alias),
         }
     });
     let projects = projects.iter().map(|g| Row {
@@ -171,7 +182,7 @@ pub fn rows(profile: &Profile, titles: &HashMap<String, String>) -> Vec<Row> {
         results: g.returns_results(),
         expires_ms: g.expires_ms,
         needs_review: false,
-        command: phone_command(english, g.label.as_deref().unwrap_or(&g.alias)),
+        command: phone_command(english, &g.alias),
     });
     chats.chain(projects).collect()
 }
@@ -285,12 +296,29 @@ mod tests {
     }
 
     #[test]
+    fn codex_link_uses_the_current_local_conversation_only() {
+        let mut profile = profile();
+        let id = "11111111-1111-4111-8111-111111111111";
+        profile.grants[0].thread_id = id.into();
+        let list = rows(&profile, &titles());
+        let chat = &list[0].key;
+        assert_eq!(
+            codex_url(&profile, chat),
+            Some(format!("codex://threads/{id}"))
+        );
+        assert_eq!(codex_url(&profile, &list[1].key), None);
+        assert_eq!(codex_url(&profile, &list[2].key), None);
+        profile.grants[0].owner_tag.clear();
+        assert_eq!(codex_url(&profile, chat), None);
+    }
+
+    #[test]
     fn only_active_grants_become_rows_with_their_identity() {
         let rows = rows(&profile(), &titles());
         let all: Vec<&Row> = rows.iter().collect();
         assert_eq!(aliases(&all), ["checkout", "notice", "shop"]);
         assert_eq!(rows[0].title, "结算页交互");
-        assert_eq!(rows[0].command, "切到 结算");
+        assert_eq!(rows[0].command, "切到 checkout");
         assert_eq!(rows[1].title, "notice", "no Codex title: the alias");
         assert_eq!(rows[2].key.kind, Kind::Project);
     }
@@ -389,7 +417,7 @@ mod tests {
         let mut p = profile();
         p.phone_english = true;
         let rows = rows(&p, &titles());
-        assert_eq!(rows[0].command, "switch to 结算");
+        assert_eq!(rows[0].command, "switch to checkout");
         assert_eq!(rows[2].command, "switch to shop");
     }
 }

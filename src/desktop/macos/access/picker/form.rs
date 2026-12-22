@@ -117,10 +117,9 @@ impl Terms {
     /// duration (always, permanent included). The command is exact, so it
     /// can be checked and copied.
     pub fn facts(&self, phone_english: bool) -> Vec<(String, String, bool)> {
-        let name = self.options.label.as_deref().unwrap_or(&self.alias);
         let mut out = vec![(
             say("Command", "指令").to_owned(),
-            phone_command(phone_english, name),
+            phone_command(phone_english, &self.alias),
             true,
         )];
         if let Some(label) = &self.options.label {
@@ -208,14 +207,14 @@ mod tests {
         );
         assert!(facts.contains(&(
             say("Command", "指令").to_owned(),
-            "切到 支付".to_owned(),
+            "切到 shop".to_owned(),
             true
         )));
         assert!(values.contains(&"支付"), "the nickname is shown");
         let week = Terms::read(&draft(Some(2), Some(0)), "shop", &[]).unwrap();
         let values: Vec<String> = week.facts(true).into_iter().map(|(_, v, _)| v).collect();
         assert!(
-            values.contains(&"switch to 支付".to_owned()),
+            values.contains(&"switch to shop".to_owned()),
             "the phone's language"
         );
         assert!(values.contains(&tr(duration_title(Expiry::Week)).to_owned()));

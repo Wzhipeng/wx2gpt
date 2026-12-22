@@ -78,8 +78,8 @@ impl Controller {
             "Dot",
             if matches!(step, Step::Ready | Step::TryWeChat) {
                 say(
-                    "Dot is connected. Only the messages you send to Dot are passed to it.",
-                    "Dot 已连接。只有你发给 Dot 的消息才会转给它。",
+                    "Replies stay in WeChat. Find delivery status in your Dot’s Activity.",
+                    "Dot 已连接。微信里看问答，Dot 头像下的「活动」里看送达状态。",
                 )
             } else if meta.dot_events {
                 say(

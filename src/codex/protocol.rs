@@ -55,7 +55,11 @@ pub fn managed_start_params(cwd: &str) -> Value {
 
 /// thread/start result must echo the restricted settings we asked for.
 pub fn verify_started(r: &Value, cwd: &str) -> Option<String> {
-    let ok = r.pointer("/thread/ephemeral") == Some(&Value::Bool(true))
+    let ok = r.get("isolatedDynamicTools") == Some(&Value::Bool(true))
+        && r.pointer("/thread/ephemeral") == Some(&Value::Bool(true))
+        && r.pointer("/thread/environments")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
         && r.pointer("/thread/cwd").and_then(Value::as_str) == Some(cwd)
         && r.pointer("/sandbox/type").and_then(Value::as_str) == Some("readOnly")
         && r.get("approvalPolicy").and_then(Value::as_str) == Some("never");

@@ -7,8 +7,8 @@ pub(in crate::desktop::macos) mod rows;
 
 use objc2::rc::Retained;
 use objc2::{sel, DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSAccessibility, NSView};
-use objc2_foundation::NSString;
+use objc2_app_kit::{NSAccessibility, NSView, NSWorkspace};
+use objc2_foundation::{NSString, NSURL};
 
 use super::super::controls::{button_width, card, rect, rule, tile, Action};
 use super::super::layout::{self, Frame, Layout, ROW};
@@ -328,9 +328,14 @@ impl Controller {
         // Clear of the banner's right edge in both languages.
         let copy_x = list.right() - copy_w - 16.;
         let caption_x = list.x + 48. + name_w;
+        let caption = if mode == ChatMode::ReadOnly {
+            say("Read only · history in WeChat", "只读 · 记录在微信").to_owned()
+        } else {
+            chat::mode_caption(mode)
+        };
         widgets::label(
             view,
-            &chat::mode_caption(mode),
+            &caption,
             widgets::line_centered_on(
                 caption_x,
                 middle,
@@ -380,6 +385,8 @@ impl Controller {
 
     fn grant_row(&self, doc: &NSView, row: &Row, y: f64, c: &layout::Columns, enabled: bool) {
         let p = style::current();
+        let open = row.key.kind == rows::Kind::Chat && crate::platform::canonical_uuid(&row.key.id);
+        let name_w = if open { c.text_w - 34. } else { c.text_w };
         let icon = match row.key.kind {
             rows::Kind::Chat => "bubble.left",
             rows::Kind::Project => "folder",
@@ -393,7 +400,7 @@ impl Controller {
         widgets::label(
             doc,
             &row.title,
-            rect(c.text_x, y + 32., c.text_w, 20.),
+            rect(c.text_x, y + 32., name_w, 20.),
             Type::Name,
             p.text,
         );
@@ -429,6 +436,22 @@ impl Controller {
             ui.grants.push(row.key.clone());
             ui.grants.len() as isize - 1
         };
+        if open {
+            let button = Button::new(
+                self.mtm(),
+                Kind::Link,
+                "",
+                Some("arrow.up.right.square"),
+                rect(c.text_x + name_w, y + 28., 30., 28.),
+                self.target(),
+                sel!(openSharedChat:),
+            );
+            button.setTag(index);
+            let title = ns(&format!("{} · {}", tr("Open in Codex"), row.title));
+            button.setToolTip(Some(&title));
+            button.setAccessibilityLabel(Some(&title));
+            doc.addSubview(&button);
+        }
         // WeChat replies: the chip when there is room, a small button by the
         // command when narrow. Same action, same purpose.
         // Spoken and shown with the current level, so it is clear in a
@@ -534,6 +557,23 @@ impl Controller {
         revoke.setToolTip(Some(&NSString::from_str(&purpose)));
         revoke.setAccessibilityLabel(Some(&NSString::from_str(&purpose)));
         doc.addSubview(&revoke);
+    }
+
+    pub(in crate::desktop::macos) fn open_shared_chat(&self, tag: isize) {
+        let key = rows::key_at(&self.ivars().ui.borrow().grants, tag).cloned();
+        let opened = key
+            .as_ref()
+            .and_then(|key| rows::codex_url(&self.meta(), key))
+            .and_then(|url| NSURL::URLWithString(&NSString::from_str(&url)))
+            .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
+        if !opened {
+            self.inform(
+                crate::desktop::macos::sheet::Tone::Info,
+                tr("Could not open the chat"),
+                tr("Search for the chat by name in Codex."),
+                "",
+            );
+        }
     }
 
     /// An empty or no-results message centered in the list, with an

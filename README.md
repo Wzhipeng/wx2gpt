@@ -14,7 +14,7 @@ You don’t need ChatGPT on your phone or a remote desktop. Your Mac can stay lo
 
 ## Install
 
-**v1.0.1 · Apple silicon · macOS 13+**
+**v1.0.2 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
@@ -48,7 +48,7 @@ Before heading out, run **Settings → Before you leave** to check WeChat, Codex
 
 **In WeChat**, send `switch` and choose a chat by number. If you choose a project, pick a chat from the next list. Once you see its name, ask a question like “Which tests failed in the last run?”
 
-Default chat is temporary. Select a shared chat to see messages in the original Codex conversation on your Mac. If an older chat is missing, open wx2gpt → Conversations → Review.
+Default chat is temporary. Find its questions and answers in WeChat. For a shared chat, click ↗ in wx2gpt → Conversations to open the original Codex conversation. If an older chat is missing, open wx2gpt → Conversations → Review.
 
 | Action | Send in WeChat |
 | --- | --- |

@@ -130,12 +130,16 @@ fn thread_verification() {
         assert!(p.get(k).is_some());
     }
     let good = json!({
-        "thread": { "id": "th_1", "cwd": "/w", "ephemeral": true },
+        "isolatedDynamicTools": true,
+        "thread": { "id": "th_1", "cwd": "/w", "ephemeral": true, "environments": [] },
         "sandbox": { "type": "readOnly" },
         "approvalPolicy": "never"
     });
     assert_eq!(verify_started(&good, "/w").as_deref(), Some("th_1"));
     for (ptr, val) in [
+        ("/isolatedDynamicTools", json!(false)),
+        ("/thread/environments", json!([{"id": "unexpected"}])),
+        ("/thread/environments", Value::Null),
         ("/thread/ephemeral", json!(false)),
         ("/thread/cwd", json!("/x")),
         ("/sandbox/type", json!("workspaceWrite")),
@@ -146,6 +150,12 @@ fn thread_verification() {
         *r.pointer_mut(ptr).unwrap() = val;
         assert_eq!(verify_started(&r, "/w"), None, "{ptr}");
     }
+    let mut unsupported = good;
+    unsupported
+        .as_object_mut()
+        .unwrap()
+        .remove("isolatedDynamicTools");
+    assert_eq!(verify_started(&unsupported, "/w"), None);
 }
 
 fn item_ev(thread: &str, turn: &str, phase: &str, text: &str) -> Value {

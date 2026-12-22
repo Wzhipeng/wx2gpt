@@ -137,8 +137,8 @@ Forgetting a pairing does not remove those original files.
   does nothing. The default chat has no typeable
   alias: `/steer` and `/stop` reach its task as `默认` / `Default`. Return
   to it with `退出`, `返回默认聊天`, `退出项目`, `普通聊天` or `/leave`.
-- **safe** (always present): a managed, read-only Codex session with no
-  tools in the empty private folder `~/.wx2gpt/desktop/chat`. `/ask safe`
+- **safe** (always present): a temporary, read-only Codex session with no
+  tools. Read its messages in WeChat. It runs in the empty private folder `~/.wx2gpt/desktop/chat`. `/ask safe`
   and `/use safe` always reach this one, at every level.
 - **Projects** (opt-in): **Add chat** lets you search your
   local, non-archived Codex conversations for the current account. Sub-agent,

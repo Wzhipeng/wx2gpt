@@ -228,6 +228,11 @@ define_class!(
             self.revoke(sender.tag());
         }
 
+        #[unsafe(method(openSharedChat:))]
+        fn open_shared_chat_action(&self, sender: &NSButton) {
+            self.open_shared_chat(sender.tag());
+        }
+
         #[unsafe(method(editReplies:))]
         fn edit_replies_action(&self, sender: &NSButton) {
             self.edit_replies(sender.tag());

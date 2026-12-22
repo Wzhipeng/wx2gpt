@@ -12,14 +12,12 @@ pub(in crate::desktop::macos) fn id_tail(id: &str) -> String {
     format!("…{}", &id[start..])
 }
 
-/// What to send on the phone to switch to a shared conversation, in the
-/// phone's language. The nickname is the name people say; the alias is only
-/// for `/use`.
-pub(in crate::desktop::macos) fn phone_command(phone_english: bool, name: &str) -> String {
+/// A switch command names the unique alias of the chat or project.
+pub(in crate::desktop::macos) fn phone_command(phone_english: bool, alias: &str) -> String {
     if phone_english {
-        format!("switch to {name}")
+        format!("switch to {alias}")
     } else {
-        format!("切到 {name}")
+        format!("切到 {alias}")
     }
 }
 

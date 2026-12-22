@@ -342,8 +342,8 @@ impl Gateway {
             self.t("记录在 Mac 的 Codex 原会话里。发「切换」换会话。", "Find messages in the original Codex chat on your Mac. Send switch to change chats.")
         } else {
             self.t(
-                "临时聊天，不写入 Codex 项目。发「切换」选项目会话。",
-                "Temporary chat outside your Codex projects. Send switch to choose a project chat.",
+                "临时聊天，问答在微信里看。发「切换」选项目会话。",
+                "Temporary chat. Find the answers here in WeChat. Send switch to choose a project chat.",
             )
         }
     }

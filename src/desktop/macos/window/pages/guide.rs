@@ -31,19 +31,18 @@ fn sections(meta: &Profile) -> [Section; 4] {
     let shared = meta
         .active_grants()
         .into_iter()
-        .map(|g| (g.alias.as_str(), g.label.as_deref()))
+        .map(|g| g.alias.as_str())
         .chain(
             meta.active_project_grants()
                 .into_iter()
-                .map(|p| (p.alias.as_str(), p.label.as_deref())),
+                .map(|p| p.alias.as_str()),
         )
-        .map(|(alias, label)| (alias, label.unwrap_or(alias)))
-        .min_by_key(|(_, name)| name.chars().count());
+        .min_by_key(|alias| alias.len());
     let switch_to = match shared {
-        Some((_, name)) => phone_command(meta.phone_english, name),
+        Some(alias) => phone_command(meta.phone_english, alias),
         None => phone("切换", "switch"),
     };
-    let alias = shared.map_or(SAFE_ALIAS, |(alias, _)| alias);
+    let alias = shared.unwrap_or(SAFE_ALIAS);
     [
         Section {
             title: "Everyday",

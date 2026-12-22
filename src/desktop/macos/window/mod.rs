@@ -317,7 +317,7 @@ impl Controller {
         footnote(
             &view,
             tr(if conversations {
-                "Click a command to copy. Closing keeps the app running."
+                "Open a chat with ↗. Click a command to copy it."
             } else {
                 "Closing this window keeps wx2gpt running. Choose Quit (⌘Q) to stop it."
             }),
