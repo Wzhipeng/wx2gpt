@@ -68,7 +68,7 @@ fn timing_summary(t: &Timing) -> String {
             t.idle_minutes, t.menu_minutes, t.page_size
         );
         if let Some(n) = notice {
-            s.push_str(&format!(" · notice {n} min"));
+            s.push_str(&format!(" · every {n} min"));
         }
         s
     } else {
@@ -77,7 +77,7 @@ fn timing_summary(t: &Timing) -> String {
             t.idle_minutes, t.menu_minutes, t.page_size
         );
         if let Some(n) = notice {
-            s.push_str(&format!(" · {n} 分钟提醒"));
+            s.push_str(&format!(" · 每 {n} 分钟提醒"));
         }
         s
     }

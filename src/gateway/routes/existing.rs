@@ -60,13 +60,13 @@ impl Gateway {
             Ok(false) => return Outcome::NotSent(NotSent::NotListed),
             Err(_) => return Outcome::NotSent(NotSent::ListFailed),
         }
-        let label = self.route_label(&slot.config.alias);
+        let label = work.label();
         self.submit_queued(
             &connection,
             thread,
             text,
             Queued {
-                label: &label,
+                label,
                 grant: slot.config.grant(),
                 recheck: &|conn| same_account(conn, &slot.config),
                 status_only: (!slot.config.allow_text_reply).then_some(StatusOnly::Chat),
@@ -114,8 +114,17 @@ impl Gateway {
         }
         println!("EXISTING_QUEUED");
         work.progress(State::Queued);
-        if !to.context.is_empty() {
-            self.say(to.context, &self.accepted(to.label));
+        if self.write_gate(to.grant).is_ok() {
+            if to.context.is_empty() {
+                self.progress_update(
+                    to.context,
+                    to.label,
+                    self.t("Codex 已排队", "queued in Codex"),
+                    0,
+                );
+            } else {
+                self.say(to.context, &self.accepted(to.label));
+            }
         }
         // Follow by activity, not by a fixed deadline. Only positive evidence
         // for our own request keeps it alive: its turn running, or its
@@ -138,6 +147,14 @@ impl Gateway {
                             if !running {
                                 running = true;
                                 work.progress(State::Running);
+                                if self.write_gate(to.grant).is_ok() {
+                                    self.progress_update(
+                                        to.context,
+                                        to.label,
+                                        self.t("Codex 开始运行", "Codex started"),
+                                        0,
+                                    );
+                                }
                             }
                             Seen::Active
                         } else if self.still_queued(connection, thread, &client_id) {
@@ -166,7 +183,17 @@ impl Gateway {
                 Step::Wait => {}
                 Step::Notice => {
                     let minutes = follow.elapsed_minutes(Instant::now());
-                    self.say(to.context, &self.still_working(to.label, minutes));
+                    if self.write_gate(to.grant).is_ok() {
+                        let status = match seen {
+                            Seen::Active if running => self.t("运行中", "running"),
+                            Seen::Active => self.t("在 Codex 排队", "queued in Codex"),
+                            Seen::Quiet | Seen::Error => self.t(
+                                "暂时查不到进度，正在重查",
+                                "status unavailable, checking again",
+                            ),
+                        };
+                        self.progress_update(to.context, to.label, status, minutes);
+                    }
                 }
                 Step::Lost(why) => return lost_tracking(why),
             }

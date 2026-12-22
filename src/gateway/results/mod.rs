@@ -25,7 +25,7 @@ use super::tasks::{State, Task};
 use super::Gateway;
 
 /// Clears the one-at-a-time mark however the work ends.
-struct ResultsGuard<'a>(&'a Gateway);
+pub(super) struct ResultsGuard<'a>(&'a Gateway);
 
 impl Drop for ResultsGuard<'_> {
     fn drop(&mut self) {
@@ -122,8 +122,8 @@ impl Gateway {
     }
 
     /// One results job at a time; `None` if one is running.
-    fn claim_results(&self) -> Option<ResultsGuard<'_>> {
-        (!self.results_busy.swap(true, Ordering::SeqCst)).then_some(ResultsGuard(self))
+    pub(super) fn claim_results(&self) -> Option<ResultsGuard<'_>> {
+        (!self.results_busy.swap(true, Ordering::SeqCst)).then(|| ResultsGuard(self))
     }
 
     /// The task a results word means, never a guess:

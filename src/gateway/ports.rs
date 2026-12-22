@@ -101,6 +101,9 @@ pub trait Access: Send + Sync {
     fn pairing_epoch(&self) -> u64 {
         self.revision()
     }
+    fn pending_review(&self) -> bool {
+        false
+    }
     fn schedules_enabled(&self) -> bool {
         false
     }

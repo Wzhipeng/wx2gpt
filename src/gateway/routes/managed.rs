@@ -120,7 +120,7 @@ impl Gateway {
         work: &WorkGuard,
     ) -> Outcome {
         let alias = &slot.config.alias;
-        let label = self.route_label(alias);
+        let label = work.label().to_owned();
         let Ok(code) = platform::turn_code() else {
             return Outcome::NotSent(NotSent::LocalError);
         };
@@ -177,6 +177,7 @@ impl Gateway {
         // closes it; it ends on a final event, /stop, a closed session or
         // worker shutdown.
         let mut follow = Follow::new(Instant::now(), self.timing().notice());
+        let mut acknowledged = false;
         let mut told_approval = false;
         // Declined when dropped unanswered, on every way out of the loop.
         let mut held = None;
@@ -185,11 +186,27 @@ impl Gateway {
             if stopping() {
                 return Outcome::Unknown(Unknown::Stopping);
             }
-            match follow.observe(Instant::now(), Seen::Active) {
-                Step::Wait => {}
-                Step::Notice => {
-                    let minutes = follow.elapsed_minutes(Instant::now());
-                    self.say(context, &self.still_working(&label, minutes));
+            // A quick answer needs no extra bubble. A slow turn gets an
+            // acknowledgement even if periodic updates were turned off.
+            let now = Instant::now();
+            let first = !acknowledged && follow.elapsed(now) >= Duration::from_secs(8);
+            if held.is_some() {
+                acknowledged = true;
+            }
+            match follow.observe(now, Seen::Active) {
+                Step::Wait if !first || acknowledged => {}
+                Step::Wait | Step::Notice => {
+                    acknowledged = true;
+                    if !session.connection.is_closed()
+                        && self.write_gate(slot.config.grant()).is_ok()
+                    {
+                        let status = if held.is_some() {
+                            self.t("等待你审批", "awaiting approval")
+                        } else {
+                            self.t("已开始，等待 Codex 回复", "waiting for Codex")
+                        };
+                        self.progress_update(context, &label, status, follow.elapsed_minutes(now));
+                    }
                 }
                 Step::Lost(why) => {
                     self.discard_session(slot);

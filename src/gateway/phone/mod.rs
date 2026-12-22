@@ -31,7 +31,7 @@ mod words;
 #[cfg(test)]
 pub(super) use catalog::base_title;
 pub(super) use catalog::normalize as catalog_key;
-pub(super) use intent::{code_like, parse, Intent, Malformed};
+pub(super) use intent::{bare, code_like, parse, Intent, Malformed};
 pub(super) use nav::LoadingGuard;
 pub(super) use stamp::Stamp;
 pub(super) use state::{
@@ -86,9 +86,6 @@ pub(super) enum Purpose {
     Switch,
     /// Choose where only the next message goes.
     Once,
-    /// A short message right after a late result was not sent: choose where
-    /// the next message goes, once. The text itself is never kept.
-    Hold,
     /// Read-only: task details.
     Tasks,
     /// Read-only: Dot messages remembered today.

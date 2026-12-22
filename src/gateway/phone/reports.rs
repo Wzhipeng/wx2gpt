@@ -15,8 +15,21 @@ impl Gateway {
             .take(task_views::LIST_LIMIT)
             .map(|t| self.shown_task(t))
             .collect();
+        let show = |list: String| {
+            if self.reviewing.load(std::sync::atomic::Ordering::SeqCst) {
+                format!(
+                    "{}\n\n{list}",
+                    self.t(
+                        "正在分析附件或告警。",
+                        "An attachment or alert is being analyzed."
+                    )
+                )
+            } else {
+                list
+            }
+        };
         if tasks.is_empty() {
-            let _ = self.reply(context, &task_views::list(self.lang, &[]));
+            let _ = self.reply(context, &show(task_views::list(self.lang, &[])));
             return;
         }
         let entries = tasks.iter().map(|t| Item::Task(t.id)).collect();
@@ -28,7 +41,7 @@ impl Gateway {
                     _ => None,
                 })
                 .collect();
-            task_views::list(self.lang, &numbered)
+            show(task_views::list(self.lang, &numbered))
         });
     }
 

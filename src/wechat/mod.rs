@@ -7,7 +7,7 @@ pub mod hosts;
 mod http;
 mod inbound;
 mod media;
-pub(crate) use media::Content;
+pub(crate) use media::{image_content, Content, ReadError};
 pub use media::{
     Attachment, Incoming, MediaKind, UploadError, Uploaded, MAX_BYTES as MAX_MEDIA_BYTES,
 };

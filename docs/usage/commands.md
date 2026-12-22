@@ -152,7 +152,7 @@ other message cancels a search or a loading list.
 
 Recents, favorites and today's counts start fresh on restart. Opt-in Dot excerpts stay in memory until local midnight or until Dot is turned off, up to 20.
 
-The Mac app keeps up to 50 encrypted task references. On reconnect it restores entries updated in the past seven days under the same pairing and grant. An interrupted task has an unknown outcome. Send `任务` (`tasks`) for the latest nine. Send `取回 2` (`result 2`) with the number from that list, or `result` for the current chat. A shared conversation with answers enabled can return a matching answer from its last ten turns. If there is no exact match, no answer is sent. There is no automatic replay.
+The Mac app keeps up to 50 encrypted task references. On reconnect it restores entries updated in the past seven days under the same pairing and grant. After a restart, tasks still waiting on the Mac are marked not sent. Tasks that may have reached Codex show an unknown outcome. Send `任务` (`tasks`) for the latest nine. Send `取回 2` (`result 2`) with the number from that list, or `result` for the current chat. A shared conversation with answers enabled can return a matching answer from its last ten turns. If there is no exact match, no answer is sent. There is no automatic replay.
 
 ### Shortcuts and daily tasks
 
@@ -169,9 +169,13 @@ Up to 12 tasks, each with a unique name and one line of up to 500 characters. Ch
 
 ### Pictures, files and voice
 
-Send one JPEG or PNG (up to 4 MiB) or UTF-8 TXT, MD, LOG, CSV or JSON file (up to 32 KiB). Reply `分析附件 CODE` (`analyze CODE`) within two minutes, optionally followed by a question. The attachment is fetched only after confirmation and analyzed without tools in a separate chat. Send `取消` (`cancel`) to discard the preview.
+Send a JPEG or PNG up to 4 MiB for image analysis in a temporary chat. To use the original file, choose a shared Codex chat or a chat with tools, then send any file WeChat supports, up to 16 MiB. After the preview, send instructions separately within two minutes or send `分析` (`analyze`). Send `取消` (`cancel`) to discard the preview.
 
-If WeChat supplies a transcript, review it and the destination. Reply `发送语音 CODE` (`send-voice CODE`) within two minutes to send it as a prompt in that chat. No transcription runs on your Mac. Use a new, unquoted text message for commands, approvals and chat selection.
+Codex uses the destination's existing permissions. wx2gpt stages the original bytes in a private folder outside the project. The file is removed when its task finishes. An unconfirmed result can leave a staged file for 24 hours, after which the app clears it when running. Default read-only chat can analyze UTF-8 text up to 32 KiB in a temporary session.
+
+When WeChat supplies a voice transcript, review it and the destination. Reply `发送语音` (`send-voice`) within two minutes. Each preview applies once to the same chat. If you send a second voice message before confirming, resend the one you want to use.
+
+Send `测试图片` (`sample-image`) to check picture delivery. `测试文件 Word` (`sample-file word`), `测试文件 PDF` (`sample-file pdf`), and `测试文件 CSV` (`sample-file csv`) send sample files.
 
 All commands:
 
@@ -214,15 +218,10 @@ request counts as alive while its own turn runs or its submission is listed
 in the conversation's queue; another busy turn is not evidence. Following
 stops with "result unknown" after 30 minutes without such evidence, after
 repeated failed status reads, when the Codex connection closes, on `/stop`
-or when wx2gpt stops. Nothing is resubmitted. An optional single
-still-working notice can be enabled in the app.
+or when wx2gpt stops. Nothing is resubmitted. New installs send status updates every two minutes. Set the interval to 2–120 minutes or 0 to disable updates. While daily tasks are enabled, send `定时测试` (`test-schedule`) in a shared chat for one fixed test a minute later. It is never saved. Send `取消` (`cancel`) to discard it.
 
-`TEXT` must not start with `/`. One request per route may be pending; more
-get a "busy" reply. `/status` reports only the bridge's view. For existing
-routes it shows whether wx2gpt has a request pending. What the desktop
-conversation is doing is reported as unknown. An acknowledgement ("queued", "turn started", "stop
-requested") is not completion: completion is a separate message. Every reply
-starts with the route alias, and goes only to the same binding and
+`TEXT` must not start with `/`. Each conversation handles its requests in order, with up to four waiting on the Mac. Four conversations can process requests at the same time. Waiting requests use memory and are discarded when wx2gpt stops.
+Receipts show the conversation and task number. “Waiting on Mac” means wx2gpt has accepted the message. “Queued in Codex” means Codex confirmed it. A separate message reports the outcome. Use `状态` (`status`) to see your current chat and `任务` (`tasks`) to check progress. Switching chats leaves earlier tasks with their original destination. Replies go only to the same binding and
 conversation context that asked.
 
 See [desktop grants](desktop.md) and [CLI route modes](cli.md) for permission details.

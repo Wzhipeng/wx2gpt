@@ -5,8 +5,8 @@ mod download;
 #[cfg(test)]
 mod tests;
 mod upload;
-pub(crate) use download::Content;
 pub use download::Incoming;
+pub(crate) use download::{image as image_content, Content, ReadError};
 pub use upload::UploadError;
 
 use super::{Client, Delivery};
@@ -66,6 +66,9 @@ pub struct Uploaded {
 /// model output ever names a file on the phone.
 pub const DOCUMENT_NAMES: &[&str] = &[
     "wx2gpt-changes.diff",
+    "wx2gpt-sample.csv",
+    "wx2gpt-sample.docx",
+    "wx2gpt-sample.pdf",
     "wx2gpt-file-1.txt",
     "wx2gpt-file-2.txt",
     "wx2gpt-file-3.txt",
@@ -85,7 +88,7 @@ pub const DOCUMENT_NAMES: &[&str] = &[
 
 impl Attachment {
     /// A document under one of the fixed [`DOCUMENT_NAMES`]. Text kinds
-    /// (`.diff`, `.txt`, `.md`) must be UTF-8; a PDF must start like one.
+    /// must be UTF-8. Fixed sample containers are checked by signature.
     pub fn document(name: &str, bytes: Vec<u8>) -> Result<Self, &'static str> {
         let file_name = DOCUMENT_NAMES
             .iter()
@@ -95,10 +98,10 @@ impl Attachment {
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err("media must be between 1 byte and 16 MiB");
         }
-        let ok = if file_name.ends_with(".pdf") {
-            bytes.starts_with(b"%PDF-")
-        } else {
-            std::str::from_utf8(&bytes).is_ok()
+        let ok = match file_name.rsplit_once('.').map(|(_, ext)| ext) {
+            Some("pdf") => bytes.starts_with(b"%PDF-"),
+            Some("docx") => bytes.starts_with(b"PK\x03\x04"),
+            _ => std::str::from_utf8(&bytes).is_ok(),
         };
         if !ok {
             return Err("unsupported file type or unexpected header");

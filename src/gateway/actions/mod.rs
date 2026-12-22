@@ -1,7 +1,11 @@
 //! Owner-created shortcuts and wall-clock schedules. Never parse generated
 //! text, transcripts or notice content as a gateway command.
+mod attachment;
+pub(super) mod inbox;
 mod review;
+mod samples;
 mod schedule;
+mod voice;
 
 use super::{
     copy::Message,
@@ -45,9 +49,10 @@ impl<T> Pending<T> {
 #[derive(Default)]
 pub(super) struct Actions {
     saved: Vec<Shortcut>,
+    scheduled_check: Option<schedule::Check>,
     proposal: Option<Pending<Shortcut>>,
-    voice: Option<Pending<(Target, String)>>,
-    attachments: Option<Pending<crate::wechat::Incoming>>,
+    voice: Option<voice::VoicePreview>,
+    attachment: attachment::Attachment,
     alerts: Vec<Pending<String>>,
     checked: Option<(i64, u32)>,
 }
@@ -94,25 +99,20 @@ impl Gateway {
         {
             actions.voice = None
         }
-        if actions
-            .attachments
-            .as_ref()
-            .is_some_and(|p| !p.created.fresh(TTL, now))
-        {
-            actions.attachments = None
-        }
+        actions.attachment.expire(now);
         actions.alerts.retain(|p| p.created.fresh(TTL, now));
     }
 
     pub(super) fn cancel_actions(&self) -> bool {
         let mut actions = lock(&self.actions);
-        let pending = actions.proposal.is_some()
+        let pending = actions.scheduled_check.take().is_some()
+            || actions.proposal.is_some()
             || actions.voice.is_some()
-            || actions.attachments.is_some()
+            || !matches!(actions.attachment, attachment::Attachment::Empty)
             || !actions.alerts.is_empty();
         actions.proposal = None;
         actions.voice = None;
-        actions.attachments = None;
+        actions.attachment = attachment::Attachment::Empty;
         actions.alerts.clear();
         pending
     }
@@ -140,23 +140,46 @@ impl Gateway {
 
     pub(super) fn action_command(self: &Arc<Self>, raw: &str, ctx: &str, a: Arrival) -> bool {
         let (key, args) = split(raw);
+        let key = if args.is_empty() {
+            super::phone::bare(key)
+        } else {
+            key
+        };
         let key = key.to_ascii_lowercase();
         let key = key.as_str();
-        // Ordinary requests such as "analyze my code" remain chat.
-        // A pending review also reserves malformed confirmations.
-        if matches!(key, "analyze" | "investigate" | "排查")
-            && !args.is_empty()
-            && !super::phone::code_like(split(args).0)
-        {
-            let actions = lock(&self.actions);
-            let pending = if key == "analyze" {
-                actions.attachments.is_some()
-            } else {
-                !actions.alerts.is_empty()
-            };
-            if !pending {
+        if matches!(key, "定时测试" | "test-schedule") && args.is_empty() {
+            self.schedule_check(ctx, a);
+            return true;
+        }
+        if matches!(key, "测试文件" | "sample-file") {
+            self.sample_file(args, ctx);
+            return true;
+        }
+        if matches!(key, "测试图片" | "sample-image") && args.is_empty() {
+            self.sample_image(ctx);
+            return true;
+        }
+        if key == "分析" && args.is_empty() {
+            self.ask_attachment("", ctx, a);
+            return true;
+        }
+        // Reserve old confirmation-code syntax without swallowing an ordinary
+        // request such as "analyze the first page".
+        if key == "analyze" && !args.is_empty() {
+            let first = split(args).0;
+            if first.len() != 6
+                || !super::phone::code_like(first)
+                || !first.bytes().any(|c| c.is_ascii_digit())
+            {
                 return false;
             }
+        }
+        if matches!(key, "investigate" | "排查")
+            && !args.is_empty()
+            && !super::phone::code_like(split(args).0)
+            && lock(&self.actions).alerts.is_empty()
+        {
+            return false;
         }
         // A pasted confirmation without a separator must not fall into a tools chat.
         if [

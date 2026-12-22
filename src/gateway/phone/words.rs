@@ -18,8 +18,22 @@ impl Gateway {
         context: String,
         a: Arrival,
     ) {
-        if matches!(intent, Intent::Exit | Intent::Switch) {
-            self.cancel_actions();
+        match intent {
+            Intent::Exit | Intent::Switch => {
+                self.cancel_actions();
+            }
+            Intent::Find(_)
+            | Intent::Once
+            | Intent::Previous
+            | Intent::Back
+            | Intent::New
+            | Intent::Rename
+            | Intent::Dot
+            | Intent::FollowUp
+            | Intent::Recent
+            | Intent::Pins
+            | Intent::DotInbox => self.clear_media(),
+            _ => {}
         }
         match intent {
             Intent::Switch => self.show_menu(Purpose::Switch, &context),

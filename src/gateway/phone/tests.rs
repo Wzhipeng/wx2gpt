@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use super::state::{HOLD_MAX_CHARS, HOLD_WINDOW};
 use super::*;
 use crate::gateway::intake::{Arrival, Boundary};
 
@@ -290,37 +289,15 @@ fn a_clock_rollback_forgets_what_could_be_resumed_or_chosen() {
     selected(&mut state, route("a"), now);
     selected(&mut state, route("b"), now);
     assert_eq!(state.previous(), Some(route("a")));
-    state.note_late(route("a"), armed(), now);
     state.offer_form(Form::Once(route("a")), (now, MENU, REV));
     state.observe_clock(now);
     state.observe_clock(now.shifted(Duration::from_secs(3_600), true));
     assert_eq!(state.previous(), None);
     assert_eq!(state.waits(), None);
-    assert_eq!(state.take_hold("继续", later(), now), None);
     // The selection is never offered back and does not become previous.
     let back = now.shifted(Duration::from_secs(3_600), true);
     assert!(matches!(state.plain(later(), back), Plain::Ended(_)));
     assert_eq!(state.previous(), None);
-}
-
-#[test]
-fn a_short_message_right_after_a_late_result_is_held_for_a_choice() {
-    let now = Stamp::now();
-    let mut state = PhoneState::default();
-    state.note_late(route("a"), armed(), now);
-    assert_eq!(state.take_hold("继续", later(), now), Some(route("a")));
-    assert_eq!(
-        state.take_hold("继续", later(), now),
-        None,
-        "one hold per result"
-    );
-    state.note_late(route("a"), armed(), now);
-    let long = "好".repeat(HOLD_MAX_CHARS + 1);
-    assert_eq!(state.take_hold(&long, later(), now), None);
-    state.note_late(route("a"), armed(), now.ago(HOLD_WINDOW.as_secs() + 1));
-    assert_eq!(state.take_hold("继续", later(), now), None);
-    state.note_late(route("a"), armed(), now);
-    assert_eq!(state.take_hold("继续", same_batch(), now), None);
 }
 
 #[test]
@@ -330,7 +307,6 @@ fn losing_dot_drops_every_copy_of_an_excerpt() {
     selected(&mut state, topic(), now);
     selected(&mut state, route("web"), now);
     assert_eq!(state.previous(), Some(topic()));
-    state.note_late(topic(), armed(), now);
     state.offer_form(
         Form::Preview(match topic() {
             Target::Topic(t) => t,
@@ -341,7 +317,6 @@ fn losing_dot_drops_every_copy_of_an_excerpt() {
     state.drop_topics(now);
     assert_eq!(state.previous(), None);
     assert_eq!(state.waits(), None);
-    assert_eq!(state.take_hold("继续", later(), now), None);
     assert_eq!(
         state.plain(later(), now),
         Plain::Target(route("web")),

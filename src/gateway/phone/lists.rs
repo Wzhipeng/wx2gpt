@@ -253,6 +253,18 @@ impl Gateway {
     /// too (in the background), not only the listed newest ones.
     pub(super) fn find(self: &Arc<Self>, query: &str, context: String) {
         self.begin_switch();
+        // A configured alias can switch immediately, even after the user
+        // has opened another project and it takes time to search.
+        let alias = query.to_ascii_lowercase();
+        if self.typed_slot(&alias).is_some() {
+            return self.switch_to(Target::Route(alias), &context);
+        }
+        if self.project(&alias).is_some() {
+            return self.open_project(&alias, Purpose::Switch, context);
+        }
+        if query.eq_ignore_ascii_case("dot") && (self.dot.is_some() || self.events.is_some()) {
+            return self.dot_prompt(&context);
+        }
         let opened = lock(&self.phone).opened_project().map(str::to_owned);
         let project = opened
             .and_then(|alias| self.project(&alias).cloned())
@@ -341,7 +353,15 @@ impl Gateway {
             PhoneLanguage::Chinese => format!("没有找到{}", self.q(query)),
             PhoneLanguage::English => format!("Nothing named {}", self.q(query)),
         };
-        let msg = Message::head(head);
+        let mut msg = Message::head(head);
+        if self.access.pending_review() {
+            msg = msg.line(self.review_hint());
+        } else if self.default_alias.is_some() {
+            msg = msg.line(self.t(
+                "在 Mac 的 wx2gpt「会话」里添加会话或共享项目。",
+                "Add a chat or share a project in wx2gpt → Conversations on your Mac.",
+            ));
+        }
         let msg = if partial {
             msg.line(self.t(
                 "这次只查了一部分会话，可以换个更完整的名称再试。",

@@ -68,6 +68,9 @@ impl Gateway {
                 self.t("正常", "on")
             },
         ));
+        if self.access.pending_review() {
+            rows.push(self.review_hint().to_owned());
+        }
         let head = match &self.mac_label {
             Some(label) => format!("{} · {label}", self.t("检查", "Check")),
             None => self.t("检查", "Check").to_owned(),

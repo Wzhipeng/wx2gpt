@@ -65,6 +65,10 @@ impl Gateway {
             phone: Mutex::new(PhoneState::default()),
             actions: Mutex::default(),
             storage: super::storage::Store::open(setup),
+            inbox: setup
+                .default_alias
+                .as_ref()
+                .map(|_| super::actions::inbox::Inbox::new(&setup.state_dir)),
             tasks: Mutex::new(TaskBook::new(
                 started,
                 LocalTime::at(started).map(|t| t.day),
@@ -72,6 +76,7 @@ impl Gateway {
             dispatch_paused: AtomicBool::new(setup.dispatch_paused),
             pause_unsaved: AtomicBool::new(false),
             busy_threads: Mutex::new(HashSet::new()),
+            pending_jobs: Mutex::default(),
             loading: AtomicBool::new(false),
             results_busy: AtomicBool::new(false),
             reviewing: AtomicBool::new(false),

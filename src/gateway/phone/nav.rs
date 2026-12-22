@@ -177,6 +177,7 @@ impl Gateway {
         }
         let notice = Message::head(self.target_label(&target))
             .line(self.t("已切换，可直接提问。", "Switched. Ask away."))
+            .line(self.history_hint(Some(&target)))
             .section_opt(self.permission_note(&target));
         self.activate_after(target, &notice, context);
     }
@@ -245,9 +246,12 @@ impl Gateway {
 
     /// What a chosen item does depends on the menu it came from.
     pub(super) fn on_choice(self: &Arc<Self>, purpose: Purpose, item: Item, context: String) {
+        if !purpose.read_only() || matches!(item, Item::Topic(_)) {
+            self.clear_media();
+        }
         match (purpose, item) {
             (Purpose::Switch, Item::Target(t)) => self.switch_to(t, &context),
-            (Purpose::Once | Purpose::Hold, Item::Target(t)) => self.arm_once(t, &context),
+            (Purpose::Once, Item::Target(t)) => self.arm_once(t, &context),
             (purpose @ (Purpose::Switch | Purpose::Once), Item::Project(alias)) => {
                 self.open_project(&alias, purpose, context)
             }

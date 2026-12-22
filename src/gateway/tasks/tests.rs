@@ -52,7 +52,7 @@ fn list_and_detail_carry_no_bodies() {
     let numbered = vec![(1, tasks[1]), (2, tasks[0])];
     assert_eq!(
         list(ZH, &numbered),
-        "任务\n\n1  商城 · 支付异常　处理中\n2  数据平台 · 昨日报表　已排队\n\n回复编号看详情。发「取回 编号」查看共享会话的回答。"
+        "任务\n\n1  商城 · 支付异常 · 任务 #1　处理中\n2  数据平台 · 昨日报表 · 任务 #2　Codex 已排队\n\n回复左侧序号看详情。发「取回 序号」查原回答。"
     );
     assert_eq!(list(ZH, &[]), "任务\n还没有任务记录。");
     book.set_control(
@@ -63,7 +63,10 @@ fn list_and_detail_carry_no_bodies() {
         }),
     );
     let text = detail(ZH, book.get(a).expect("task"));
-    assert!(text.starts_with("商城 · 支付异常　处理中\n提交 "), "{text}");
+    assert!(
+        text.starts_with("商城 · 支付异常 · 任务 #1　处理中\n提交 "),
+        "{text}"
+    );
     assert!(
         text.ends_with("要调整：/steer safe K7Q2 内容\n要停止：/stop safe K7Q2"),
         "{text}"

@@ -371,6 +371,16 @@ impl Gateway {
                 self.forget_topics();
             }
             expired.extend(events.expire());
+            if let Some(interval) = self.timing().notice() {
+                for (context, minutes) in events.waiting(platform::now_ms(), interval) {
+                    self.progress_update(
+                        &context,
+                        self.dot_label(),
+                        self.t("等待 Dot 回复", "waiting for Dot"),
+                        minutes,
+                    );
+                }
+            }
             // A connection test asked for on the Mac; never blocks the sweep.
             if crate::dot::events::take_probe_request() {
                 let events = events.clone();

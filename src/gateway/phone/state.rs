@@ -6,8 +6,7 @@
 //! - Where plain text goes: the default route, a confirmed selection, or
 //!   nowhere while paused. Any switch attempt pauses forwarding; nothing
 //!   falls back to another destination on its own.
-//! - The previous target, up to three recent ones, and a short hold after a
-//!   late result from another conversation.
+//! - The previous target, up to three recent ones, and pinned targets.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,11 +19,6 @@ use crate::gateway::intake::{Arrival, Boundary};
 pub(in crate::gateway) const MAX_RECENTS: usize = 3;
 /// Favorites kept in memory for this run.
 pub(in crate::gateway) const MAX_PINS: usize = 5;
-/// A short message this soon after a late result from another
-/// conversation is held for an explicit choice.
-pub(in crate::gateway) const HOLD_WINDOW: Duration = Duration::from_secs(90);
-pub(in crate::gateway) const HOLD_MAX_CHARS: usize = 20;
-
 /// Items behind a paged menu, fixed when it was loaded so paging never
 /// renumbers or reshuffles. A project is listed in windows of about
 /// `MAX_SNAPSHOT`; the titles are shared, so paging copies only a page.
@@ -345,13 +339,6 @@ pub(in crate::gateway) enum Waits {
     List,
 }
 
-#[derive(Debug, Clone)]
-struct Late {
-    target: Target,
-    armed: Boundary,
-    stamp: Stamp,
-}
-
 #[derive(Debug)]
 pub(in crate::gateway) struct PhoneState {
     pending: Option<Pending>,
@@ -360,7 +347,6 @@ pub(in crate::gateway) struct PhoneState {
     recents: Vec<Target>,
     /// Favorites, in the order they were added. Never Dot messages.
     pins: Vec<Target>,
-    late: Option<Late>,
     /// Conversations listed in this run, searchable by name.
     seen: Vec<ThreadRef>,
     /// The project listed or switched into last. Searching by name then
@@ -385,7 +371,6 @@ impl Default for PhoneState {
             previous: None,
             recents: Vec::new(),
             pins: Vec::new(),
-            late: None,
             seen: Vec::new(),
             opened: None,
             work: HashMap::new(),
@@ -399,11 +384,10 @@ impl Default for PhoneState {
 
 impl PhoneState {
     /// A clock rollback forgets every target that could be resumed, and
-    /// drops pending menus, forms and the late-result hold.
+    /// drops pending menus and forms.
     pub fn observe_clock(&mut self, now: Stamp) {
         if self.last_seen.is_some_and(|last| last.rolled_back(now)) {
             self.previous = None;
-            self.late = None;
             self.pending = None;
             self.loading = false;
             match &mut self.forward {
@@ -542,7 +526,6 @@ impl PhoneState {
     /// Holds plain text back. The current destination is kept for `取消`.
     pub fn pause(&mut self, why: Why, now: Stamp) {
         self.expire(now);
-        self.late = None;
         let resume = match &self.forward {
             Forward::Default(_) => Resume::Default,
             Forward::Selected(s) => Resume::Selection(s.clone()),
@@ -578,7 +561,6 @@ impl PhoneState {
             self.recents.insert(0, target.clone());
             self.recents.truncate(MAX_RECENTS);
         }
-        self.late = None;
         self.forward = Forward::Selected(Selection {
             target,
             key,
@@ -595,7 +577,6 @@ impl PhoneState {
     pub fn set_default(&mut self, armed: Boundary) {
         self.pending = None;
         self.previous = None;
-        self.late = None;
         self.loading = false;
         self.forward = Forward::Default(armed);
         self.bump();
@@ -717,14 +698,11 @@ impl PhoneState {
     }
 
     /// Forgets every Dot excerpt held anywhere: the selection, the one
-    /// suspended by a switch, previous, the late hold and pending lists.
+    /// suspended by a switch, the previous destination and pending lists.
     pub fn drop_topics(&mut self, now: Stamp) {
         let is_topic = |t: &Target| matches!(t, Target::Topic(_));
         if self.previous.as_ref().is_some_and(is_topic) {
             self.previous = None;
-        }
-        if self.late.as_ref().is_some_and(|l| is_topic(&l.target)) {
-            self.late = None;
         }
         if self.pending.as_ref().is_some_and(Pending::mentions_topic) {
             self.pending = None;
@@ -931,27 +909,6 @@ impl PhoneState {
     /// The project listed or switched into last, if any.
     pub fn opened_project(&self) -> Option<&str> {
         self.opened.as_deref()
-    }
-
-    // ---- late results ----
-
-    /// A result for `target` arrived while plain text goes elsewhere.
-    pub fn note_late(&mut self, target: Target, armed: Boundary, now: Stamp) {
-        self.late = Some(Late {
-            target,
-            armed,
-            stamp: now,
-        });
-    }
-
-    /// A short message right after a late result is held: returns the late
-    /// conversation, so the user picks explicitly. Any message ends the hold.
-    pub fn take_hold(&mut self, text: &str, a: Arrival, now: Stamp) -> Option<Target> {
-        let late = self.late.take()?;
-        (late.stamp.fresh(HOLD_WINDOW, now)
-            && late.armed.admits(a)
-            && text.chars().count() <= HOLD_MAX_CHARS)
-            .then_some(late.target)
     }
 
     // ---- work in progress ----

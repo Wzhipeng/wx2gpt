@@ -9,6 +9,8 @@ const WEEK: u64 = 7 * 86400;
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
+    #[serde(default)]
+    id: Option<u64>,
     to: Destination,
     generation: u64,
     via: Via,
@@ -16,6 +18,8 @@ struct Entry {
     submitted: u64,
     updated: u64,
     sent: Option<Sent>,
+    #[serde(default)]
+    delivery: Option<bool>,
 }
 
 impl TaskBook {
@@ -25,6 +29,7 @@ impl TaskBook {
             .list()
             .filter_map(|task| {
                 Some(Entry {
+                    id: Some(task.id),
                     generation: store.stamp(task.target.as_ref()?)?,
                     to: Destination::of(task.target.as_ref()?)?,
                     via: task.via,
@@ -32,6 +37,7 @@ impl TaskBook {
                     submitted: task.submitted,
                     updated: task.updated,
                     sent: task.sent.clone(),
+                    delivery: task.delivery,
                 })
             })
             .collect();
@@ -63,6 +69,13 @@ impl Gateway {
         let view = self.access.view();
         let mut book = crate::platform::lock(&self.tasks);
         book.journal = Some(store.clone());
+        book.next_id = entries
+            .iter()
+            .filter_map(|e| e.id)
+            .filter(|id| *id < u64::MAX - 1000)
+            .max()
+            .unwrap_or(0)
+            + 1;
         for e in entries.into_iter().take(MAX_TASKS) {
             let mut target = e.to.target();
             if let crate::gateway::phone::Target::Thread(t) = &mut target {
@@ -81,8 +94,13 @@ impl Gateway {
             {
                 continue;
             }
-            let id = book.next_id;
-            book.next_id += 1;
+            let id =
+                e.id.filter(|id| *id > 0 && *id < book.next_id && book.get(*id).is_none())
+                    .unwrap_or_else(|| {
+                        let next = book.next_id;
+                        book.next_id += 1;
+                        next
+                    });
             book.tasks.push_back(Task {
                 id,
                 label: self.target_label(&target),
@@ -90,6 +108,8 @@ impl Gateway {
                 via: e.via,
                 state: if e.state.finished() {
                     e.state
+                } else if e.state == State::Waiting {
+                    State::Refused
                 } else {
                     State::Unknown
                 },
@@ -97,6 +117,7 @@ impl Gateway {
                 updated: e.updated,
                 control: None,
                 sent: e.sent,
+                delivery: e.delivery,
             });
         }
     }

@@ -200,6 +200,7 @@ struct Request {
     text: String,
     context: String,
     created_ms: u64,
+    last_notice_ms: u64,
     /// Subscription generation the request was sent under.
     generation: u64,
     /// Set only after the event got a 2xx answer.
@@ -607,6 +608,7 @@ impl Service {
                 text: text.to_owned(),
                 context: context.to_owned(),
                 created_ms: now_ms,
+                last_notice_ms: now_ms,
                 generation,
                 accepted: false,
                 probe,
@@ -703,6 +705,31 @@ impl Service {
         {
             report(DotStatus::Replied);
         }
+    }
+
+    /// Pending events have a transport acknowledgement, not evidence of
+    /// active work. Never send a waiting message for a Mac-only probe.
+    pub(crate) fn waiting(&self, now: u64, interval: Duration) -> Vec<(String, u64)> {
+        let mut inner = lock(&self.inner);
+        if inner
+            .live
+            .as_ref()
+            .is_none_or(|l| now / 1000 >= l.refresh_before)
+        {
+            return Vec::new();
+        }
+        let generation = inner.generation;
+        let mut reports = Vec::new();
+        for r in &mut inner.pending {
+            if r.probe || !r.accepted || r.generation != generation || expired(r, now) {
+                continue;
+            }
+            if Duration::from_millis(now.saturating_sub(r.last_notice_ms)) >= interval {
+                r.last_notice_ms = now;
+                reports.push((r.context.clone(), (now - r.created_ms) / 60_000));
+            }
+        }
+        reports
     }
 
     /// Expired requests, plus every accepted request once the subscription

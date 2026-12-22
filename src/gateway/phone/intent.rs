@@ -143,7 +143,7 @@ fn space(c: char) -> bool {
 }
 
 /// Trims spaces (including the ideographic space) and trailing IME punctuation.
-fn bare(text: &str) -> &str {
+pub(in crate::gateway) fn bare(text: &str) -> &str {
     text.trim_matches(space)
         .trim_end_matches(trailing_punct)
         .trim_matches(space)

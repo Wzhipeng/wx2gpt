@@ -166,6 +166,9 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
         gateway.routes.len(),
         if gateway.dot.is_some() { "on" } else { "off" }
     );
+    if let Some(inbox) = &gateway.inbox {
+        inbox.expire();
+    }
     loop {
         if stopping() {
             break;
@@ -197,7 +200,11 @@ pub fn run_setup(setup: GatewaySetup) -> Result<(), String> {
         }
         gateway.sweep_dot();
         gateway.expire_actions();
+        if let Some(inbox) = &gateway.inbox {
+            inbox.expire();
+        }
         gateway.run_due();
+        gateway.sweep_pending_jobs();
         if RESUME.swap(false, Ordering::SeqCst) {
             gateway.resume_dispatch();
         }

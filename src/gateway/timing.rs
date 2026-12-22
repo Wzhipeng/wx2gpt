@@ -17,7 +17,7 @@ pub const IDLE_MINUTES: (u32, u32, u32) = (1, 15, 240);
 pub const MENU_MINUTES: (u32, u32, u32) = (1, 5, 15);
 pub const PAGE_SIZE: (u32, u32, u32) = (3, 8, 12);
 /// Still-working notice: 0 means off, otherwise this range.
-pub const NOTICE_MINUTES: (u32, u32, u32) = (5, 0, 120);
+pub const NOTICE_MINUTES: (u32, u32, u32) = (2, 2, 120);
 /// A rename confirmation never lives longer than this.
 pub const MAX_CONFIRM: Duration = Duration::from_secs(5 * 60);
 
@@ -34,7 +34,7 @@ pub struct Timing {
     pub menu_minutes: u32,
     /// Conversations per menu page.
     pub page_size: u32,
-    /// One "still working" notice after this many minutes; 0 = off.
+    /// Progress interval in minutes. Zero disables periodic updates.
     pub notice_minutes: u32,
 }
 
@@ -180,7 +180,7 @@ pub enum Seen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Wait,
-    /// Send the single still-working notice now.
+    /// Report the observed status, including an unconfirmed state.
     Notice,
     /// Stop following; the result is unknown.
     Lost(Lost),
@@ -201,7 +201,7 @@ pub struct Follow {
     last_active: Instant,
     errors: u32,
     notice: Option<Duration>,
-    noticed: bool,
+    last_notice: Instant,
 }
 
 impl Follow {
@@ -211,12 +211,16 @@ impl Follow {
             last_active: now,
             errors: 0,
             notice,
-            noticed: false,
+            last_notice: now,
         }
     }
 
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.started)
+    }
+
     pub fn elapsed_minutes(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.started).as_secs() / 60
+        self.elapsed(now).as_secs() / 60
     }
 
     pub fn observe(&mut self, now: Instant, seen: Seen) -> Step {
@@ -234,17 +238,16 @@ impl Follow {
         if now.saturating_duration_since(self.last_active) >= MAX_UNSEEN {
             return Step::Lost(Lost::NoActivity);
         }
-        // Only while the request is verifiably still in progress.
-        match self.notice {
-            Some(after)
-                if !self.noticed
-                    && seen == Seen::Active
-                    && now.saturating_duration_since(self.started) >= after =>
-            {
-                self.noticed = true;
-                Step::Notice
-            }
-            _ => Step::Wait,
+        // Skip missed ticks after sleep. A notice describes the current
+        // observation and never counts as evidence the job is alive.
+        if self
+            .notice
+            .is_some_and(|interval| now.saturating_duration_since(self.last_notice) >= interval)
+        {
+            self.last_notice = now;
+            Step::Notice
+        } else {
+            Step::Wait
         }
     }
 
@@ -315,7 +318,15 @@ mod tests {
     fn defaults_bounds_and_old_profiles() {
         let d = Timing::default();
         assert_eq!((d.idle_minutes, d.menu_minutes, d.page_size), (15, 5, 8));
-        assert_eq!(d.notice(), None);
+        assert_eq!(d.notice(), Some(2 * MIN));
+        assert_eq!(
+            Timing {
+                notice_minutes: 0,
+                ..d
+            }
+            .notice(),
+            None
+        );
         assert!(d.valid());
         // Old profile: no fields at all.
         let old: Timing = serde_json::from_str("{}").unwrap();
@@ -339,7 +350,7 @@ mod tests {
             Timing { page_size: 2, ..d },
             Timing { page_size: 13, ..d },
             Timing {
-                notice_minutes: 4,
+                notice_minutes: 1,
                 ..d
             },
             Timing {
@@ -528,13 +539,20 @@ mod tests {
     }
 
     #[test]
-    fn notice_once_and_only_while_active() {
+    fn periodic_updates_do_not_mask_unconfirmed_states_or_catch_up_after_sleep() {
         let t0 = Instant::now();
         let mut f = Follow::new(t0, Some(10 * MIN));
         assert_eq!(f.observe(t0 + 9 * MIN, Seen::Active), Step::Wait);
-        assert_eq!(f.observe(t0 + 10 * MIN, Seen::Quiet), Step::Wait);
-        assert_eq!(f.observe(t0 + 11 * MIN, Seen::Active), Step::Notice);
-        assert_eq!(f.observe(t0 + 12 * MIN, Seen::Active), Step::Wait);
+        assert_eq!(f.observe(t0 + 10 * MIN, Seen::Quiet), Step::Notice);
+        assert_eq!(f.observe(t0 + 11 * MIN, Seen::Active), Step::Wait);
+        assert_eq!(f.observe(t0 + 20 * MIN, Seen::Active), Step::Notice);
+        assert_eq!(f.observe(t0 + 59 * MIN, Seen::Active), Step::Notice);
+        assert_eq!(f.observe(t0 + 60 * MIN, Seen::Active), Step::Wait);
+        assert_eq!(f.observe(t0 + 69 * MIN, Seen::Error), Step::Notice);
+        assert_eq!(
+            f.observe(t0 + 90 * MIN, Seen::Quiet),
+            Step::Lost(Lost::NoActivity)
+        );
         assert_eq!(f.elapsed_minutes(t0 + 12 * MIN), 12);
         assert_eq!(f.interval(t0), Duration::from_secs(3));
         assert_eq!(f.interval(t0 + 11 * MIN), Duration::from_secs(15));

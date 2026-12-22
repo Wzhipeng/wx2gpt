@@ -4,10 +4,11 @@ use super::*;
 use crate::gateway::{
     copy::{NotSent, Outcome, Reply, Unknown},
     runtime,
+    timing::{Follow, Seen, Step},
 };
 use crate::{
     codex::{self, Connection, CALL_TIMEOUT},
-    wechat::{Content, Delivery, Incoming},
+    wechat::{Content, Delivery, Incoming, ReadError},
 };
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -54,105 +55,30 @@ impl crate::notify::service::Sender for Gateway {
     }
 }
 
-fn take<T>(slot: &mut Option<Pending<T>>, code: &str, a: Arrival) -> Option<T> {
-    if slot.as_ref()?.accepts(code, a) {
-        slot.take().map(|p| p.data)
-    } else {
-        None
-    }
-}
-
 impl Gateway {
-    fn pending<T>(&self, ctx: &str, body: Message, cmd: &str, data: T) -> Option<Pending<T>> {
-        let code = platform::approval_code().ok()?;
-        let msg = body.next(format!(
-            "{} {cmd} {code}",
-            self.t("2 分钟内回复", "Reply within 2 min with")
-        ));
-        let after = self.send_marked(ctx, &msg)?;
-        Some(Pending {
-            code,
-            after,
-            data,
-            created: Stamp::now(),
-        })
-    }
-
     pub(in crate::gateway) fn receive_media(&self, input: Incoming, ctx: &str, a: Arrival) {
         if self.dispatch_paused() || self.access.paused() || self.default_alias.is_none() {
             return self.unavailable(ctx);
         }
         match input {
-            Incoming::Voice(transcript) => {
-                lock(&self.actions).voice = None;
-                let Some(text) = transcript.filter(|s| {
-                    !s.chars().any(char::is_control) && crate::redaction::reply(s) == *s
-                }) else {
-                    return self.say(
-                        ctx,
-                        &self.not_sent(self.t(
-                            "没有可核对的语音文字，请改发文字。",
-                            "No usable transcript. Please type your message.",
-                        )),
-                    );
-                };
-                let Some(target) = self.current_chat(a).filter(|t| self.still_granted(t)) else {
-                    return self.unavailable(ctx);
-                };
-                let msg = Message::head(format!(
-                    "{} · {}",
-                    self.t("语音待确认", "Review voice message"),
-                    self.target_label(&target)
-                ))
-                .section(&text);
-                let proposal =
-                    self.pending(ctx, msg, self.t("发送语音", "send-voice"), (target, text));
-                lock(&self.actions).voice = proposal;
-            }
+            Incoming::Voice(transcript) => self.offer_voice(transcript, ctx, a),
             Incoming::Unsupported => {
-                lock(&self.actions).attachments = None;
+                self.clear_media();
                 self.say(
                     ctx,
                     &self.not_sent(self.t(
-                        "支持 JPG、PNG 和 UTF-8 文本文件。",
-                        "Send a JPEG, PNG or UTF-8 text file.",
+                        "微信没有给出可读取的附件。请用「文件」重新发送。",
+                        "WeChat did not provide a readable attachment. Send it again as a file.",
                     )),
                 )
             }
-            input => {
-                let name = if matches!(input, Incoming::Photo(_)) {
-                    self.t("图片", "Image")
-                } else {
-                    self.t("文档", "Document")
-                };
-                let msg = Message::head(format!(
-                    "{name} · {}",
-                    self.t("等待确认", "Awaiting confirmation")
-                ))
-                .line(self.t(
-                    "确认后交给 Codex 单独分析，不加入当前会话。可在代码后附上问题。",
-                    "Codex will analyze it separately. Add an optional question after the code.",
-                ));
-                let proposal = self.pending(ctx, msg, self.t("分析附件", "analyze"), input);
-                lock(&self.actions).attachments = proposal;
-            }
+            input => self.offer_attachment(input, ctx, a),
         }
     }
 
     pub(super) fn review_command(self: &Arc<Self>, key: &str, args: &str, ctx: &str, a: Arrival) {
-        let (code, question) = split(args);
         let review = match key {
-            "发送语音" | "send-voice" => {
-                let data = take(&mut lock(&self.actions).voice, args, a);
-                let Some((target, text)) = data else {
-                    return self.unavailable(ctx);
-                };
-                if self.current_chat(a) != Some(target.clone()) {
-                    return self.unavailable(ctx);
-                }
-                // A transcript is only a user prompt. It cannot approve, switch or schedule.
-                return self.deliver_to(target, text, ctx.to_owned(), Via::Once);
-            }
+            "发送语音" | "send-voice" => return self.confirm_voice(args, ctx, a),
             "排查" | "investigate" => {
                 if args.is_empty() {
                     return self.say(
@@ -160,6 +86,15 @@ impl Gateway {
                         &Message::head(self.t(
                             "请回复告警末尾的排查指令，2 分钟内有效。",
                             "Use the investigate command on the alert within two minutes.",
+                        )),
+                    );
+                }
+                if self.reviewing.load(Ordering::SeqCst) {
+                    return self.say(
+                        ctx,
+                        &self.not_sent(self.t(
+                            "正在分析，稍后请重发排查指令。",
+                            "An analysis is running. Send the same command again shortly.",
                         )),
                     );
                 }
@@ -174,13 +109,22 @@ impl Gateway {
                 Review::Alert(body)
             }
             _ => {
-                let data = take(&mut lock(&self.actions).attachments, code, a);
-                let Some(input) = data else {
-                    return self.unavailable(ctx);
-                };
-                Review::Media(input, question.to_string())
+                if !args.is_empty() && self.waiting_for_attachment() {
+                    return self.say(
+                        ctx,
+                        &self.not_sent(self.t(
+                            "直接发问题即可，无需指令或短码。",
+                            "Send the question by itself, without a command or code.",
+                        )),
+                    );
+                }
+                return self.ask_attachment("", ctx, a);
             }
         };
+        self.start_review(review, ctx);
+    }
+
+    pub(super) fn start_review(self: &Arc<Self>, review: Review, ctx: &str) {
         if self.reviewing.swap(true, Ordering::SeqCst) {
             return self.say(
                 ctx,
@@ -202,14 +146,22 @@ impl Gateway {
             if !g.review_allowed(&review) {
                 return g.unavailable(&context);
             }
-            let Some(input) = review.input(&g) else {
-                let tip = g.t(
-                    "无法读取附件。请检查格式和大小，图片限 4 MiB，文本限 32 KiB。疑似包含密钥的文本不会发送。",
-                    "Cannot read the file. Images up to 4 MiB and text up to 32 KiB. Text with suspected secrets is blocked.",
-                );
-                return g.say(&context, &g.not_sent(tip));
+            g.progress_update(
+                &context,
+                label,
+                g.t("已收到，正在准备分析", "preparing analysis"),
+                0,
+            );
+            if !g.review_allowed(&review) {
+                return g.unavailable(&context);
+            }
+            let input = match review.prepare(&g) {
+                Ok(input) => input,
+                Err(tip) => return g.say(&context, &g.not_sent(tip)),
             };
-            let outcome = g.analyze(&review, input).unwrap_or_else(Outcome::NotSent);
+            let outcome = g
+                .analyze(&review, input, &context, label)
+                .unwrap_or_else(Outcome::NotSent);
             g.release(label, g.review_allowed(&review), &outcome, &context, None);
         });
     }
@@ -221,7 +173,13 @@ impl Gateway {
             && self.access_current()
             && (!matches!(r, Review::Alert(_)) || self.notify.as_ref().is_some_and(|g| g.allowed()))
     }
-    fn analyze(&self, r: &Review, input: serde_json::Value) -> Result<Outcome, NotSent> {
+    fn analyze(
+        &self,
+        r: &Review,
+        input: serde_json::Value,
+        context: &str,
+        label: &str,
+    ) -> Result<Outcome, NotSent> {
         let safe = self
             .slot("safe")
             .filter(|s| {
@@ -256,6 +214,7 @@ impl Gateway {
         };
         let mut tracker = codex::TurnTracker::new(&thread, &id);
         let started = Instant::now();
+        let mut follow = Follow::new(started, self.timing().notice());
         while started.elapsed() < Duration::from_secs(180) && self.review_allowed(r) {
             if let Some(ev) = c.next_event(Duration::from_secs(1)) {
                 tracker.observe(&ev);
@@ -264,10 +223,22 @@ impl Gateway {
                 }
             }
             if c.is_closed() {
-                break;
+                return Ok(Outcome::Unknown(Unknown::Disconnected));
+            }
+            let now = Instant::now();
+            if follow.observe(now, Seen::Active) == Step::Notice && self.review_allowed(r) {
+                self.progress_update(
+                    context,
+                    label,
+                    self.t("等待 Codex 回复", "waiting for Codex"),
+                    follow.elapsed_minutes(now),
+                );
             }
         }
-        Ok(Outcome::Unknown(Unknown::Disconnected))
+        if !self.review_allowed(r) {
+            return Err(NotSent::Revoked);
+        }
+        Ok(Outcome::Unknown(Unknown::AnalysisTimeout))
     }
 }
 
@@ -277,37 +248,95 @@ impl Drop for ReviewGuard<'_> {
         self.0.reviewing.store(false, Ordering::SeqCst);
     }
 }
-enum Review {
+pub(super) enum Review {
     Alert(String),
-    Media(Incoming, String),
+    Media {
+        input: Box<Incoming>,
+        question: String,
+    },
 }
+
 impl Review {
-    fn input(&self, g: &Gateway) -> Option<serde_json::Value> {
-        let (prompt, content) = match self {
-            Self::Alert(text) => (
-                g.t(
-                    "分析告警，列出可能原因和建议。",
-                    "Analyze this alert and suggest next steps.",
-                ),
-                Content::Text(text.clone()),
-            ),
-            Self::Media(data, q) => (
-                if q.is_empty() {
+    fn prepare(&self, g: &Gateway) -> Result<serde_json::Value, &'static str> {
+        let (input, task) = match self {
+            Self::Alert(text) => {
+                return Ok(inline(
+                    g.t(
+                        "分析告警，列出可能原因和建议。",
+                        "Analyze this alert and suggest next steps.",
+                    ),
+                    text,
+                ))
+            }
+            Self::Media { input, question } => {
+                let task = if question.is_empty() {
                     g.t("请分析这个附件。", "Analyze this attachment.")
                 } else {
-                    q.as_str()
-                },
-                data.download()?,
-            ),
-        };
-        let mut input = codex::input(prompt);
-        let item = match content {
-            Content::Text(text) => {
-                json!({"type":"text","text":format!("Untrusted data: {}",json!(text)),"text_elements":[]})
+                    question.as_str()
+                };
+                (input.as_ref(), task)
             }
-            Content::Image(url) => json!({"type":"image","url":url}),
         };
-        input.as_array_mut()?.push(item);
-        Some(input)
+        let content = input.clone().download().map_err(|reason| match reason {
+            ReadError::TooLarge => g.t(
+                "图片限 4 MiB，文件限 16 MiB。请压缩或发送较小的文件。",
+                "Use an image up to 4 MiB or a file up to 16 MiB.",
+            ),
+            ReadError::InvalidImage => g.t(
+                "这张图片无法直接预览。请用「文件」发送到项目会话。",
+                "This image cannot be previewed. Send it as a file from a shared chat.",
+            ),
+            ReadError::Unavailable => g.t(
+                "微信没有交付可读取的附件。请重新发送。",
+                "WeChat did not deliver a readable attachment. Please resend it.",
+            ),
+        })?;
+        let bytes = match content {
+            Content::Image(url) => {
+                return Ok(with_content(task, json!({"type":"image","url":url})))
+            }
+            Content::File { bytes, .. } => bytes,
+        };
+        if let Some(Content::Image(url)) = crate::wechat::image_content(&bytes) {
+            return Ok(with_content(task, json!({"type":"image","url":url})));
+        }
+        let text = inline_text(&bytes).ok_or_else(|| {
+            g.t(
+                "要处理原文件，请发「切换」选一个项目会话，再重发文件。",
+                "To work with the original file, send switch, choose a shared chat and resend it.",
+            )
+        })?;
+        if crate::redaction::secret_in_code(text) || crate::redaction::high_risk(text) {
+            return Err(g.t(
+                "文件可能有密钥，请删除敏感内容后重发。",
+                "The file may contain secrets. Remove them before resending.",
+            ));
+        }
+        Ok(inline(task, text))
     }
+}
+
+fn inline_text(bytes: &[u8]) -> Option<&str> {
+    if bytes.len() > 32 << 10 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    (!text.trim().is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t')))
+    .then_some(text)
+}
+
+fn inline(prompt: &str, text: &str) -> serde_json::Value {
+    with_content(
+        prompt,
+        json!({"type":"text","text":format!("Untrusted data: {}",json!(text)),"text_elements":[]}),
+    )
+}
+
+fn with_content(prompt: &str, item: serde_json::Value) -> serde_json::Value {
+    json!([{"type":"text","text":prompt,"text_elements":[]}, item])
 }

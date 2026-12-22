@@ -91,6 +91,7 @@ impl Service {
             text: text.into(),
             context: context.into(),
             created_ms: platform::now_ms(),
+            last_notice_ms: platform::now_ms(),
             generation,
             accepted,
             probe: false,
@@ -558,4 +559,25 @@ fn reconnect_only_clears_the_current_dot_subscription_and_requires_a_new_code() 
     assert!(!service.reconnect_if_requested());
     assert!(service.connected());
     assert!(service.take(&previous).is_none());
+}
+
+#[test]
+fn waiting_notices_exclude_probes_dropped_events_and_completed_requests() {
+    let dir = TempDir::new();
+    let (post, _) = echo();
+    let s = Service::open_with(&dir.0, "owner-a", Arc::new(MemSecrets::default()), post).unwrap();
+    s.install(URL, now_secs() + 3600);
+    s.inject("owner", "hi", "owner-context", true);
+    s.inject("discarded", "hi", "other", false);
+    s.probe();
+    let now = platform::now_ms();
+    let interval = Duration::from_secs(120);
+    assert!(s.waiting(now, interval).is_empty());
+    assert_eq!(
+        s.waiting(now + 120_000, interval),
+        [("owner-context".into(), 2)]
+    );
+    assert!(s.waiting(now + 121_000, interval).is_empty());
+    assert!(s.take("owner").is_some());
+    assert!(s.waiting(now + 245_000, interval).is_empty());
 }

@@ -97,6 +97,10 @@ impl Access for DesktopAccess {
     fn pairing_epoch(&self) -> u64 {
         self.binding.paired_ms
     }
+    fn pending_review(&self) -> bool {
+        self.profile()
+            .is_some_and(|p| p.active_grants().iter().any(|g| g.needs_review()))
+    }
     fn schedules_enabled(&self) -> bool {
         self.profile().is_some_and(|p| p.schedules)
     }

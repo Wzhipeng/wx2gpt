@@ -337,13 +337,13 @@ impl Controller {
         let Some(cloud) = meta.dot_cloud.clone() else {
             return;
         };
-        let sheet = Sheet::new(say("Is the plugin on in Dot?", "已在 Dot 对话里启用插件？"))
+        let sheet = Sheet::new(say("Connected wx2gpt in ChatGPT?", "已在 ChatGPT 连接 wx2gpt？"))
             .subtitle(say(
-                "wx2gpt can’t check your ChatGPT settings. Confirm only after turning on the plugin in the cloud Dot conversation you want to use.",
-                "wx2gpt 无法查看你的 ChatGPT 设置。请确认已在要连接的云端 Dot 对话里启用 wx2gpt 插件。",
+                "Next, copy a connection message into your usual Dot chat. A test will verify that Dot can use the plugin.",
+                "下一步把连接消息发给你平时使用的 Dot。收到 Dot 的测试回复后才算连通。",
             ))
             .safe(say("Not Yet", "还没有"))
-            .primary(say("Yes, It's On", "已开启"), Intent::Confirm);
+            .primary(say("Connected", "已连接"), Intent::Confirm);
         if self.show(sheet) != Answer::Primary {
             return;
         }

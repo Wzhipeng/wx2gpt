@@ -53,6 +53,7 @@ impl Outbox for Phone {
 /// Saved access a test can change while work is in flight.
 #[derive(Default)]
 pub struct Grants {
+    pub schedules: AtomicBool,
     expired: Mutex<HashSet<String>>,
     rebound: AtomicBool,
     revision: AtomicU64,
@@ -113,6 +114,10 @@ impl AccessView for Read {
 }
 
 impl Access for Grants {
+    fn schedules_enabled(&self) -> bool {
+        self.schedules.load(Ordering::SeqCst)
+    }
+
     fn bound(&self) -> bool {
         !self.rebound.load(Ordering::SeqCst)
     }
@@ -146,11 +151,16 @@ impl Access for Grants {
     }
 }
 
+enum Held {
+    All,
+    Chat(Target),
+}
+
 /// Records jobs and answers with `outcome`. While held, a run waits.
 pub struct Codex {
     jobs: Mutex<Vec<(Target, String)>>,
     outcome: Mutex<Outcome>,
-    held: Mutex<bool>,
+    held: Mutex<Option<Held>>,
     released: Condvar,
     /// Codex now reports a different account or project.
     pub account_changed: AtomicBool,
@@ -164,11 +174,23 @@ pub struct Codex {
 
 impl Codex {
     pub fn hold(&self) {
-        *lock(&self.held) = true;
+        *lock(&self.held) = Some(Held::All);
+    }
+
+    pub fn hold_chat(&self, target: Target) {
+        *lock(&self.held) = Some(Held::Chat(target));
+    }
+
+    pub fn wait_for_jobs(&self, expected: usize) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while lock(&self.jobs).len() < expected && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lock(&self.jobs).len(), expected);
     }
 
     pub fn release(&self) {
-        *lock(&self.held) = false;
+        *lock(&self.held) = None;
         self.released.notify_all();
     }
 
@@ -205,7 +227,11 @@ impl Runner for Codex {
             }
         }
         let mut held = lock(&self.held);
-        while *held {
+        while match held.as_ref() {
+            Some(Held::All) => true,
+            Some(Held::Chat(target)) => target == &job.target,
+            None => false,
+        } {
             held = self.released.wait(held).unwrap_or_else(|e| e.into_inner());
         }
         lock(&self.outcome).clone()
@@ -344,7 +370,7 @@ impl Rig {
         let codex = Arc::new(Codex {
             jobs: Mutex::new(Vec::new()),
             outcome: Mutex::new(Outcome::Answer("支付测试全部通过。".into())),
-            held: Mutex::new(false),
+            held: Mutex::new(None),
             released: Condvar::new(),
             account_changed: AtomicBool::new(false),
             change_on_check: Mutex::new(None),

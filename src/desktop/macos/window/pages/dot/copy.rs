@@ -218,17 +218,17 @@ pub(super) fn next(step: Step, minutes_left: Option<u64>) -> Next {
         Step::AddPlugin => Next {
             title: say("Enable the wx2gpt plugin in Dot", "在 Dot 里启用 wx2gpt 插件"),
             body: say(
-                "1. In ChatGPT Plugins, choose + › Add custom MCP server.\n2. Set Connection to Tunnel, select your tunnel, then choose Create as a plugin.\n3. Enable the plugin in your cloud Dot conversation and come back here.",
-                "1. 打开 ChatGPT 插件页，点「+」→「Add custom MCP server」。\n2. 在 Connection 选 Tunnel，选中刚才的隧道，点「Create as a plugin」。\n3. 在云端 Dot 对话里启用插件，再回到这里确认。",
+                "1. In ChatGPT Plugins, choose Add → Add custom MCP server. Name it wx2gpt.\n2. Select Tunnel and your tunnel. Choose No authentication for this server.\n3. Review the notice, then choose Create as a plugin → Connect wx2gpt.",
+                "1. 点 Add → Add custom MCP server，名称填 wx2gpt。\n2. 选 Tunnel 和刚建的隧道。认证选 No authentication。\n3. 核对提示后勾选，点 Create as a plugin → Connect wx2gpt。",
             ).to_owned(),
             help: Some(say(
-                "Missing your tunnel? Check that it’s linked to this ChatGPT workspace and that you can add custom plugins.",
-                "找不到隧道？请检查它是否已关联当前 ChatGPT 工作区，以及你能否添加自定义插件。",
+                "The tunnel handles access. Use the same account as your Dot. No changes to local Codex settings are needed.",
+                "由隧道验证连接。用你平时打开 Dot 的账号，无需修改本机 Codex 设置。",
             )),
             command: None,
             actions: vec![
                 act(say("Open ChatGPT Plugins", "打开 ChatGPT 插件页"), "safari", Kind::Primary, sel!(openDotPlugins:)),
-                act(say("Plugin Enabled…", "已在 Dot 中启用…"), "checkmark", Kind::Secondary, sel!(confirmDotPlugin:)),
+                act(say("Plugin Connected…", "已连接插件…"), "checkmark", Kind::Secondary, sel!(confirmDotPlugin:)),
             ],
         },
         Step::Subscribe { waiting, expired } => {

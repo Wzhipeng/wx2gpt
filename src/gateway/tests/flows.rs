@@ -23,7 +23,7 @@ fn select_web(rig: &Rig) {
     rig.send(&n);
     assert_eq!(
         rig.last(),
-        "支付\n已切换，可直接提问。\n\n沿用原会话权限，可能修改文件。"
+        "支付\n已切换，可直接提问。\n记录在 Mac 的 Codex 原会话里。发「切换」换会话。\n\n沿用原会话权限，可能修改文件。"
     );
 }
 
@@ -42,7 +42,10 @@ fn choose_by_number_then_plain_text_goes_there() {
     rig.send(&n);
     let mark = rig.mark();
     rig.send("支付测试跑一下");
-    assert_eq!(rig.reply_after(mark), "支付　已完成\n\n支付测试全部通过。");
+    assert_eq!(
+        rig.reply_after(mark),
+        "支付 · 任务 #1　已完成\n\n支付测试全部通过。"
+    );
     assert_eq!(rig.codex.jobs(), vec![(web(), "支付测试跑一下".to_owned())]);
 }
 
@@ -108,23 +111,16 @@ fn ask_once_sends_exactly_one_message_then_returns() {
     rig.send("一次性的问题");
     assert_eq!(
         rig.reply_after(mark),
-        "支付　已完成\n\n支付测试全部通过。\n\n下一条消息将发往「安全聊天」。"
+        "支付 · 任务 #1　已完成\n\n支付测试全部通过。\n\n下一条消息将发往「安全聊天」。"
     );
-    // A short reply right after that result is ambiguous, so it is held.
-    rig.send("继续");
-    assert!(rig.last().starts_with("这条没有发送\n"), "{}", rig.last());
-    rig.send("取消");
     let mark = rig.mark();
-    rig.send("这是一条写给安全聊天的、比较长的新问题，不会被拦下");
+    rig.send("继续");
     rig.reply_after(mark);
     assert_eq!(
         rig.codex.jobs(),
         vec![
             (web(), "一次性的问题".to_owned()),
-            (
-                safe(),
-                "这是一条写给安全聊天的、比较长的新问题，不会被拦下".to_owned()
-            )
+            (safe(), "继续".to_owned())
         ]
     );
 }
@@ -136,6 +132,7 @@ fn an_expired_grant_gets_no_result_and_no_new_request() {
     rig.codex.hold();
     let mark = rig.mark();
     rig.send("长任务");
+    rig.codex.wait_for_jobs(1);
     rig.access.expire("web");
     rig.codex.release();
     assert_eq!(
@@ -158,6 +155,7 @@ fn any_saved_access_change_stops_every_send_until_reconnect() {
     select_web(&rig);
     rig.codex.hold();
     rig.send("查一下");
+    rig.codex.wait_for_jobs(1);
     let mark = rig.mark();
     rig.access.change_saved();
     rig.codex.release();
@@ -177,6 +175,7 @@ fn a_changed_binding_hears_nothing_back() {
     select_web(&rig);
     rig.codex.hold();
     rig.send("查一下");
+    rig.codex.wait_for_jobs(1);
     let mark = rig.mark();
     rig.access.rebind();
     rig.codex.release();
@@ -191,6 +190,7 @@ fn pause_stops_forwarding_and_holds_back_answers_until_the_mac_resumes() {
     select_web(&rig);
     rig.codex.hold();
     rig.send("长任务");
+    rig.codex.wait_for_jobs(1);
     rig.send("暂停");
     assert!(rig.gateway.dispatch_paused());
     rig.send("暂停之后");
@@ -198,7 +198,7 @@ fn pause_stops_forwarding_and_holds_back_answers_until_the_mac_resumes() {
     let mark = rig.mark();
     rig.codex.release();
     let result = rig.reply_after(mark);
-    assert!(result.starts_with("支付　已完成\n"), "{result}");
+    assert!(result.starts_with("支付 · 任务 #1　已完成\n"), "{result}");
     assert!(!result.contains("支付测试全部通过"), "{result}");
     assert_eq!(
         rig.codex.jobs().len(),
@@ -260,43 +260,91 @@ fn a_pause_in_the_saved_settings_holds_before_the_next_message() {
 }
 
 #[test]
-fn a_late_result_says_where_text_goes_and_holds_a_short_follow_up() {
+fn queued_voice_keeps_its_chat_and_late_results_do_not_redirect_text() {
     let rig = Rig::new();
     select_web(&rig);
-    rig.codex.hold();
-    rig.send("长任务");
-    rig.send("退出");
-    assert!(rig.last().starts_with("已退出\n"), "{}", rig.last());
+    rig.codex.hold_chat(web());
+    rig.send("读我刚发的文件");
+    rig.codex.wait_for_jobs(1);
+
+    rig.voice("只回复蓝天");
+    assert!(rig.last().contains("语音待确认 · 支付"));
+    rig.send("发送语音");
+    assert_eq!(rig.last(), "支付 · 语音 #2　本机已排队，等上一条结束");
+    rig.send("状态");
+    assert!(rig.last().contains("当前　支付"));
+    assert!(rig.last().contains("本机排队 1"));
+    rig.send("任务");
+    assert!(rig.last().contains("语音 #2　本机排队"));
+
+    rig.send("切到 safe");
+    let mark = rig.mark();
+    rig.send("新会话的问题");
+    assert!(rig.reply_after(mark).contains("安全聊天 · 任务 #3　已完成"));
+    assert_eq!(rig.codex.jobs().len(), 2);
+
     let mark = rig.mark();
     rig.codex.release();
-    assert_eq!(
-        rig.reply_after(mark),
-        "支付　已完成\n\n支付测试全部通过。\n\n下一条消息将发往「安全聊天」。"
-    );
+    assert!(rig.reply_after(mark).contains("支付 · 任务 #1　已完成"));
+    let voice = rig.reply_after(mark + 1);
+    assert!(voice.contains("支付 · 语音 #2　已完成"), "{voice}");
+    assert!(voice.contains("当前仍在聊「安全聊天」。"), "{voice}");
+
+    let mark = rig.mark();
     rig.send("继续");
-    assert!(rig.last().starts_with("这条没有发送\n"), "{}", rig.last());
+    assert!(rig.reply_after(mark).contains("安全聊天 · 任务 #4　已完成"));
     assert_eq!(
-        rig.codex.jobs().len(),
-        1,
-        "the held text is not kept or sent"
+        rig.codex.jobs(),
+        [
+            (web(), "读我刚发的文件".into()),
+            (safe(), "新会话的问题".into()),
+            (web(), "只回复蓝天".into()),
+            (safe(), "继续".into()),
+        ]
     );
 }
 
 #[test]
-fn a_busy_conversation_refuses_and_keeps_running() {
+fn a_queued_request_is_refused_if_access_is_revoked_before_dispatch() {
     let rig = Rig::new();
     select_web(&rig);
     rig.codex.hold();
     rig.send("第一条");
+    rig.codex.wait_for_jobs(1);
     rig.send("第二条");
-    assert_eq!(
-        rig.last(),
-        "支付　处理中\n这条没有发送。等上一条完成后再发。"
-    );
+    assert!(rig.last().contains("本机已排队"));
+    rig.access.expire("web");
     let mark = rig.mark();
     rig.codex.release();
-    rig.reply_after(mark);
+    assert!(rig.reply_after(mark).contains("结果没有发回"));
+    assert!(rig.reply_after(mark + 1).contains("任务 #2　没有发送"));
     assert_eq!(rig.codex.jobs().len(), 1);
+}
+
+#[test]
+fn excess_queue_entries_are_explicitly_refused_without_displacing_earlier_tasks() {
+    let rig = Rig::new();
+    select_web(&rig);
+    rig.codex.hold();
+    rig.send("第一条");
+    rig.codex.wait_for_jobs(1);
+    for n in 2..=5 {
+        rig.send(&format!("消息 {n}"));
+        assert!(rig.last().contains(&format!("任务 #{n}　本机已排队")));
+    }
+    rig.send("这一条放不下");
+    assert!(rig.last().contains("待办已满"));
+    let mark = rig.mark();
+    rig.codex.release();
+    assert!(rig.reply_after(mark + 4).contains("任务 #5　已完成"));
+    assert_eq!(
+        rig.codex
+            .jobs()
+            .into_iter()
+            .map(|v| v.1)
+            .collect::<Vec<_>>(),
+        ["第一条", "消息 2", "消息 3", "消息 4", "消息 5"]
+    );
 }
 
 #[test]
@@ -340,7 +388,7 @@ fn status_only_conversations_still_say_the_task_finished() {
     assert_eq!(
         rig.reply_after(mark),
         format!(
-            "支付　已完成\n{}",
+            "支付 · 任务 #1　已完成\n{}",
             StatusOnly::Chat.line(PhoneLanguage::Chinese)
         )
     );

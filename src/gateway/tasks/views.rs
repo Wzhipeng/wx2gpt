@@ -11,8 +11,9 @@ pub(in crate::gateway) const LIST_LIMIT: usize = 9;
 impl State {
     pub fn word(self, lang: PhoneLanguage) -> &'static str {
         match self {
-            State::Submitted => lang.pick("已提交", "submitted"),
-            State::Queued => lang.pick("已排队", "queued"),
+            State::Waiting => lang.pick("本机排队", "waiting on Mac"),
+            State::Submitted => lang.pick("准备中", "preparing"),
+            State::Queued => lang.pick("Codex 已排队", "queued in Codex"),
             State::Running => lang.pick("处理中", "running"),
             State::Succeeded => lang.pick("已完成", "done"),
             State::Failed => lang.pick("失败", "failed"),
@@ -32,17 +33,32 @@ impl Via {
             Via::Shortcut => lang.pick("快捷任务", "shortcut"),
             Via::Scheduled => lang.pick("定时任务", "scheduled"),
             Via::New => lang.pick("新会话", "new conversation"),
+            Via::Voice => lang.pick("语音", "voice"),
+            Via::File => lang.pick("文件", "file"),
         }
     }
 }
 
+pub(in crate::gateway) fn receipt(lang: PhoneLanguage, label: &str, via: Via, id: u64) -> String {
+    let source = match via {
+        Via::File => lang.pick("文件", "file"),
+        Via::Voice => lang.pick("语音", "voice"),
+        _ => lang.pick("任务", "task"),
+    };
+    format!("{label} · {source} #{id}")
+}
+
 fn line(lang: PhoneLanguage, task: &Task) -> String {
-    format!(
+    let mut line = format!(
         "{}{}{}",
-        task.label,
+        receipt(lang, &task.label, task.via, task.id),
         lang.state_gap(),
         task.state.word(lang)
-    )
+    );
+    if task.delivery == Some(false) {
+        line.push_str(lang.pick(" · 微信送达未确认", " · delivery unconfirmed"));
+    }
+    line
 }
 
 /// "任务" with numbered lines, newest first.
@@ -59,8 +75,8 @@ pub(in crate::gateway) fn list(lang: PhoneLanguage, numbered: &[(usize, &Task)])
         lines.iter().map(|(n, s)| (*n, s.as_str())),
     ))
     .next(lang.pick(
-        "回复编号看详情。发「取回 编号」查看共享会话的回答。",
-        "Reply with a number for details. Send result NUMBER for a shared chat’s answer.",
+        "回复左侧序号看详情。发「取回 序号」查原回答。",
+        "Reply with the list number for details, or send result NUMBER to find the answer.",
     ))
     .render()
 }
@@ -79,13 +95,11 @@ pub(in crate::gateway) fn detail(lang: PhoneLanguage, task: &Task) -> String {
     } else {
         format!("{} {}", lang.pick("提交", "sent"), clock_at(task.submitted))
     };
-    let msg = Message::status(lang, &task.label, task.state.word(lang))
-        .line(times)
-        .line(format!(
-            "{} {}",
-            lang.pick("来自", "via"),
-            task.via.word(lang)
-        ));
+    let msg = Message::head(line(lang, task)).line(times).line(format!(
+        "{} {}",
+        lang.pick("来自", "via"),
+        task.via.word(lang)
+    ));
     match &task.control {
         Some(c) => msg
             .section(match lang {

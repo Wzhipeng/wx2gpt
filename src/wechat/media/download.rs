@@ -1,5 +1,5 @@
-//! Receive only owner-confirmed images or small UTF-8 documents. CDN requests
-//! never carry bot headers. The untrusted file name is not a local path.
+//! Download only an owner-confirmed attachment. CDN requests never carry
+//! bot headers. A file name supplies at most a safe extension.
 use aes::Aes128;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cipher::{block_padding::Pkcs7, BlockDecrypt, KeyInit};
@@ -9,12 +9,12 @@ use std::{io::Read, time::Duration};
 
 const ENDPOINT: &str = "https://novac2c.cdn.weixin.qq.com/c2c/download";
 const IMAGE: usize = 4 << 20;
-const TEXT: usize = 32 << 10;
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Incoming {
     Voice(Option<String>),
     Photo(Ticket),
-    Document(Ticket),
+    File(Ticket, Option<String>),
     Unsupported,
 }
 impl std::fmt::Debug for Incoming {
@@ -87,70 +87,90 @@ impl Incoming {
                     .map(String::from),
             ),
             2 => ticket(data).map_or(Self::Unsupported, Self::Photo),
-            4 => {
-                let ext = data["file_name"]
-                    .as_str()
-                    .and_then(|s| s.rsplit_once('.'))
-                    .map(|(_, e)| e.to_ascii_lowercase())
-                    .unwrap_or_default();
-                match ext.as_str() {
-                    "png" | "jpg" | "jpeg" => ticket(data).map_or(Self::Unsupported, Self::Photo),
-                    "md" | "txt" | "csv" | "json" | "log" => {
-                        ticket(data).map_or(Self::Unsupported, Self::Document)
-                    }
-                    _ => Self::Unsupported,
-                }
-            }
+            4 => ticket(data).map_or(Self::Unsupported, |ticket| {
+                Self::File(ticket, extension(data["file_name"].as_str()))
+            }),
+            5 => ticket(data).map_or(Self::Unsupported, |ticket| {
+                Self::File(ticket, Some("mp4".to_owned()))
+            }),
             _ => Self::Unsupported,
         }
     }
 
-    pub(crate) fn download(&self) -> Option<Content> {
-        let (ticket, limit) = match self {
-            Self::Photo(t) => (t, IMAGE),
-            Self::Document(t) => (t, TEXT),
-            _ => return None,
-        };
-        let response = super::super::http::hardened_http()
-            .ok()?
-            .get(ticket.url.clone())
-            .timeout(Duration::from_secs(25))
-            .send()
-            .ok()?;
-        let max = (limit + 16) as u64;
-        if response.status() != 200 || response.content_length().is_some_and(|len| len > max) {
-            return None;
+    pub(crate) fn download(self) -> Result<Content, ReadError> {
+        match self {
+            Self::Photo(ticket) => image(&fetch(ticket, IMAGE)?).ok_or(ReadError::InvalidImage),
+            Self::File(ticket, extension) => Ok(Content::File {
+                extension,
+                bytes: fetch(ticket, super::MAX_BYTES)?,
+            }),
+            _ => Err(ReadError::Unavailable),
         }
-        let mut bytes = Vec::new();
-        response.take(max + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() > max as usize {
-            return None;
-        }
-        decode(&ticket.key, &bytes, limit)
     }
-}
-pub(crate) enum Content {
-    Image(String),
-    Text(String),
 }
 
-fn decode(key: &[u8; 16], encrypted: &[u8], limit: usize) -> Option<Content> {
+fn extension(name: Option<&str>) -> Option<String> {
+    let (_, ext) = name?.rsplit_once('.')?;
+    (!ext.is_empty() && ext.len() <= 12 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| ext.to_ascii_lowercase())
+}
+
+fn fetch(ticket: Ticket, limit: usize) -> Result<Vec<u8>, ReadError> {
+    let response = super::super::http::hardened_http()
+        .map_err(|_| ReadError::Unavailable)?
+        .get(ticket.url)
+        .timeout(Duration::from_secs(25))
+        .send()
+        .map_err(|_| ReadError::Unavailable)?;
+    if response.status() != 200 {
+        return Err(ReadError::Unavailable);
+    }
+    let max = (limit + 16) as u64;
+    if response.content_length().is_some_and(|len| len > max) {
+        return Err(ReadError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ReadError::Unavailable)?;
+    if bytes.len() > max as usize {
+        return Err(ReadError::TooLarge);
+    }
+    decrypt(&ticket.key, &bytes, limit)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    Unavailable,
+    TooLarge,
+    InvalidImage,
+}
+
+pub(crate) enum Content {
+    Image(String),
+    File {
+        bytes: Vec<u8>,
+        extension: Option<String>,
+    },
+}
+
+fn decrypt(key: &[u8; 16], encrypted: &[u8], limit: usize) -> Result<Vec<u8>, ReadError> {
     let bytes = Aes128::new(key.into())
         .decrypt_padded_vec::<Pkcs7>(encrypted)
-        .ok()?;
-    if bytes.is_empty() || bytes.len() > limit {
-        return None;
+        .map_err(|_| ReadError::Unavailable)?;
+    if bytes.len() > limit {
+        return Err(ReadError::TooLarge);
     }
-    if limit == TEXT {
-        let text = String::from_utf8(bytes).ok()?;
-        if text.trim().is_empty()
-            || text.contains('\0')
-            || crate::redaction::secret_in_code(&text)
-            || crate::redaction::high_risk(&text)
-        {
-            return None;
-        }
-        return Some(Content::Text(text));
+    if bytes.is_empty() {
+        return Err(ReadError::Unavailable);
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn image(bytes: &[u8]) -> Option<Content> {
+    if bytes.len() > IMAGE {
+        return None;
     }
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "png"
@@ -187,18 +207,30 @@ mod tests {
         }
     }
     #[test]
-    fn validates_document_type_size_and_content() {
+    fn files_of_any_type_use_the_same_bounded_download() {
+        for (name, expected) in [
+            ("Report.DOCX", Some("docx")),
+            ("/tmp/report.pdf", Some("pdf")),
+            ("name.unknown", Some("unknown")),
+            ("no-extension", None),
+            ("path.zip/elsewhere", None),
+            ("name.脚本", None),
+        ] {
+            let data = json!({"file_name":name,"media":{"aes_key":STANDARD.encode([1; 16]),"encrypt_query_param":"ticket"}});
+            let Incoming::File(_, ext) = Incoming::parse(4, &data) else {
+                panic!("a valid file ticket was rejected");
+            };
+            assert_eq!(ext.as_deref(), expected);
+        }
         let key = [42; 16];
-        let enc = |v: &[u8]| super::super::upload::encrypt(&key, v);
+        let original = b"\x00\xff or any original bytes";
+        let enc = super::super::upload::encrypt(&key, original);
+        assert_eq!(decrypt(&key, &enc, original.len()), Ok(original.to_vec()));
+        assert_eq!(decrypt(&key, &enc, 2), Err(ReadError::TooLarge));
+        assert!(decrypt(&key, b"corrupt", IMAGE).is_err());
+        assert!(image(b"message").is_none());
         assert!(
-            matches!(decode(&key,&enc(b"message"),TEXT),Some(Content::Text(t)) if t=="message")
+            matches!(image(b"\xff\xd8\xffphoto"),Some(Content::Image(s)) if s.starts_with("data:image/jpeg;base64,"))
         );
-        assert!(
-            matches!(decode(&key,&enc(b"\xff\xd8\xffphoto"),IMAGE),Some(Content::Image(s)) if s.starts_with("data:image/jpeg;base64,"))
-        );
-        assert!(decode(&key, &enc(b"message"), IMAGE).is_none());
-        assert!(decode(&key, &enc(&vec![b'x'; TEXT + 1]), TEXT).is_none());
-        assert!(decode(&key, &enc(b"token=sk-very-secret-test-placeholder"), TEXT).is_none());
-        assert!(decode(&key, b"corrupt", IMAGE).is_none());
     }
 }

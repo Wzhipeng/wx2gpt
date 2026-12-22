@@ -41,7 +41,7 @@ const ROWS: [Row; 4] = [
         zero_off: false,
     },
     Row {
-        label: ("Long task notice", "长任务提醒"),
+        label: ("Progress interval", "进度提醒间隔"),
         unit: ("min", "分钟"),
         range: NOTICE_MINUTES,
         zero_off: true,
@@ -67,7 +67,7 @@ fn unit_text(row: &Row) -> String {
     }
 }
 
-/// "1–240 min", or "0 (off) or 5–120 min".
+/// "1–240 min", or "0 (off) or 2–120 min".
 fn range_text(row: &Row) -> String {
     let (lo, _, hi) = row.range;
     let span = format!("{lo}–{hi} {}", say(row.unit.0, row.unit.1));
@@ -143,8 +143,8 @@ impl Controller {
             .collect();
         let sheet = sheet
             .note(say(
-                "Running, queued and approval time is not idle.",
-                "运行、排队和等待审批不计入空闲时间。",
+                "Active tasks send updates at this interval. Running, queued and approval time does not count as idle.",
+                "任务未结束时按间隔提醒。运行、排队和等待审批都不计入空闲时间。",
             ))
             .details(say("Allowed values", "取值范围"), ranges)
             .reset(say("Reset to Defaults", "恢复默认值"))
@@ -184,7 +184,7 @@ const _: () = {
     assert!(IDLE_MINUTES.0 == 1 && IDLE_MINUTES.2 == 240);
     assert!(MENU_MINUTES.0 == 1 && MENU_MINUTES.2 == 15);
     assert!(PAGE_SIZE.0 == 3 && PAGE_SIZE.2 == 12);
-    assert!(NOTICE_MINUTES.0 == 5 && NOTICE_MINUTES.2 == 120);
+    assert!(NOTICE_MINUTES.0 == 2 && NOTICE_MINUTES.2 == 120);
 };
 
 #[cfg(test)]
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn fields_parse_within_ranges_only() {
-        assert_eq!(check(&typed(["15", "5", "8", "0"])), Ok(Timing::default()));
+        assert_eq!(check(&typed(["15", "5", "8", "2"])), Ok(Timing::default()));
         assert_eq!(
             check(&typed([" 240 ", "15", "12", "120"])).map(|t| t.idle_minutes),
             Ok(240)
@@ -206,7 +206,7 @@ mod tests {
             (["0", "5", "8", "0"], 0),
             (["15", "16", "8", "0"], 1),
             (["15", "5", "2", "0"], 2),
-            (["15", "5", "8", "3"], 3),
+            (["15", "5", "8", "1"], 3),
             (["15", "5", "8", ""], 3),
             (["1.5", "5", "8", "0"], 0),
             (["-1", "5", "8", "0"], 0),
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn the_form_starts_from_the_saved_values_and_resets_to_defaults() {
-        assert_eq!(values(&Timing::default()), [15, 5, 8, 0]);
+        assert_eq!(values(&Timing::default()), [15, 5, 8, 2]);
         assert_eq!(ROWS.len(), values(&Timing::default()).len());
         assert!(range_text(&ROWS[3]).contains("120"));
         assert!(unit_text(&ROWS[3]).contains('0'), "the off value is shown");

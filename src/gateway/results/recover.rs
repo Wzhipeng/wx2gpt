@@ -86,7 +86,9 @@ impl Gateway {
                 return g.say(&context, &g.denied());
             }
             lock(&g.tasks).resolved(task.id, State::of(&result), crate::gateway::now_secs());
-            g.deliver_result(&target, &result, &context);
+            let label = g.task_label(&task.label, task.via, task.id);
+            let delivered = g.release(&label, true, &result, &context, Some(&target));
+            lock(&g.tasks).set_delivery(task.id, delivered == crate::wechat::Delivery::Confirmed);
         });
     }
 }

@@ -12,7 +12,7 @@ use super::commands::{self, Command};
 use super::config::{self, RouteMode};
 use super::copy::{Message, PhoneLanguage};
 use super::intake::{Arrival, Envelope};
-use super::phone::{self, Ended, Input, Item, Plain, Purpose, Stamp, Target, Why};
+use super::phone::{self, Ended, Input, Plain, Stamp, Target, Why};
 use super::tasks::Via;
 use super::Gateway;
 
@@ -94,7 +94,10 @@ impl Gateway {
             Command::Say(text) => self.plain(text, context, arrival),
             Command::Menu => self.handle_intent(phone::Intent::Switch, context, arrival),
             Command::Leave => self.handle_intent(phone::Intent::Exit, context, arrival),
-            Command::Use(alias) => self.use_alias(&alias, context),
+            Command::Use(alias) => {
+                self.clear_media();
+                self.use_alias(&alias, context)
+            }
             Command::Usage(usage) => self.refuse_command(&usage.line(self.lang), &context),
             Command::Unknown => {
                 self.refuse_command(self.t("不认识这个指令。", "Unknown command."), &context)
@@ -140,8 +143,7 @@ impl Gateway {
         }
     }
 
-    /// Ordinary text: a pending input first, then a held short follow-up,
-    /// then the confirmed destination. Never a guess, never a fallback.
+    /// Ordinary text goes to a pending input or the confirmed destination.
     pub(super) fn plain(self: &Arc<Self>, text: String, context: String, a: Arrival) {
         let now = Stamp::now();
         let revision = self.access.revision();
@@ -158,6 +160,9 @@ impl Gateway {
                 "列表还在加载，请稍候再选。",
                 "A list is still loading; choose shortly.",
             )),
+            Some(Input::None) if self.waiting_for_attachment() => {
+                return self.ask_attachment(&text, &context, a)
+            }
             Some(Input::None) => return self.forward_plain(text, context, a),
             Some(Input::Form(form)) => return self.handle_form(form, text, context),
             Some(Input::Stale) => self
@@ -185,22 +190,10 @@ impl Gateway {
 
     fn forward_plain(self: &Arc<Self>, text: String, context: String, a: Arrival) {
         let now = Stamp::now();
-        let (held, plain) = {
-            let mut phone = lock(&self.phone);
-            let held = phone.take_hold(&text, a, now);
-            let plain = if held.is_some() {
-                None
-            } else {
-                Some(phone.plain(a, now))
-            };
-            (held, plain)
-        };
-        if let Some(late) = held {
-            return self.offer_hold(late, &context);
-        }
+        let plain = lock(&self.phone).plain(a, now);
         match plain {
-            Some(Plain::Target(target)) => self.deliver_to(target, text, context, Via::Selected),
-            Some(Plain::Default) => match &self.default_alias {
+            Plain::Target(target) => self.deliver_to(target, text, context, Via::Selected),
+            Plain::Default => match &self.default_alias {
                 Some(d) => self.deliver_to(Target::Route(d.clone()), text, context, Via::Selected),
                 None => self.say(
                     &context,
@@ -217,37 +210,19 @@ impl Gateway {
                         }),
                 ),
             },
-            Some(Plain::Early) => self.say(
+            Plain::Early => self.say(
                 &context,
                 &self.not_sent(self.t(
                     "这条早于切换生效，请重新发送。",
                     "This was sent before the switch took effect; send it again.",
                 )),
             ),
-            Some(Plain::Paused(why)) => {
+            Plain::Paused(why) => {
                 let resume = lock(&self.phone).resume(Stamp::now());
                 self.say(&context, &self.paused_message(why, resume));
             }
-            Some(Plain::Ended(ended)) => self.expired_selection(ended, context),
-            None => {}
+            Plain::Ended(ended) => self.expired_selection(ended, context),
         }
-    }
-
-    /// A short message right after a late result from another conversation:
-    /// the user picks where it goes; it is never delivered on a guess.
-    fn offer_hold(&self, late: Target, context: &str) {
-        let current = lock(&self.phone)
-            .selection(Stamp::now())
-            .or_else(|| self.default_alias.clone().map(Target::Route));
-        let mut entries = vec![Item::Target(late)];
-        if let Some(current) = current {
-            if !entries.contains(&Item::Target(current.clone())) {
-                entries.push(Item::Target(current));
-            }
-        }
-        self.offer_menu(Purpose::Hold, entries, None, context, |items| {
-            self.menu_text(&Purpose::Hold, items)
-        });
     }
 
     /// The selection ended after its idle time. The text is never sent. If

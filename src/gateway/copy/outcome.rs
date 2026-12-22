@@ -9,6 +9,10 @@ pub(in crate::gateway) enum NotSent {
     /// The conversation already has a request in progress.
     Busy,
     TooMany,
+    QueueFull,
+    FileRead,
+    FileTooLarge,
+    FileStage,
     CodexUnavailable,
     Revoked,
     AccountChanged,
@@ -38,6 +42,7 @@ pub(in crate::gateway) enum Unknown {
     /// not sent.
     CreateUnconfirmed,
     Disconnected,
+    AnalysisTimeout,
     NoActivity,
     ReadErrors,
     Uncorrelated,
@@ -181,6 +186,10 @@ impl NotSent {
             NotSent::Busy => {
                 lang.pick("上一条还在处理。", "The previous request is still running.")
             }
+            NotSent::QueueFull => lang.pick("这个会话的待办已满。请等一项完成后再发。","This chat's queue is full. Wait for a task to finish and resend."),
+            NotSent::FileRead => lang.pick("微信没有交付可读取的文件，请重发。","No readable file arrived from WeChat. Please resend it."),
+            NotSent::FileTooLarge => lang.pick("文件超过 16 MiB，请压缩或分开发送。","The file exceeds 16 MiB. Compress or split it and resend."),
+            NotSent::FileStage => lang.pick("Mac 无法暂存附件，请检查存储空间或稍后重试。","The Mac could not stage the file. Check available space or retry shortly."),
             NotSent::TooMany => lang.pick(
                 "同时处理的请求太多，请稍后再发。",
                 "Too many requests are running; try again shortly.",
@@ -251,6 +260,10 @@ impl Unknown {
             Unknown::CreateUnconfirmed => lang.pick(
                 "Codex 没有确认新会话是否已建好，第一条消息没有发送，也不会重试。",
                 "Codex did not confirm whether the new conversation was created. Your first message was not sent and is not retried.",
+            ),
+            Unknown::AnalysisTimeout => lang.pick(
+                "分析超过 3 分钟，已停止等待。请重新发起分析。",
+                "No analysis after 3 minutes. Request a new analysis to try again.",
             ),
             Unknown::Disconnected => {
                 lang.pick("和 Codex 的连接断了。", "The connection to Codex closed.")

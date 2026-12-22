@@ -3,11 +3,14 @@
 //! [`Message`] shape.
 
 use crate::gateway::copy::{numbered_list, Message, PhoneLanguage};
+use crate::gateway::tasks::State;
 use crate::gateway::Gateway;
 use crate::platform::local_time::clock_at;
 use crate::platform::lock;
 
-use super::{Idle, Item, Listing, Older, Purpose, Resume, Snapshot, Stamp, Waits, Where, Why};
+use super::{
+    Idle, Item, Listing, Older, Purpose, Resume, Snapshot, Stamp, Target, Waits, Where, Why,
+};
 
 impl Gateway {
     /// How an item reads in a menu.
@@ -43,7 +46,7 @@ impl Gateway {
         }
     }
 
-    /// A menu of destinations for switching, one message, or a held message.
+    /// A menu of destinations for switching or sending one message.
     pub(in crate::gateway) fn menu_text(
         &self,
         purpose: &Purpose,
@@ -52,29 +55,40 @@ impl Gateway {
         self.menu_with(purpose, items, None)
     }
 
+    pub(in crate::gateway) fn review_hint(&self) -> &'static str {
+        self.t(
+            "有旧授权待确认。请在 Mac 打开 wx2gpt → 会话 → 核对授权。",
+            "Some older grants need review. Open wx2gpt → Conversations → Review on your Mac.",
+        )
+    }
+
     /// A menu, with an optional extra line under its explanation.
     fn menu_with(&self, purpose: &Purpose, items: &[(usize, Item)], note: Option<&str>) -> String {
         let (head, line) = match purpose {
             Purpose::Once => (
                 self.t("只问一次", "Ask once"),
-                self.t("只把下一条发过去，之后回到原来的会话。", "Only your next message goes there; then you are back."),
-            ),
-            Purpose::Hold => (
-                self.t("这条没有发送", "Not sent"),
                 self.t(
-                    "刚收到另一个会话的结果，不确定这条要发给谁。选好后请重发，只发这一条。",
-                    "A result from another conversation just arrived, so it is unclear where this goes. Choose, then send it again; only that message goes there.",
+                    "只把下一条发过去，之后回到原来的会话。",
+                    "Only your next message goes there; then you are back.",
                 ),
             ),
             _ => (
                 self.t("切换会话", "Switch conversation"),
-                self.t("选好之前，消息不会转发。", "Nothing is forwarded until you choose."),
+                self.t(
+                    "选好之前，消息不会转发。",
+                    "Nothing is forwarded until you choose.",
+                ),
             ),
         };
         let msg = Message::head(head).line(line);
         let msg = match note {
             Some(note) => msg.line(note),
             None => msg,
+        };
+        let msg = if self.access.pending_review() {
+            msg.line(self.review_hint())
+        } else {
+            msg
         };
         msg.section(self.numbered(items))
             .next(self.choose_or_cancel())
@@ -310,6 +324,30 @@ impl Gateway {
         }
     }
 
+    pub(super) fn history_hint(&self, target: Option<&Target>) -> &'static str {
+        let project = match target {
+            Some(Target::Route(alias)) => self
+                .slot(alias)
+                .is_some_and(|s| s.config.thread_id.is_some()),
+            Some(Target::Thread(_)) => true,
+            Some(Target::Topic(_)) => {
+                return self.t(
+                    "消息发给 Dot。发「切换」选项目会话。",
+                    "Messages go to Dot. Send switch to choose a project chat.",
+                )
+            }
+            None => false,
+        };
+        if project {
+            self.t("记录在 Mac 的 Codex 原会话里。发「切换」换会话。", "Find messages in the original Codex chat on your Mac. Send switch to change chats.")
+        } else {
+            self.t(
+                "临时聊天，不写入 Codex 项目。发「切换」选项目会话。",
+                "Temporary chat outside your Codex projects. Send switch to choose a project chat.",
+            )
+        }
+    }
+
     /// Where plain text goes, idle time and what is pending. Reading it
     /// changes nothing.
     pub(in crate::gateway) fn status_text(&self) -> String {
@@ -335,6 +373,15 @@ impl Gateway {
             self.t("当前", "Now"),
             self.lang.state_gap()
         ));
+        if let Some(hint) = self.attachment_status() {
+            msg = msg.line(hint);
+        } else if !loading && !matches!(waits, Some(Waits::Choice | Waits::Text)) {
+            msg = match &place {
+                Where::Target(t) => msg.line(self.history_hint(Some(t))),
+                Where::Default if self.default_alias.is_some() => msg.line(self.history_hint(None)),
+                _ => msg,
+            };
+        }
         msg = match idle {
             Some(Idle::Working) => msg.line(self.t(
                 "有任务在处理，不计空闲时间。",
@@ -365,15 +412,42 @@ impl Gateway {
                 "All forwarding is paused; resume it on the Mac.",
             ));
         }
-        let active = lock(&self.tasks)
-            .list()
-            .filter(|t| !t.state.finished())
-            .count();
-        if active > 0 {
-            msg = msg.line(match self.lang {
-                PhoneLanguage::Chinese => format!("处理中{}{active} 个任务", self.lang.state_gap()),
-                PhoneLanguage::English => format!("Running: {active} tasks"),
-            });
+        let counts = {
+            let book = lock(&self.tasks);
+            let mut active = [0; 4];
+            for task in book.list() {
+                let slot = match task.state {
+                    State::Waiting => 0,
+                    State::Submitted => 1,
+                    State::Queued => 2,
+                    State::Running => 3,
+                    _ => continue,
+                };
+                active[slot] += 1;
+            }
+            active
+        };
+        if self.reviewing.load(std::sync::atomic::Ordering::SeqCst) {
+            msg = msg.line(self.t(
+                "正在分析附件或告警。",
+                "An attachment or alert is being analyzed.",
+            ));
+        }
+        let active: Vec<_> = [
+            State::Waiting,
+            State::Submitted,
+            State::Queued,
+            State::Running,
+        ]
+        .into_iter()
+        .zip(counts)
+        .filter(|(_, n)| *n > 0)
+        .map(|(state, n)| format!("{} {n}", state.word(self.lang)))
+        .collect();
+        if !active.is_empty() {
+            msg = msg
+                .section(active.join(" · "))
+                .next(self.t("发「任务」看每条进度。", "Send tasks to see each request."));
         }
         msg.render()
     }

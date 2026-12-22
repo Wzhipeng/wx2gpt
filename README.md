@@ -14,7 +14,7 @@ You don’t need ChatGPT on your phone or a remote desktop. Your Mac can stay lo
 
 ## Install
 
-**v1.0.0 · Apple silicon · macOS 13+**
+**v1.0.1 · Apple silicon · macOS 13+**
 
 1. Install ChatGPT in Applications and sign in to Codex. Use a version that includes the Codex CLI.
 2. Make sure your WeChat account supports **ClawBot**. The Mac app provides the pairing QR code.
@@ -48,6 +48,8 @@ Before heading out, run **Settings → Before you leave** to check WeChat, Codex
 
 **In WeChat**, send `switch` and choose a chat by number. If you choose a project, pick a chat from the next list. Once you see its name, ask a question like “Which tests failed in the last run?”
 
+Default chat is temporary. Select a shared chat to see messages in the original Codex conversation on your Mac. If an older chat is missing, open wx2gpt → Conversations → Review.
+
 | Action | Send in WeChat |
 | --- | --- |
 | Switch chats or projects | `switch` |
@@ -58,16 +60,23 @@ Before heading out, run **Settings → Before you leave** to check WeChat, Codex
 | Start a read-only chat in the open project | `new` |
 | Return to the default chat | `exit` |
 
+Each conversation handles messages in order. You can switch chats while a task runs. Updates show the conversation, task number, and status.
+
 ### Save a task or run it daily
 
 Select a chat and send `shortcut review Check recent errors`. Confirm the chat and instructions. Use `run-task review` to repeat it, `shortcuts` to list saved tasks or `remove-task review` to delete it.
 
 For daily runs, enable **Settings → Automation → Daily tasks** on the Mac. Select a shared project conversation, send `daily 09:00 report Summarize yesterday’s work` and confirm. Tasks inherit the chat’s permissions and may edit files. Times are local to the Mac. Missed runs are skipped.
 
+Send `test-schedule` in a shared project chat to run a one-time check in one minute. Send `cancel` or restart to cancel. New installs send progress updates every two minutes. Change the interval in Settings → Conversation timing, or set it to 0 to turn updates off.
+
 ### Send images, documents or voice messages
 
-- Send a JPEG or PNG up to 4 MiB, or a text file up to 32 KiB. Remove sensitive information first. After you confirm, Codex analyzes it in a separate read-only chat.
-- When WeChat supplies a voice transcript, check the text and destination before confirming. If no transcript is available, type your message.
+- **Images**. Send a JPEG or PNG up to 4 MiB. After the prompt, send your question separately. Codex analyzes it in a temporary chat.
+- **Files**. Choose a shared Codex chat and send a file up to 16 MiB. After the prompt, send your instructions. Codex gets the original file and uses the conversation's permissions and the tools on your Mac. The default read-only chat can analyze short text files.
+- **Voice**. Review the WeChat transcript and destination, then send `send-voice`. If WeChat has no transcript, type your message.
+
+Send `sample-image` to have the bot send a picture. Use `sample-file word`, `sample-file pdf` or `sample-file csv` to get a sample.
 
 ### Get changes and files back
 
@@ -86,7 +95,8 @@ Turn on **Dot** and choose **Set Up Connection**.
 
 1. Choose **Open Tunnels** and create or select a tunnel. Pick any name. Paste the generated Tunnel ID starting with `tunnel_`.
 2. Choose **Open API keys**. In the same organization, create a **Restricted** key with only **Tunnels → Read and Use**. Copy it immediately, paste it in the second field and choose **Connect and verify**.
-3. Follow the prompts to enable the plugin in your cloud Dot conversation. Send Dot the **connection message** from wx2gpt. Keep your API key out of chat.
+3. With the same account, open [ChatGPT Plugins](https://chatgpt.com/plugins) → **Add → Add custom MCP server**. Name it `wx2gpt`, select **Tunnel** and choose your tunnel. Choose **No authentication** because the tunnel handles access.
+4. Review the notice and choose **Create as a plugin → Connect wx2gpt**. In wx2gpt, click **Plugin Connected** and send the **connection message** to your usual Dot. Never paste an API key into chat.
 
 Once Dot answers the test, send `menu` to your bot in WeChat and select Dot. If a setup option is missing, check [OpenAI permissions](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). See the [full guide](docs/usage/dot.md).
 

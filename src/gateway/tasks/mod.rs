@@ -19,18 +19,22 @@ pub(super) const MAX_TASKS: usize = 50;
 pub(super) enum Via {
     /// Plain text to the selected or default conversation.
     Selected,
-    /// "只问" or a held message: one message elsewhere.
+    /// "只问": one message to another conversation.
     Once,
     /// A slash command naming the conversation.
     Command,
     /// The first message of a new conversation.
     New,
+    Voice,
+    File,
     Shortcut,
     Scheduled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum State {
+    /// Waiting in this app behind another request for the same chat.
+    Waiting,
     /// Being handed to Codex.
     Submitted,
     /// Codex acknowledged it in the conversation's queue.
@@ -48,7 +52,10 @@ pub(super) enum State {
 
 impl State {
     pub fn finished(self) -> bool {
-        !matches!(self, State::Submitted | State::Queued | State::Running)
+        !matches!(
+            self,
+            State::Waiting | State::Submitted | State::Queued | State::Running
+        )
     }
 
     pub fn of(outcome: &Outcome) -> State {
@@ -98,6 +105,7 @@ pub(super) struct Task {
     pub control: Option<Control>,
     /// Set once the request was queued with its client message ID.
     pub sent: Option<Sent>,
+    pub delivery: Option<bool>,
 }
 
 /// Finished tasks per state for one local day.
@@ -118,7 +126,7 @@ impl Counts {
             State::Stopped => self.stopped += 1,
             State::Refused => self.refused += 1,
             State::Unknown => self.unknown += 1,
-            State::Submitted | State::Queued | State::Running => {}
+            State::Waiting | State::Submitted | State::Queued | State::Running => {}
         }
     }
 }
@@ -161,6 +169,17 @@ impl TaskBook {
     }
 
     pub fn begin(&mut self, label: String, target: Option<Target>, via: Via, now: u64) -> u64 {
+        self.add(label, target, via, now, State::Submitted)
+    }
+
+    pub fn add(
+        &mut self,
+        label: String,
+        target: Option<Target>,
+        via: Via,
+        now: u64,
+        state: State,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         if self.tasks.len() >= MAX_TASKS {
@@ -179,11 +198,12 @@ impl TaskBook {
             label,
             target,
             via,
-            state: State::Submitted,
+            state,
             submitted: now,
             updated: now,
             control: None,
             sent: None,
+            delivery: None,
         });
         self.save();
         id
@@ -216,6 +236,13 @@ impl TaskBook {
             if !task.state.finished() {
                 task.control = control;
             }
+        }
+    }
+
+    pub fn set_delivery(&mut self, id: u64, confirmed: bool) {
+        if let Some(task) = self.task(id) {
+            task.delivery = Some(confirmed);
+            self.save();
         }
     }
 

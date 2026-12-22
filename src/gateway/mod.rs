@@ -6,6 +6,10 @@
 //! advanced cursor) before any side effect, and nothing is replayed or retried.
 
 mod actions;
+
+pub(crate) fn discard_incoming(state_dir: &std::path::Path) -> Result<(), &'static str> {
+    actions::inbox::discard(state_dir)
+}
 mod approvals;
 mod commands;
 pub mod config;
@@ -183,6 +187,7 @@ struct Gateway {
     phone: Mutex<phone::PhoneState>,
     tasks: Mutex<tasks::TaskBook>,
     storage: Option<storage::Store>,
+    inbox: Option<Arc<actions::inbox::Inbox>>,
     actions: Mutex<actions::Actions>,
     /// Paused from the phone; only the Mac resumes it.
     dispatch_paused: AtomicBool,
@@ -191,6 +196,7 @@ struct Gateway {
     pause_unsaved: AtomicBool,
     /// Conversation IDs with a pending bridge request, across every route kind.
     busy_threads: Mutex<HashSet<String>>,
+    pending_jobs: Mutex<forward::queue::Queue>,
     /// One background menu load at a time.
     loading: AtomicBool,
     /// One results request (changes or delivered files) at a time.
@@ -249,6 +255,7 @@ struct WorkGuard {
     gateway: Arc<Gateway>,
     key: String,
     task: u64,
+    label: String,
     accepted: AtomicBool,
     finished: AtomicBool,
 }
@@ -261,15 +268,28 @@ impl WorkGuard {
         via: tasks::Via,
     ) -> WorkGuard {
         let key = gateway.work_key(target);
-        lock(&gateway.phone).begin_work(&key, phone::Stamp::now());
-        let task = lock(&gateway.tasks).begin(label, Some(target.clone()), via, now_secs());
+        let task = lock(&gateway.tasks).begin(label.clone(), Some(target.clone()), via, now_secs());
+        Self::start(gateway, &key, task, gateway.task_label(&label, via, task))
+    }
+
+    fn start(gateway: &Arc<Gateway>, key: &str, task: u64, label: String) -> WorkGuard {
+        lock(&gateway.phone).begin_work(key, phone::Stamp::now());
         WorkGuard {
             gateway: gateway.clone(),
-            key,
+            key: key.to_owned(),
             task,
+            label,
             accepted: AtomicBool::new(false),
             finished: AtomicBool::new(false),
         }
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn delivery(&self, delivery: wechat::Delivery) {
+        lock(&self.gateway.tasks).set_delivery(self.task, delivery == wechat::Delivery::Confirmed);
     }
 
     /// The question reached Codex (or may have: an unacknowledged submit

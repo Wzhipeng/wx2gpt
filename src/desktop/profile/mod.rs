@@ -479,6 +479,7 @@ impl ProfileStore {
             remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
             remove_if_exists(&self.dir.join("tasks.json"))?;
             remove_if_exists(&self.dir.join("shortcuts.json"))?;
+            crate::gateway::discard_incoming(&self.dir)?;
             secrets.set(&c.bot, &c.token)?;
             stored.set(true);
             meta.binding = Some(BindingMeta {
@@ -539,6 +540,7 @@ impl ProfileStore {
             remove_if_exists(&self.dir.join(checkpoint::STATE_NAME))?;
             remove_if_exists(&self.dir.join("tasks.json"))?;
             remove_if_exists(&self.dir.join("shortcuts.json"))?;
+            crate::gateway::discard_incoming(&self.dir)?;
             *meta = Profile {
                 keep_awake: meta.keep_awake,
                 phone_english: meta.phone_english,

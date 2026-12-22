@@ -298,7 +298,7 @@ fn old_profiles_and_out_of_range_timing_load() {
     private_fs::write_private_atomic(&t.0, META_NAME, &serde_json::to_vec(&v).unwrap()).unwrap();
     assert_eq!(store.load().unwrap().timing, Timing::default());
     // Hand-edited out-of-range values: the worker uses the default per field.
-    v["timing"] = serde_json::json!({ "idle_minutes": 9999, "menu_minutes": 3, "page_size": 1, "notice_minutes": 2 });
+    v["timing"] = serde_json::json!({ "idle_minutes": 9999, "menu_minutes": 3, "page_size": 1, "notice_minutes": 1 });
     private_fs::write_private_atomic(&t.0, META_NAME, &serde_json::to_vec(&v).unwrap()).unwrap();
     let setup = store.worker_setup(&secrets).unwrap();
     assert_eq!(
@@ -307,7 +307,7 @@ fn old_profiles_and_out_of_range_timing_load() {
             idle_minutes: 15,
             menu_minutes: 3,
             page_size: 8,
-            notice_minutes: 0,
+            notice_minutes: 2,
         }
     );
 }

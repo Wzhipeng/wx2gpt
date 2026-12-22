@@ -203,13 +203,13 @@ impl Gateway {
         if let Err(why) = self.verify_thread_scope(&conn, &p, &t.thread_id) {
             return Outcome::NotSent(why);
         }
-        let label = self.target_label(&Target::Thread(t.clone()));
+        let label = work.label();
         self.submit_queued(
             &conn,
             &t.thread_id,
             text,
             Queued {
-                label: &label,
+                label,
                 grant: p.grant(),
                 recheck: &|conn| self.verify_project(conn, &p),
                 status_only: self.thread_status_only(&p, &t.thread_id),
@@ -363,7 +363,14 @@ impl Gateway {
                 Step::Wait => {}
                 Step::Notice => {
                     let minutes = follow.elapsed_minutes(Instant::now());
-                    self.say(context, &self.still_working(label, minutes));
+                    if !conn.is_closed() && self.write_gate(p.grant()).is_ok() {
+                        self.progress_update(
+                            context,
+                            label,
+                            self.t("等待 Codex 回复", "waiting for Codex"),
+                            minutes,
+                        );
+                    }
                 }
                 Step::Lost(why) => {
                     conn.kill();
